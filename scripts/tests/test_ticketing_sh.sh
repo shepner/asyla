@@ -1,6 +1,6 @@
 #!/bin/bash
 # d06/apps/ticketing/ticketing.sh against stubs (docker, hostname, getent): the start order, the tag (latest) and
-# up pulling only missing images, the replica mode, the restore refusal build_host.py reads as a skip, the seeded restore, and the backup host guard.
+# up pulling only missing images, the replica mode, the restore refusal build_host.py reads as a skip, the seeded restore, the backup host guard, and the mirror's files/.tmp exclusion.
 # verify's wait for vikunja-mcp after `up` recreated it (2026-11-08 14:35Z: 000 for both, Uvicorn up
 # 2 s later): sleep and date are stubs on a fake clock, so the 60 s cases take no real time.
 # Nothing here reaches a registry, the vault or a host. Run: bash scripts/tests/test_ticketing_sh.sh
@@ -310,5 +310,28 @@ fi
 rm "$T/dl/Ticketing/backup/STATUS"
 STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 _backup; rc=$?
 [ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'STATUS is not OK' && ok "no STATUS OK: not mirrored" || bad "backup status" "rc=$rc; $OUT"
+
+# Vikunja 2.8.0's files/.tmp (root, 700 on d06; mode 000 stands in here) failed the mirror nightly
+# from 2026-11-24 (asyla #1550): excluded, so the mirror is OK and holds the attachments without it.
+rm -rf "$T/d1/Ticketing"
+mkdir -p "$T/dl/Ticketing/backup/files/.tmp" && echo "OK 2026-11-30T00:00:00Z" > "$T/dl/Ticketing/backup/STATUS"
+echo a > "$T/dl/Ticketing/backup/files/1"
+printf '%064d  vikunja.db\n%064d  files/1\n' 0 0 > "$T/dl/Ticketing/backup/manifest.sha256"
+chmod 000 "$T/dl/Ticketing/backup/files/.tmp"
+if $LOCK_OK; then
+  STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 _backup; rc=$?
+  [ "$rc" -eq 0 ] && head -1 "$T/d1/Ticketing/mirror/.backup-status" | grep -q '^OK' \
+    && [ -f "$T/d1/Ticketing/mirror/files/1" ] && [ ! -e "$T/d1/Ticketing/mirror/files/.tmp" ] \
+    && ok "backup with an unreadable files/.tmp: excluded, mirror OK" || bad "backup files/.tmp" "rc=$rc; $OUT"
+else
+  skip "backup with an unreadable files/.tmp"
+fi
+# A copy whose manifest names a file in files/.tmp: not mirrored (theOrg's restore would miss it).
+rm -rf "$T/d1/Ticketing"
+printf '%064d  files/.tmp/ABC\n' 0 >> "$T/dl/Ticketing/backup/manifest.sha256"
+STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 _backup; rc=$?
+[ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'lists a file in files/.tmp' && [ ! -e "$T/d1/Ticketing/mirror" ] \
+  && ok "manifest naming a files/.tmp file: not mirrored" || bad "backup manifest files/.tmp" "rc=$rc; $OUT"
+chmod 700 "$T/dl/Ticketing/backup/files/.tmp"
 
 exit "$fail"

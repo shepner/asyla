@@ -181,7 +181,14 @@ do_backup() {
     OK*) ;;
     *) echo "[ERROR] $APP_ROOT/backup/STATUS is not OK after a passing verify; not mirroring" >&2; return 1 ;;
   esac
-  do_rsync_mirror_backup "$APP_ROOT/backup" "$BACKUP_DIR" -- --exclude=/.work/
+  # files/.tmp is Vikunja's (2.8.0+) scratch for in-flight writes, root-only (700), which rsync as
+  # docker cannot read, so it is excluded. A copy whose manifest names a file there is not mirrored:
+  # theOrg's restore verifies every manifest file, and the mirror would lack it.
+  if grep -q '  files/\.tmp/' "$APP_ROOT/backup/manifest.sha256" 2>/dev/null; then
+    echo "[ERROR] $APP_ROOT/backup/manifest.sha256 lists a file in files/.tmp (a write in flight); not mirroring" >&2
+    return 1
+  fi
+  do_rsync_mirror_backup "$APP_ROOT/backup" "$BACKUP_DIR" -- --exclude=/.work/ --exclude=/files/.tmp/
 }
 
 # Rebuilt host only. Refuses when db/ holds data (build_host.py reads that as "data present").
