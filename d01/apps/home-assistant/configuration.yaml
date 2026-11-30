@@ -14,6 +14,18 @@ default_config:
 frontend:
   themes: !include_dir_merge_named themes
 
+# One YAML dashboard beside the UI-made ones (the main dashboard stays in the UI): its file comes
+# from dashboards/ in this repo, installed by home-assistant.sh up. "Heat pump COP" shows the chart
+# packages/hvac_cop_chart.yaml draws. https://www.home-assistant.io/dashboards/dashboards/
+lovelace:
+  dashboards:
+    hvac-cop:
+      mode: yaml
+      title: Heat pump COP
+      icon: mdi:heat-pump
+      show_in_sidebar: true
+      filename: dashboards/hvac-cop.yaml
+
 automation: !include automations.yaml
 script: !include scripts.yaml
 scene: !include scenes.yaml

@@ -27,8 +27,8 @@ with conditions: asyla `decisions/home-assistant-integration-logins.md`.
 ## Commands
 
 ```bash
-~/scripts/d01/apps/home-assistant/home-assistant.sh up       # install configuration.yaml, packages/, asyla/ and custom_components, trust the proxy, start
-~/scripts/d01/apps/home-assistant/home-assistant.sh verify   # health, folder modes, proxy trusted, packages/, asyla/ and custom_components match
+~/scripts/d01/apps/home-assistant/home-assistant.sh up       # install configuration.yaml, packages/, asyla/, dashboards/ and custom_components, trust the proxy, start
+~/scripts/d01/apps/home-assistant/home-assistant.sh verify   # health, folder modes, proxy trusted, packages/, asyla/, dashboards/ and custom_components match
 ~/scripts/d01/apps/home-assistant/home-assistant.sh down     # stop
 ~/scripts/d01/apps/home-assistant/home-assistant.sh logs     # follow logs
 ~/scripts/d01/apps/home-assistant/home-assistant.sh backup   # mirror to the NAS, without .storage
@@ -161,6 +161,26 @@ one Ecobee threshold for a winter experiment (operator, 2026-11-08).
   45 s, then it exits 2 with an `[ERROR]` line, which the mail carries.
 - Test on WS01: `python3 scripts/tests/test_home_assistant_hvac.py` (with the image in
   `compose.yml` pulled, it also runs Home Assistant's `check_config` and the templates in it).
+- **Heat pump COP chart** (operator 2026-11-30): the sidebar dashboard "Heat pump COP"
+  (`dashboards/hvac-cop.yaml`, a YAML dashboard named in `configuration.yaml`; the main dashboard
+  stays in the UI) shows `config/www/hvac_cop.svg`. COP is plotted against outdoor temperature. Each
+  point is the mean COP of a 5 °F band's heat pump nights, and a band with no night has no point. A
+  smoothed curve (monotone cubic, so it never overshoots a point) runs through the points.
+  - `asyla/hvac_cop_chart.py` reads the experiment's nights (`hvac_experiment.nights`, GET on
+    trends Prometheus). It fits the house on the gas nights: furnace kWh = UA × °F-hours − gains ×
+    hours. A heat pump night's COP is that heat less any furnace heat, over its kWh. A night with
+    under 5 kWh of heat is left out, because the fit's error is about 3 kWh. This is not the mail's
+    band COP, which needs 2 gas and 2 heat pump nights in the same band.
+  - `packages/hvac_cop_chart.yaml` runs it at 09:30 and at each start. It sets
+    `input_datetime.hvac_cop_chart_drawn` only on success; a failure leaves the last SVG and sends
+    nothing. Home Assistant serves `/local` with a 31-day cache header (core
+    `homeassistant/components/http/static.py`), so the dashboard's markdown card puts that time in
+    the image address (`?v=`). `up` creates `config/www/` before the start, because Home Assistant
+    serves `/local` only if the folder exists then. Files in `/local` need no login; the chart holds
+    nothing private.
+  - Redraw now: Settings → Automations → "HVAC COP chart" → Run actions, then reload the dashboard.
+  - Test: `python3 scripts/tests/test_home_assistant_hvac_cop_chart.py` (with the image pulled, it
+    also runs `check_config` and loads the script on the image's python3).
 
 **Mail (operator, once).** The SMTP integration is set up in the UI (Home Assistant 2026.10 has a
 config flow for it), so its login is an integration login under asyla

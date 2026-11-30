@@ -1,0 +1,50 @@
+# Heat pump COP chart (asyla #632; operator 2026-11-30: "Yes, build it out"). home-assistant.sh up
+# installs this folder as config/packages/ on every start: edit it here.
+#
+# asyla/hvac_cop_chart.py reads the winter experiment's nights from trends Prometheus (GET only) and
+# writes config/www/hvac_cop.svg: COP by 5 °F outdoor band, one point per band with nights, a smoothed
+# curve through them. The "Heat pump COP" dashboard (dashboards/hvac-cop.yaml) shows it. It runs at
+# 09:30, after the night (21:00-08:59) has ended and Emporia's data (about 7 min late) is in, and at
+# every Home Assistant start, so the file is there after a deploy. A failed run leaves the last SVG
+# and sends nothing (no mail, no notification). Nothing is written but that file and the date below.
+#
+# Home Assistant serves config/www at /local with a month's cache header, so the dashboard adds the
+# date below to the image address: each new drawing is a new address.
+
+# One JSON line; the script stops itself at 45 s, under shell_command's 60 s.
+shell_command:
+  hvac_cop_chart: python3 /config/asyla/hvac_cop_chart.py
+
+# When the chart was last drawn. No `initial`, so Home Assistant restores it at start.
+input_datetime:
+  hvac_cop_chart_drawn:
+    name: "HVAC COP chart drawn"
+    has_date: true
+    has_time: true
+
+automation:
+  - id: asyla_hvac_cop_chart
+    alias: "HVAC COP chart"
+    description: >-
+      At 09:30 and at each Home Assistant start, run hvac_cop_chart.py to redraw
+      config/www/hvac_cop.svg. Only a run that exits 0 sets input_datetime.hvac_cop_chart_drawn,
+      which the dashboard puts in the image address. Run actions from the UI to redraw now.
+    mode: single
+    triggers:
+      - trigger: time
+        at: "09:30:00"
+      - trigger: homeassistant
+        event: start
+    actions:
+      - action: shell_command.hvac_cop_chart
+        response_variable: drawn
+        continue_on_error: true
+      - if:
+          - condition: template
+            value_template: "{{ drawn is defined and drawn.returncode == 0 }}"
+        then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.hvac_cop_chart_drawn
+            data:
+              datetime: "{{ now() }}"

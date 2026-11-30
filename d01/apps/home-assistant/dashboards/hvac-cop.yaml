@@ -1,0 +1,23 @@
+# "Heat pump COP" dashboard (configuration.yaml, lovelace: dashboards: hvac-cop). home-assistant.sh up
+# installs this folder as config/dashboards/ on every start: edit it here. After a change, open the
+# dashboard and use ⋮ → Refresh.
+#
+# The chart is config/www/hvac_cop.svg, drawn by packages/hvac_cop_chart.yaml. /local carries a
+# month's cache header, so the address ends in ?v=<when it was drawn>: a markdown card, because it
+# renders templates and a picture card does not. The markdown card keeps <img> with src (a path
+# starting with /), width and alt (frontend src/resources/markdown-worker.ts, js-xss default list).
+title: Heat pump COP
+views:
+  - title: COP
+    path: cop
+    cards:
+      - type: markdown
+        content: >-
+          <img src="/local/hvac_cop.svg?v={{ as_timestamp(states('input_datetime.hvac_cop_chart_drawn'), 0) | int }}"
+          width="100%" alt="Heat pump COP by outdoor temperature">
+
+
+          Each point is the mean COP of the heat pump nights in that 5 °F band of night-mean outdoor
+          temperature; no nights, no point. The house is the meter: its heat loss is fitted on the gas
+          nights, so a night's COP is that heat over the heat pump's kWh. Last drawn
+          {{ states('input_datetime.hvac_cop_chart_drawn') }}.

@@ -33,7 +33,7 @@ BACKUP_DIR="${DOCKER_D1}/${APP_NAME}/mirror"
 NET_NAME="home_assistant_net"
 NET_SUBNET="172.31.240.0/24"   # HA trusts it as the proxy through http-trust-proxy.py; internal-access d01 networks.txt sets the same subnet
 PROXY_NAME="homeassistant.asyla.org"
-REPO_TREES="packages asyla"   # mirrored whole from this folder into config/ by up, compared by verify
+REPO_TREES="packages asyla dashboards"   # mirrored whole from this folder into config/ by up, compared by verify
 
 # Not in the mirror: .storage (integration logins and tokens, users, the access token theOrg
 # scrapes with), the YAML secrets file, the recorder database (3 days of history, not the trend
@@ -84,6 +84,9 @@ install_config() {
   [ -e "$CONFIG_DIR/scripts.yaml" ] || install -m 600 /dev/null "$CONFIG_DIR/scripts.yaml"
   [ -e "$CONFIG_DIR/scenes.yaml" ] || install -m 600 /dev/null "$CONFIG_DIR/scenes.yaml"
   mkdir -p "$CONFIG_DIR/themes"
+  # www/ before the start: Home Assistant serves it at /local only if it exists then (core
+  # homeassistant/components/frontend/__init__.py). asyla/hvac_cop_chart.py writes hvac_cop.svg there.
+  mkdir -p "$CONFIG_DIR/www"
   install_custom_components
   # packages/ (YAML packages, configuration.yaml includes them) and asyla/ (scripts they run, such
   # as report_hvac_cycles.py) come from this repo the same way: HA's copy is never edited.
