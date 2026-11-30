@@ -4,7 +4,7 @@
 Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the working directory):
 
     cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- \\
-        python3 projects/asyla-hosts/d06/apps/observability/deploy_role.py [--dry-run|--revision-only]
+        python3 projects/asyla-hosts/d06/apps/observability/deploy_role.py [--dry-run|--revision-only] [--installed]
 
 1. images: `observability.sh images` on d06, with the registry pull token over SSH stdin
    (build_host.py's own helpers), before any mint: a wrapping token lives 300 s. It pulls every
@@ -50,6 +50,13 @@ local files only: it mints nothing and contacts nothing (no SSH, no vault, no fe
 --revision-only runs steps 1-3 without writing the tool (the pull, the digests, the provenance,
 origin/main and the TOOL_REV check), prints R and exits 0 (1 on any stop): no hub token, nothing
 minted, nothing started.
+
+--installed (with a run or --revision-only) replaces step 1's pull with the images d06 already has:
+`observability.sh digests` alone, each theOrg image of the tag this repo's script names and each with
+a registry digest (one never pulled has none: stop, nothing minted). Steps 2-6 are unchanged, and
+`up` never pulls while a wrapped token is in its environment, so the stack starts again on exactly
+the images it ran: new tokens, no update. host-maintenance's heal uses it after a reboot leaves the
+tokened services on spent tokens (README, Restart behaviour); an update stays a run without it.
 
 Off the workstation (host-maintenance's redeploy job, in its runner container), from this
 script's environment; unset, everything is as above:
@@ -357,6 +364,27 @@ def pull_images(spec: dict, tag: str, registry: str) -> list[str]:
     return theorg
 
 
+def installed_images(spec: dict, tag: str, registry: str) -> list[str]:
+    """--installed: the theOrg images the host already has, with no pull (`observability.sh digests`,
+    no token). Each must be of TAG (the installed script is this repo's) and carry a registry digest
+    (one never pulled has none), else Stop before anything is minted. Returns them, as pull_images
+    does."""
+    host = spec["host"]
+    digests = image_digests(spec, registry)
+    theorg = sorted(digests)
+    stale = [i for i in theorg if not i.endswith(f":{tag}")]
+    if stale:
+        raise Stop(f"{host}'s installed {APP}.sh lists {len(theorg)} theOrg image(s), {len(stale)} not of "
+                   f"{tag[:12]}: {host}'s scripts tree is not this repo's master; nothing minted. Install "
+                   f"master on {host}: {bootstrap_hint(host)}; then run this again")
+    absent = [image_name(i) for i in theorg if not digests[i]]
+    if absent:
+        raise Stop(f"--installed: {host} has no pulled copy of {', '.join(absent)}; nothing minted. "
+                   "Run without --installed (it pulls first)")
+    print(f"  {len(theorg)} theOrg image(s) of {tag[:12]} already on {host}, each with a registry digest (no pull)")
+    return theorg
+
+
 def image_name(ref: str) -> str:
     return ref.rsplit("/", 1)[-1]
 
@@ -646,15 +674,20 @@ def take_given_token() -> str | None:
     return tok
 
 
-def show_plan(spec: dict, tag: str, registry: str, identities: list, given_token: bool = False) -> None:
+def show_plan(spec: dict, tag: str, registry: str, identities: list, given_token: bool = False,
+              installed: bool = False) -> None:
     a = app_of(spec)
     pull = a.get("pull_token_env")
     script = build_host.app_script(spec['apps_tree'], APP)
     print(f"deploy {APP} on {spec['host']} (token role {VAULT_ROLE}), theOrg observability images "
-          f"{registry}/theorg/*:{tag[:12]}")
+          f"{registry}/theorg/*:{tag[:12]}" + (" as installed (no pull)" if installed else ""))
     print(f"  pull token {pull}: {'set' if pull and os.environ.get(pull) else 'MISSING'} (names only)")
-    print(f"1. {spec['host']}: {script} images (over SSH stdin: {build_host.pull_env_name(APP)}): pulls "
-          f"every theOrg image (others when missing); theOrg images must be {registry}/...:{tag[:12]}")
+    if installed:
+        print(f"1. {spec['host']}: {script} digests (no token, no pull): the images it already has; theOrg "
+              f"images must be {registry}/...:{tag[:12]}, each with a registry digest")
+    else:
+        print(f"1. {spec['host']}: {script} images (over SSH stdin: {build_host.pull_env_name(APP)}): pulls "
+              f"every theOrg image (others when missing); theOrg images must be {registry}/...:{tag[:12]}")
     print(f"2. {spec['host']}: {script} digests (the same theOrg images); the registry's provenance of each "
           f"digest (by digest, hash-checked) must name exactly one theOrg commit R"
           f"{' (= ' + tag[:12] + ')' if tag != 'latest' else ''}, source on {origin('https://' + registry)[0]}")
@@ -681,6 +714,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--revision-only", action="store_true",
                       help="steps 1-3 (pull, digests, provenance, origin/main, TOOL_REV check), print R; "
                            "no hub token, mint nothing, start nothing")
+    p.add_argument("--installed", action="store_true",
+                   help="no pull: mint and start on the images the host already has (new tokens, no update)")
     args = p.parse_args(argv)
     try:
         given = take_given_token()   # first: out of os.environ before any child (git, ssh) runs
@@ -688,7 +723,8 @@ def main(argv: list[str] | None = None) -> int:
         check_spec(spec, IDENTITIES)
         tag = stack_tag(HERE / f"{APP}.sh")
         registry = stack_registry(HERE / f"{APP}.sh")
-        show_plan(spec, tag, registry, IDENTITIES, given is not None)
+        show_plan(spec, tag, registry, IDENTITIES, given is not None, args.installed)
+        images = installed_images if args.installed else pull_images
         if args.dry_run:
             print("DRY RUN: nothing minted, nothing contacted")
             return 0
@@ -697,7 +733,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.revision_only:
             print("REVISION ONLY: steps 1-3, then stop")
             build_host.step("images")
-            pulled = pull_images(spec, tag, registry)
+            pulled = images(spec, tag, registry)
             build_host.step("revision")
             rev = stack_revision(spec, tag, registry, pulled)
             build_host.step("tool check")
@@ -709,7 +745,7 @@ def main(argv: list[str] | None = None) -> int:
         tool_dir = Path(tempfile.mkdtemp(prefix="obs-mint-"))                     # 0700
         try:
             build_host.step("images")
-            pulled = pull_images(spec, tag, registry)
+            pulled = images(spec, tag, registry)
             build_host.step("revision")
             rev = stack_revision(spec, tag, registry, pulled)
             build_host.step("tool")

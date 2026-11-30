@@ -295,13 +295,18 @@ when the host says one is required (`remote/maint_host.py:301-306`). What notice
 
 The recovery is asyla's own heal, host-maintenance `runner/heal.py` (at 506c735): the `heal` job
 (`.gitlab-ci.yml:124-141`) runs it hourly after the `monitor` schedule, or on a web run with
-`TASK=heal`. It re-mints only observability's tokened holders that loop on a spent token (alert-relay,
-emporia-collector, scrape-proxy) without a whole deploy, logging in as `asyla-redeploy-apps`
-(`runner/redeploy.py` `login()`), and it backs off after a failed heal (`heal-state.json`). It also
+`TASK=heal`. When one of observability's tokened holders (alert-relay, emporia-collector,
+scrape-proxy) loops on a spent token, it runs `deploy_role.py --installed`, logging in as
+`asyla-redeploy-apps` (`runner/redeploy.py` `login()`): new tokens on the images d06 already has,
+no pull. It is not an update, so it is not held by the 36 h backup gate that holds the weekly
+redeploy; until asyla #1550 it pulled `latest` and was held, and a d06 backup that kept ending
+`warn` (the ticketing mirror, 2026-11-24 on) left the stack looping from the 2026-11-27 reboot
+until a deploy by hand. It backs off after a failed heal (`heal-state.json`). It also
 arms communications' mail relay (asyla #657: its relay branch, once merged, sends a wrapping token
 over ssh's stdin to `d06/apps/communications/communications.sh relay-arm`; the communications
-README, Mail relay). The deploy above (`deploy_role.py`) remains the recovery by hand. theOrg's
-own heal (`scripts/heal_spent_tokens.py`, f757911) is the Mini's and does not run here.
+README, Mail relay). The deploy above (`deploy_role.py`, add `--installed` to start again on the
+same images) remains the recovery by hand. theOrg's own heal (`scripts/heal_spent_tokens.py`,
+f757911) is the Mini's and does not run here.
 
 ## On, off, and what turns each on
 

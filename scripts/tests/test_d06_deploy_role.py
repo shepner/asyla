@@ -371,9 +371,10 @@ def main_cases() -> list[bool]:
         return HUB_STAND_IN
 
     real = (dr.unpack_tool, dr.pull_images, dr.hub_sign_in, dr.stack_tag, dr.has_tool, dr.build_host.load_spec,
-            dr.run_start, dr.stack_revision, dr.check_tool)
+            dr.run_start, dr.stack_revision, dr.check_tool, dr.installed_images)
     dr.unpack_tool = lambda rev, into: seen.setdefault("order", []).append(f"tool {rev}")
     dr.pull_images = lambda spec, tag, registry: seen.setdefault("order", []).append(f"images {registry}")
+    dr.installed_images = lambda spec, tag, registry: seen.setdefault("order", []).append(f"installed {registry}")
     dr.stack_revision = fake_revision
     dr.check_tool = fake_check
     dr.hub_sign_in = fake_hub
@@ -467,6 +468,28 @@ def main_cases() -> list[bool]:
         except SystemExit as e:   # argparse: the two modes exclude each other
             rc = e.code
         out.append(check("revision only: not with --dry-run", rc == 2 and not seen, repr(rc)))
+        seen.clear()
+        rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--installed"])))
+        argv = seen.get("argv", [])
+        out.append(check("installed: the installed images instead of the pull, then the revision, tool, mint, "
+                         "start and verify as in a run; exit 0",
+                         rc == 0 and seen.get("order") == ["installed gitea.asyla.org", "revision", f"tool {REV}"]
+                         and argv[3:5] == ["--token-role", "observability-d06"]
+                         and seen.get("verify") == ("d06", f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify"),
+                         repr((rc, seen, printed))))
+        seen.clear()
+        rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--installed", "--revision-only"])))
+        out.append(check("installed with revision only: no pull, then the revision and the tool check; nothing minted",
+                         rc == 0 and seen.get("order") == ["installed gitea.asyla.org", "revision", f"check {REV}"]
+                         and "argv" not in seen and "hub" not in seen and f"R = {REV}" in printed,
+                         repr((rc, seen, printed))))
+        seen.clear()
+        rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--dry-run", "--installed"])))
+        out.append(check("installed with dry run: the plan says no pull and reads digests first; runs nothing",
+                         rc == 0 and not seen and "as installed (no pull)" in printed
+                         and f"1. d06: {SCRIPT} digests (no token, no pull)" in printed
+                         and f"{SCRIPT} images" not in printed, printed))
+        seen.clear()
         out += given_token_main_cases(seen)
         seen.clear()
         os.environ.pop("THEORG_REGISTRY_PULL_TOKEN", None)
@@ -475,7 +498,7 @@ def main_cases() -> list[bool]:
                          and "THEORG_REGISTRY_PULL_TOKEN is not in the environment" in printed, printed))
     finally:
         (dr.unpack_tool, dr.pull_images, dr.hub_sign_in, dr.stack_tag, dr.has_tool, dr.build_host.load_spec,
-         dr.run_start, dr.stack_revision, dr.check_tool) = real
+         dr.run_start, dr.stack_revision, dr.check_tool, dr.installed_images) = real
         bh.ssh = _no_contact
         for n, v in saved.items():
             os.environ.pop(n, None)
@@ -515,6 +538,33 @@ def digests_cases() -> list[bool]:
     bh.ssh = fake(0, f"{REG}/theorg/observability-loki:latest {d1}\nother.example/theorg/observability-vector:latest {d2}\n")
     out.append(stops("digests: a theOrg image on another registry host stops", f"not on {REG}",
                      lambda: dr.image_digests(SPEC, REG)))
+    bh.ssh = _no_contact
+    return out
+
+
+def installed_cases() -> list[bool]:
+    """installed_images (--installed): `observability.sh digests` alone, no token, no pull."""
+    out, calls = [], []
+
+    def fake(stdout):
+        def f(target, cmd, **kw):
+            calls.append((target, cmd, kw.get("stdin")))
+            return Done(0, stdout)
+        return f
+
+    d1, d2 = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+    loki, vector = f"{REG}/theorg/observability-loki:{TAG}", f"{REG}/theorg/observability-vector:{TAG}"
+    bh.ssh = fake(f"{vector} {d2}\n{loki} {d1}\nprom/blackbox:v1 -\n")
+    rc, printed = quiet(lambda: dr.installed_images(SPEC, TAG, REG))
+    out.append(check("installed: digests on d06 only (no images, no stdin); the theOrg images, sorted; says no pull",
+                     calls == [("d06", f"{SCRIPT} digests", None)] and rc == [loki, vector] and "no pull" in printed,
+                     repr((calls, rc, printed))))
+    bh.ssh = fake(f"{loki} {d1}\n{vector} -\n")
+    out.append(stops("installed: a theOrg image with no registry digest stops, naming it", "observability-vector:",
+                     lambda: quiet(lambda: dr.installed_images(SPEC, TAG, REG))))
+    bh.ssh = fake(f"{loki} {d1}\n{REG}/theorg/observability-vector:latest {d2}\n")
+    out.append(stops("installed: an image of another tag stops (d06's scripts are not master)", "not this repo's master",
+                     lambda: quiet(lambda: dr.installed_images(SPEC, TAG, REG))))
     bh.ssh = _no_contact
     return out
 
@@ -1506,6 +1556,7 @@ results = [
     *main_cases(),
     *given_token_cases(),
     *digests_cases(),
+    *installed_cases(),
     *tool_cases(),
     *redirect_cases(),
     *registry_cases(),
