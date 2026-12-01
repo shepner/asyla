@@ -8,22 +8,37 @@
 #   vmh01-03    vmh/health.sh's asyla-vmh-health.prom
 # Only asyla_hw_* is kept: the trends Prometheus already has the rest of each node (ASY-TRD), and
 # this one alerts. `up` for each target is kept by Prometheus whatever metric_relabel_configs say.
+# Each target has a host label, its short name (asyla #1686, theOrg #1681: host="d06" as the stack's
+# own jobs carry it from STACK_HOST, compose.yml), so up and scrape_* say which host they are.
+# honor_labels: the checkers' own asyla_hw_* series already name their host, and d03's nas01
+# series must keep host="nas01" (not become exported_host with host="d03"); a series that
+# names no host takes its target's.
 scrape_configs:
   - job_name: asyla-hw
     scrape_interval: 1m
     scrape_timeout: 15s
+    honor_labels: true
     static_configs:
-      - targets:
-          - d01.asyla.org:9100
-          - d02.asyla.org:9100
-          - d03.asyla.org:9100
-          - d04.asyla.org:9100
-          - d05.asyla.org:9100
-          - d06.asyla.org:9100
-          - d07.asyla.org:9100
-          - vmh01.asyla.org:9100
-          - vmh02.asyla.org:9100
-          - vmh03.asyla.org:9100
+      - targets: [d01.asyla.org:9100]
+        labels: {host: d01}
+      - targets: [d02.asyla.org:9100]
+        labels: {host: d02}
+      - targets: [d03.asyla.org:9100]
+        labels: {host: d03}
+      - targets: [d04.asyla.org:9100]
+        labels: {host: d04}
+      - targets: [d05.asyla.org:9100]
+        labels: {host: d05}
+      - targets: [d06.asyla.org:9100]
+        labels: {host: d06}
+      - targets: [d07.asyla.org:9100]
+        labels: {host: d07}
+      - targets: [vmh01.asyla.org:9100]
+        labels: {host: vmh01}
+      - targets: [vmh02.asyla.org:9100]
+        labels: {host: vmh02}
+      - targets: [vmh03.asyla.org:9100]
+        labels: {host: vmh03}
     metric_relabel_configs:
       - source_labels: [__name__]
         regex: asyla_hw_.*

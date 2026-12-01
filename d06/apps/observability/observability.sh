@@ -91,6 +91,10 @@ PUSHGATEWAY_GATEWAY_ACCOUNTS="deploy-all:push,functionality-test:push,host-agent
 
 # asyla's settings (asyla hub, the observability-on-d06 item).
 PROMETHEUS_EXTERNAL_URL="${PROMETHEUS_EXTERNAL_URL:-https://prometheus.asyla.org}"
+# The host label the operations Prometheus gives the stack's own jobs (compose.yml, STACK_HOST;
+# theOrg #1681, asyla #1686): this host's short name, d06 here, a replica's own name on a replica
+# (is_replica reads the same name).
+STACK_HOST="$(hostname -s)"
 ALERTMANAGER_EXTERNAL_URL="${ALERTMANAGER_EXTERNAL_URL:-https://alertmanager.asyla.org}"
 # The Vikunja projects alert-relay files alerts in, name=id (theOrg DEPLOY.md, "alert-relay on d06
 # (asyla)"): 170 is asyla's child of theOrg's Alerts project, 169 is theOrg's. The first entry,
@@ -170,7 +174,7 @@ WATCHDOG_WAIT_S="${OBSERVABILITY_WATCHDOG_WAIT_S:-450}"
 # delivery_selftest, _request, PING_RETRY_FIRST_SECONDS).
 DELIVERY_WAIT_S="${OBSERVABILITY_DELIVERY_WAIT_S:-180}"
 
-export DOCKER_DL OBSERVABILITY_ROOT OBSERVABILITY_TAG PROMETHEUS_EXTERNAL_URL ALERTMANAGER_EXTERNAL_URL \
+export DOCKER_DL OBSERVABILITY_ROOT OBSERVABILITY_TAG PROMETHEUS_EXTERNAL_URL STACK_HOST ALERTMANAGER_EXTERNAL_URL \
   ALERT_PROJECTS CHRONICLE_VECTOR_ADDRESS COMPOSE_PROJECT_NAME \
   OPENBAO_ADDR ALERT_EMAIL_TO ALERT_WATCHDOG_PING HOME_ASSISTANT_URL LOKI_GATEWAY_ACCOUNTS \
   PROMETHEUS_WRITE_GATEWAY_ACCOUNTS PUSHGATEWAY_GATEWAY_ACCOUNTS
