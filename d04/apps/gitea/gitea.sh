@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gitea on d04 (copied from d03/apps/gitea at the move; verify differs). Usage: gitea.sh [switch ...] e.g. backup|restore|update|refresh|up|down|restart|verify|cron-config|logs
+# Gitea on d04 (copied from d03/apps/gitea at the move; verify differs). Usage: gitea.sh [switch ...] e.g. backup|restore|update|refresh|up|down|restart|verify|cron-config|oidc-plan|oidc-apply|logs
 # Switches can be combined (e.g. down backup up). Run from anywhere; loads ~/scripts/docker/common.env.
 # Data under /mnt/docker/Gitea; backup mirrors it to /mnt/nas/data1/docker/Gitea/mirror (Gitea briefly stopped).
 
@@ -416,6 +416,294 @@ check_cron_config() {
   cron_ini check "$started" || echo "[WARN] Could not check $GITEA_APP_INI [$GITEA_CRON_SECTION]" >&2
 }
 
+# Keycloak login source (asyla #645; theOrg people's access piece 10): an OAuth2 source "keycloak",
+# provider OpenID Connect, beside the local login, which stays. README, "Sign-in through Keycloak".
+# oidc-plan prints what oidc-apply would change and changes nothing; oidc-apply makes it so, and a
+# second run changes nothing. Both read the client secret as the first line of stdin
+# (scripts/app_switch.sh d04 gitea oidc-plan|oidc-apply GITEA_OIDC_CLIENT_SECRET).
+#
+# The secret is never in an argv: Gitea 1.27.3's `admin auth add-oauth`/`update-oauth` take it only
+# as --secret (cmd/admin_auth_oauth.go; no env or file source) and it has no API for sources. So the
+# CLI adds or updates the source with every value but the secret, and the secret goes into
+# login_source.cfg's ClientSecret (plain JSON: services/auth/source/oauth2/source.go ToDB) through
+# SQL on sqlite3's stdin. The running Gitea registers a source it does not know on the first
+# sign-in with it (routers/web/auth/oauth.go SignInOAuth: "no provider for" -> ResetOAuth2, from the
+# DB), so a new source needs no restart. A change to a source it already registered (at start or
+# first use) applies at Gitea's next start (the nightly backup stops and starts it); never restarted here.
+OIDC_NAME="keycloak"
+OIDC_KEY="gitea"
+OIDC_ISSUER="https://id.asyla.org/realms/theorg"
+OIDC_DISCOVERY_URL="$OIDC_ISSUER/.well-known/openid-configuration"
+OIDC_SCOPES="openid profile email"
+OIDC_GROUP_CLAIM="groups"
+OIDC_ADMIN_GROUP="forge-admin"
+GITEA_DB="/data/gitea/gitea.db"
+# Keycloak's client secrets are URL-safe tokens; nothing else (no quote, space or backslash) can
+# reach the SQL below.
+OIDC_CLIENT_VALUE_PATTERN='^[A-Za-z0-9._~+/=-]{16,200}$'   # {m,n} under 255: BSD regex's RE_DUP_MAX
+
+gitea_cli() {
+  docker exec -u git gitea gitea "$@" </dev/null
+}
+
+# sqlite3 with the SQL on stdin (never in an argv). Extra sqlite3 options first, e.g. -readonly.
+gitea_sql_stdin() {
+  docker exec -i -u git gitea sqlite3 "$@" -cmd ".timeout 5000" "$GITEA_DB"
+}
+
+# The flags for add-oauth/update-oauth, one token per line: every value but the secret, including
+# every value oidc_review compares, so update-oauth (which changes only the flags it is given:
+# c.IsSet in cmd/admin_auth_oauth.go) also clears one that drifted. An empty value is still set.
+# group-team-map-removal is a BoolFlag, so its false is one token, --flag=false.
+oidc_flags() {
+  local s
+  printf '%s\n' --name "$OIDC_NAME" --provider openidConnect --key "$OIDC_KEY" \
+    --auto-discover-url "$OIDC_DISCOVERY_URL" --group-claim-name "$OIDC_GROUP_CLAIM" \
+    --admin-group "$OIDC_ADMIN_GROUP" --icon-url "" --required-claim-name "" \
+    --required-claim-value "" --restricted-group "" --group-team-map "" \
+    --group-team-map-removal=false
+  for s in $OIDC_SCOPES; do printf '%s\n' --scopes "$s"; done
+}
+
+# oidc_state: the source named $OIDC_NAME as one JSON line, its cfg without ClientSecret; empty when
+# there is none. The SQL holds no secret, so it can be an argv.
+oidc_state() {
+  gitea_sql_ro "select json_object('id', id, 'type', type, 'active', is_active, 'tfp', two_factor_policy, 'cfg', json(json_remove(cfg, '\$.ClientSecret'))) from login_source where name = '$OIDC_NAME';"
+}
+
+# oidc_secret_matches ID SECRET: prints 1 when the stored ClientSecret equals SECRET, else 0.
+# sqlite3's stderr is dropped: an error message could quote the SQL, which holds the secret.
+oidc_secret_matches() {
+  printf "select coalesce(json_extract(cfg, '\$.ClientSecret') = '%s', 0) from login_source where id = %d;\n" "$2" "$1" \
+    | gitea_sql_stdin -readonly 2>/dev/null \
+    || { echo "[ERROR] sqlite3 failed reading the stored client secret (its message is not shown: it could quote the secret)" >&2; return 1; }
+}
+
+# oidc_review STATE_JSON: compares the source with the wanted values and checks the settings an SSO
+# sign-in depends on. Prints the review; its last line is ACTION=add|update|none, or ACTION=refuse.
+# Reads only the named keys of app.ini (it holds Gitea's secrets) and the discovery document.
+oidc_review() {
+  local disc
+  disc="$(docker exec gitea curl -sf --max-time 15 "$OIDC_DISCOVERY_URL" </dev/null 2>/dev/null)" || disc=""
+  python3 - "$1" "$GITEA_APP_INI" "$disc" "$OIDC_ISSUER" "$(oidc_flags)" <<'PY'
+import json, re, sys
+
+state, ini_path, disc, issuer, flags = sys.argv[1:6]
+refuse = []
+
+# Settings an SSO sign-in depends on (docs.gitea.com/1.27 config cheat sheet; modules/setting/oauth2.go).
+HEADER = re.compile(r"^\s*\[\s*([^\]]*?)\s*\]\s*$")
+KEYLINE = re.compile(r"^\s*([^=:\s;#\[][^=:]*?)\s*[=:]\s*(.*?)\s*$")
+WANT_KEYS = {("service", "DISABLE_REGISTRATION"), ("oauth2_client", "ENABLE_AUTO_REGISTRATION"),
+             ("oauth2_client", "ACCOUNT_LINKING"), ("oauth2_client", "USERNAME")}
+ini, cur = {}, None
+try:
+    with open(ini_path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = HEADER.match(line.rstrip("\r\n"))
+            if m:
+                cur = m.group(1)
+                continue
+            m = KEYLINE.match(line.rstrip("\r\n"))
+            if m and (cur, m.group(1)) in WANT_KEYS:
+                ini[(cur, m.group(1))] = m.group(2)
+except OSError as e:
+    refuse.append(f"cannot read {ini_path}: {e.strerror}")
+
+def ini_value(raw):
+    """The value as go-ini reads it: surrounding quotes, then an inline comment, then whitespace."""
+    v = raw.strip()
+    if v[:1] in ('"', "`") and v.find(v[0], 1) > 0:   # go-ini: up to the last matching quote
+        return v[1:v.rfind(v[0])]
+    for c in (" ;", " #", "\t;", "\t#"):
+        i = v.find(c)
+        if i >= 0:
+            v = v[:i]
+    v = v.strip()
+    if len(v) > 1 and v[0] == v[-1] and v[0] in "\"'":
+        v = v[1:-1]
+    return v
+
+# Fail closed: anything but a literal go-ini reads the safe way is refused.
+TRUE = {"1", "t", "true", "y", "yes", "on"}
+FALSE = {"0", "f", "false", "n", "no", "off"}
+vals = {k: ini_value(v) for k, v in ini.items()}
+def shown_ini(k):
+    return repr(vals[k]) if k in vals else "unset"
+reg_k, auto_k, link_k = (("service", "DISABLE_REGISTRATION"), ("oauth2_client", "ENABLE_AUTO_REGISTRATION"),
+                         ("oauth2_client", "ACCOUNT_LINKING"))
+print(f"[INFO] app.ini [service] DISABLE_REGISTRATION = {shown_ini(reg_k)}")
+print(f"[INFO] app.ini [oauth2_client] ENABLE_AUTO_REGISTRATION = {shown_ini(auto_k)}; "
+      f"ACCOUNT_LINKING = {shown_ini(link_k)}")
+if vals.get(reg_k, "").lower() not in TRUE:
+    refuse.append(f"[service] DISABLE_REGISTRATION is {shown_ini(reg_k)}, not a true literal (1 t true y yes on): "
+                  "an SSO sign-in could register a new account")
+if auto_k in vals and vals[auto_k].lower() not in FALSE:
+    refuse.append(f"[oauth2_client] ENABLE_AUTO_REGISTRATION is {shown_ini(auto_k)}, not unset or a false literal "
+                  "(0 f false n no off): an SSO sign-in could create an account")
+if link_k in vals and vals[link_k] not in ("login", "disabled"):
+    refuse.append(f"[oauth2_client] ACCOUNT_LINKING is {shown_ini(link_k)}, not unset, login or disabled: "
+                  "auto would let a matching name or email take over an account")
+if not refuse and vals.get(link_k, "login") == "login":
+    print("[INFO] So an SSO sign-in creates no account: an unlinked one gets Gitea's link page, where the "
+          "local password links it once (ACCOUNT_LINKING login)")
+elif not refuse:
+    print("[INFO] So an SSO sign-in creates no account (registration and auto-registration off)")
+
+# Discovery, fetched from inside the gitea container: the CLI and the server both need it.
+try:
+    got = json.loads(disc).get("issuer") if disc else None
+except ValueError:
+    got = None
+if got == issuer:
+    print(f"[INFO] Discovery from the gitea container: issuer {got}")
+else:
+    refuse.append(f"the gitea container could not read the discovery document with issuer {issuer} (got {got!r})")
+
+# The wanted source, from the same flags the CLI gets: "--flag value" pairs, or one "--flag=value"
+# token; a value may be empty.
+f = flags.split("\n")
+pairs, i = [], 0
+while i < len(f):
+    if "=" in f[i] and f[i].startswith("--"):
+        pairs.append(tuple(f[i].split("=", 1)))
+        i += 1
+    else:
+        pairs.append((f[i], f[i + 1]))
+        i += 2
+val = {k: v for k, v in pairs if k != "--scopes"}
+want = {
+    "Provider": val["--provider"], "ClientID": val["--key"],
+    "OpenIDConnectAutoDiscoveryURL": val["--auto-discover-url"],
+    "Scopes": [v for k, v in pairs if k == "--scopes"],
+    "GroupClaimName": val["--group-claim-name"], "AdminGroup": val["--admin-group"],
+    "RestrictedGroup": val["--restricted-group"], "RequiredClaimName": val["--required-claim-name"],
+    "RequiredClaimValue": val["--required-claim-value"], "GroupTeamMap": val["--group-team-map"],
+    "GroupTeamMapRemoval": val["--group-team-map-removal"].lower() in ("1", "t", "true"),
+    "IconURL": val["--icon-url"],
+}
+shown = " ".join(a if a.startswith("--") else repr(a) if a == "" or " " in a else a for a in f)
+
+if not state.strip():
+    action = "add"
+    print(f"[PLAN] No login source named {val['--name']!r}: add it (OpenID Connect, active)")
+    print(f"[PLAN]   gitea admin auth add-oauth {shown}")
+else:
+    s = json.loads(state)
+    print(f"[INFO] Login source {val['--name']!r} exists: id {s['id']}, type {s['type']}, active {s['active']}")
+    if s["type"] != 6:
+        refuse.append(f"source {val['--name']!r} (id {s['id']}) is type {s['type']}, not OAuth2 (6); not touched")
+        action = "update"
+    else:
+        cfg = s["cfg"] if isinstance(s["cfg"], dict) else json.loads(s["cfg"] or "{}")
+        # An absent key is Go's zero value ("", [], false), as Gitea reads it.
+        diff = [(k, cfg.get(k), v) for k, v in want.items()
+                if (cfg.get(k) if cfg.get(k) is not None else type(v)()) != v]
+        if s["active"] != 1:
+            diff.append(("is_active", s["active"], 1))
+        if s["tfp"] != "":
+            diff.append(("two_factor_policy", s["tfp"], ""))
+        if diff:
+            action = "update"
+            for k, old, new in diff:
+                print(f"[PLAN]   {k}: {old!r} -> {new!r}")
+            print(f"[PLAN]   gitea admin auth update-oauth --id {s['id']} {shown}")
+            if s["active"] != 1:
+                refuse.append("the source is inactive; the CLI cannot activate it (Site Administration does)")
+        else:
+            action = "none"
+            print("[INFO] Every value but the secret is as wanted")
+
+for r in refuse:
+    print(f"[ERROR] {r}", file=sys.stderr)
+print("ACTION=refuse" if refuse else f"ACTION={action}")
+PY
+}
+
+# do_oidc plan|apply: the client secret is the first line of stdin.
+oidc_id() {
+  python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$1"
+}
+
+do_oidc() {
+  local mode="$1" secret="" state review action after id="" same=0 n f flags=()
+  IFS= read -r secret || true
+  if ! [[ "$secret" =~ $OIDC_CLIENT_VALUE_PATTERN ]]; then
+    secret=""
+    echo "[ERROR] oidc-$mode needs Keycloak's client secret for '$OIDC_KEY' as the first line of stdin (16-200 URL-safe characters): scripts/app_switch.sh d04 gitea oidc-$mode GITEA_OIDC_CLIENT_SECRET" >&2
+    exit 2
+  fi
+  while IFS= read -r f; do flags+=("$f"); done < <(oidc_flags)
+  echo "[INFO] Login sources now (gitea admin auth list):"
+  gitea_cli admin auth list | sed 's/^/         /'
+  state="$(oidc_state)" || { echo "[ERROR] Could not read login_source" >&2; exit 1; }
+  review="$(oidc_review "$state")" || { echo "[ERROR] Review failed" >&2; exit 1; }
+  printf '%s\n' "$review" | grep -v '^ACTION=' || true
+  action="$(printf '%s\n' "$review" | sed -n 's/^ACTION=//p' | tail -1)"
+  case "$action" in
+    add|update|none) ;;
+    *) echo "[ERROR] oidc-$mode stops here (see above); nothing changed" >&2; exit 1 ;;
+  esac
+
+  if [ -n "$state" ]; then
+    id="$(oidc_id "$state")" || { echo "[ERROR] Could not read the id of source $OIDC_NAME" >&2; exit 1; }
+    same="$(oidc_secret_matches "$id" "$secret")" || { echo "[ERROR] Could not compare the client secret" >&2; exit 1; }
+  fi
+  if [ "$same" = "1" ]; then
+    echo "[INFO] ClientSecret: the stored one is the given one"
+  else
+    echo "[PLAN] ClientSecret: set from the given one (SQL on sqlite3's stdin; never in an argv or output)"
+  fi
+  if [ "$action" = "none" ] && [ "$same" = "1" ]; then
+    echo "[INFO] Nothing to change"
+    return 0
+  fi
+  if [ "$mode" = "plan" ]; then
+    echo "[INFO] Plan only: nothing changed. oidc-apply makes the changes above."
+    return 0
+  fi
+
+  case "$action" in
+    add)    gitea_cli admin auth add-oauth "${flags[@]}" || { echo "[ERROR] add-oauth failed (Gitea deletes a source it cannot register)" >&2; exit 1; } ;;
+    update) gitea_cli admin auth update-oauth --id "$id" "${flags[@]}" || { echo "[ERROR] update-oauth failed" >&2; exit 1; } ;;
+  esac
+  state="$(oidc_state)" || { echo "[ERROR] Could not read login_source after $action" >&2; exit 1; }
+  [ -n "$state" ] || { echo "[ERROR] No source named $OIDC_NAME after $action" >&2; exit 1; }
+  id="$(oidc_id "$state")" || { echo "[ERROR] Could not read the id of source $OIDC_NAME after $action" >&2; exit 1; }
+  if [ "$same" != "1" ]; then
+    # sqlite3's stderr is dropped: an error message could quote the SQL, which holds the secret.
+    n="$(printf "update login_source set cfg = json_set(cfg, '\$.ClientSecret', '%s'), updated_unix = cast(strftime('%%s', 'now') as integer) where id = %d and name = '%s' and type = 6;\nselect changes();\n" "$secret" "$id" "$OIDC_NAME" \
+      | gitea_sql_stdin 2>/dev/null)" || n="failed"
+    if [ "$n" != "1" ]; then
+      echo "[ERROR] Could not set the client secret on source $id (sqlite3: '$n' rows changed, not 1; its message is not shown: it could quote the secret)." >&2
+      echo "[ERROR] The source keeps the secret it had: after add-oauth that is empty, with the source already active. Sign-in through it fails until oidc-apply succeeds, and a sign-in tried before the secret was set leaves the running Gitea with an empty secret until its next start" >&2
+      exit 1
+    fi
+    echo "[INFO] ClientSecret set on source $id"
+  fi
+
+  # Converged? Re-read the source and review it again: every value as wanted and the stored secret
+  # the given one, or exit 1.
+  state="$(oidc_state)" || { echo "[ERROR] Could not re-read login_source after $action" >&2; exit 1; }
+  review="$(oidc_review "$state" 2>&1)" || { echo "[ERROR] Review after $action failed" >&2; exit 1; }
+  after="$(printf '%s\n' "$review" | sed -n 's/^ACTION=//p' | tail -1)"
+  same="$(oidc_secret_matches "$id" "$secret")" || same="failed"
+  secret=""
+  if [ "$after" != "none" ] || [ "$same" != "1" ]; then
+    printf '%s\n' "$review" | grep -E '^\[(PLAN|ERROR)\]' >&2 || true
+    echo "[ERROR] oidc-apply did not converge: the re-read source still needs '$after', and the stored secret matches the given one: '$same' (want 'none' and '1'); oidc-plan shows what remains" >&2
+    exit 1
+  fi
+  echo "[INFO] Re-read source $id: every value is as wanted and the stored secret is the given one"
+  if [ "$action" = "add" ]; then
+    echo "[INFO] New source: the running Gitea loads it from the database at its first sign-in; not restarted"
+  else
+    echo "[INFO] Changed an existing source: the running Gitea keeps what it registered until its next start (the nightly backup stops and starts it); not restarted here"
+  fi
+  echo "[INFO] Login sources now (gitea admin auth list):"
+  gitea_cli admin auth list | sed 's/^/         /'
+}
+
 run_cmd() {
   local cmd="$1"
   case "$cmd" in
@@ -459,6 +747,13 @@ run_cmd() {
     cron-config)
       cron_ini apply || exit 1
       ;;
+    # Exit on failure inside do_oidc. The secret is stdin's first line (scripts/app_switch.sh).
+    oidc-plan)
+      do_oidc plan
+      ;;
+    oidc-apply)
+      do_oidc apply
+      ;;
     logs)
       run_compose logs -f
       ;;
@@ -484,6 +779,9 @@ if [ $# -eq 0 ]; then
   echo "             print the package cleanup rules and app.ini's [cron.cleanup_packages] (read-only; warns on drift)" >&2
   echo "  cron-config - set app.ini [cron.cleanup_packages] RUN_AT_START = false, SCHEDULE = 10 3 * * * (03:10 local);" >&2
   echo "             backup beside it first; applies at Gitea's next start, never restarts Gitea" >&2
+  echo "  oidc-plan - what oidc-apply would change on the Keycloak login source '$OIDC_NAME' (read-only; client secret on stdin)" >&2
+  echo "  oidc-apply - add or update login source '$OIDC_NAME' (OpenID Connect, $OIDC_ISSUER, client $OIDC_KEY);" >&2
+  echo "             secret from stdin's first line, never in an argv; refuses if registration or auto-registration is on" >&2
   echo "  logs     - Follow logs (optionally for one service)" >&2
   exit 1
 fi
@@ -495,7 +793,7 @@ fi
 
 for cmd in "$@"; do
   if ! run_cmd "$cmd"; then
-    echo "Usage: $0 backup|restore|update|refresh|up|down|restart|verify|cron-config|logs [ ... ]" >&2
+    echo "Usage: $0 backup|restore|update|refresh|up|down|restart|verify|cron-config|oidc-plan|oidc-apply|logs [ ... ]" >&2
     exit 1
   fi
 done

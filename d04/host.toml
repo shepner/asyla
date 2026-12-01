@@ -45,6 +45,12 @@ mode = "600"
 [[app]]
 name = "gitea"
 verify = ["verify"]   # d04's copy: a local :3000 healthz failure fails verify
+# The Keycloak login source (asyla #645, README "Sign-in through Keycloak"): the operator's one-off
+# switches through scripts/app_switch.sh, the client secret on ssh stdin (build_host.py does not
+# read this key). From ~/local/asyla:
+#   python3 core/tools/credentials.py exec GITEA_OIDC_CLIENT_SECRET -- \
+#     projects/asyla-hosts/scripts/app_switch.sh d04 gitea oidc-plan GITEA_OIDC_CLIENT_SECRET
+switch_env = { "oidc-plan" = ["GITEA_OIDC_CLIENT_SECRET"], "oidc-apply" = ["GITEA_OIDC_CLIENT_SECRET"] }
 
 [[external]]
 name = "internal-access"
