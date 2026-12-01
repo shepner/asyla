@@ -85,8 +85,9 @@ start_env_optional = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN", "EMPORIA_OPENBAO_WRAP
 
 # theOrg's communications (d06/apps/communications, theOrg communications DEPLOY.md at beff7c55;
 # its images pinned to that commit, COMMS_TAG in communications.sh). The theorg-registry pull token
-# reaches it for the image pulls (COMMUNICATIONS_REGISTRY_PULL_TOKEN). The five values the start
-# needs are resolved from OpenBao (v2/communications/*, its README.md, Secrets) and go only into
+# reaches it for the image pulls (COMMUNICATIONS_REGISTRY_PULL_TOKEN). The six values the start
+# needs are resolved from OpenBao (v2/communications/*, and chat's Keycloak client secret at
+# v2/identity-platform/keycloak-client-theorg-chat; its README.md, Secrets) and go only into
 # the start commands' environment; communications.sh writes NATS users.conf with references only
 # and hands nats the passwords in its environment (README.md, NATS users). Not deployable until
 # theOrg's secrets-vault lets hub asyla read those records. Restored from
@@ -104,7 +105,7 @@ start = ["pull", "up"]
 verify = ["verify"]
 restore = true
 pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
-start_env = ["COMMS_POSTGRES_PASSWORD", "COMMS_NATS_WEBHOOK_MQ_USERNAME", "COMMS_NATS_WEBHOOK_MQ_PASSWORD", "COMMS_CHAT_API_TOKEN", "COMMS_VIKUNJA_WEBHOOK_SECRET"]
+start_env = ["COMMS_POSTGRES_PASSWORD", "COMMS_NATS_WEBHOOK_MQ_USERNAME", "COMMS_NATS_WEBHOOK_MQ_PASSWORD", "COMMS_CHAT_API_TOKEN", "COMMS_VIKUNJA_WEBHOOK_SECRET", "COMMS_CHAT_OIDC_CLIENT_SECRET"]
 start_env_optional = ["COMMS_MQ_USER_STAFF_WORKER_1_USERNAME", "COMMS_MQ_USER_STAFF_WORKER_1_PASSWORD", "COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_USERNAME", "COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_PASSWORD", "COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_USERNAME", "COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_PASSWORD", "COMMS_MQ_USER_STAFF_QA_1_USERNAME", "COMMS_MQ_USER_STAFF_QA_1_PASSWORD"]
 
 [[external]]

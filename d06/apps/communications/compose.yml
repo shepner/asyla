@@ -96,6 +96,15 @@ services:
       CHAT_SENDER: human:operator
       CHAT_AUTH_MODE: token
       CHAT_API_TOKEN: ${COMMS_CHAT_API_TOKEN:-}
+      # Sign-in through theOrg's Keycloak and the Home page (theOrg communications DEPLOY.md "Chat
+      # sign-in through Keycloak and the Home page", chat-api/oidc.py; in the image since beff7c55).
+      # Browsers without a session go to /auth/login, then Keycloak; the bearer token and /login stay
+      # for scripts. The client secret is a start value like the others (README.md, Secrets).
+      CHAT_OIDC_ISSUER: https://id.asyla.org/realms/theorg
+      CHAT_OIDC_CLIENT_ID: theorg-chat
+      CHAT_OIDC_CLIENT_SECRET: ${COMMS_CHAT_OIDC_CLIENT_SECRET:-}
+      CHAT_OIDC_REDIRECT_URI: https://theorg.asyla.org/auth/callback
+      CHAT_OIDC_REQUIRED_GROUP: front-door
       CHAT_REPLY_TIMEOUT_SECONDS: "300"
       CHAT_HISTORY_LIMIT: "200"
       NATS_HOST: nats:4222
