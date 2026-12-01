@@ -345,7 +345,13 @@ services:
     # "Communications on d06"): the set is chat-api alone, theorg.asyla.org:443 over verified https
     # (d06's Caddy), not local/'s four host.docker.internal jobs, which d06 does not publish to this
     # container (127.0.0.1 or not at all). No job here reads a token.
+    # STACK_HOST (theOrg 18921fc, observability#394; theOrg #1681, asyla #1686): the entrypoint
+    # gives the stack's own jobs a host target label where a target has none, so their series say
+    # which host they came from. observability.sh sets it to this host's short name (d06; a replica
+    # its own). pushgateway opts out in its file and the self-scrape job `prometheus` is not
+    # covered (base_config.py), so both stay without host; asyla-hw sets its own per target.
     environment:
+      STACK_HOST: "${STACK_HOST:?}"
       SCRAPE_DOCKER_STATE_EXPORTER: "true"
       SCRAPE_BLACKBOX_EXPORTER: "true"
       FEDERATE_INGEST: "true"

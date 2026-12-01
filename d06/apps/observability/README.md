@@ -244,7 +244,12 @@ into node_exporter textfiles. The job `asyla-hw` (`prometheus/scrape/asyla-hw.ym
 and vmh01-03 on `:9100` and keeps only `asyla_hw_*`; the rules (`prometheus/rules/asyla-hw.yml`)
 alert through Alertmanager and alert-relay, which files a task in asyla/asyla-hosts (`alert_repo`),
 named `HOST:hw:KEY`. Both directories are mounted by `compose.yml` on theOrg's deployer hooks
-(DEPLOY.md at 04f3170).
+(DEPLOY.md at 04f3170). Each target carries its short name as `host` (`up{job="asyla-hw",host="d01"}`;
+asyla #1686), with `honor_labels`, so a checker's own `host` wins (d03 serves `host="nas01"`).
+
+The stack's own jobs get `host="d06"` from `STACK_HOST` (theOrg 18921fc, #1681): `observability.sh`
+sets it to `hostname -s` and `compose.yml` passes it to the operations Prometheus. Only `prometheus`
+(the self-scrape job) and `pushgateway` (its series are other hosts') stay without `host`.
 
 | Checker | Host (served by) | Runs | Stale after |
 | --- | --- | --- | --- |
