@@ -24,10 +24,15 @@ replaces R3's mail off; theOrg #1097), so `configure` turns on mail and "Forgot 
 relay's client record is complete ("Mail on" below). `check-reset-off` and its stdin form,
 `scripts/cutover_bundle.sh`, `scripts/keycloak_backup.sh`, `scripts/openldap_backup.sh`, the
 `Dockerfile.*`, `publish-images.yml` and the rest of `deploy/` did not change; `cutover_mini.py`
-changed on the Mini's side only, and the bundle and manifest formats are unchanged. theOrg's four
-images and the cutover-bundle image are tagged with that sha by `publish-images.yml` on a push to
-main (`docker-compose.yml:438-442` at `d706369c`; the registry was not read for this pin; at
-`bb456ee` each was read present on 2026-11-21); the two upstream digests did not change.
+changed on the Mini's side only, and the bundle and manifest formats are unchanged; then to merged
+main `10b25f39` (`10b25f3905dd3240cf9651773a17b8d41eb29adb`, identity-platform#112: client gitea
+without PKCE; asyla #645, theOrg 1031). From `d706369c` to `10b25f39` nothing under `deploy/d05/`
+changed, nor `scripts/keycloak_backup.sh`, `scripts/openldap_backup.sh` or
+`scripts/cutover_bundle.sh`; `Dockerfile.cutover-bundle` changed one comment and
+`scripts/keycloak_realm.py` only `NO_PKCE`, adding Keycloak client `gitea`.
+theOrg's four images and the cutover-bundle image are tagged with that sha by `publish-images.yml`
+on a push to main (`docker-compose.yml:438-442` at `d706369c`); at `10b25f39` all five were read
+present in the registry (at `bb456ee` on 2026-11-21); the two upstream digests did not change.
 
 This folder is **M1** (agreed with theOrg): `up` creates the two networks, pulls the six images,
 places theOrg's root CA, reports on the openldap leaf, and starts **keycloak-db alone**. openldap
@@ -60,7 +65,7 @@ one-shots (backups, keycloak-configure) are never started by `up`.
 - openldap leaf: `/mnt/docker/IdentityPlatform/openldap-tls/{ldap.crt,ldap.key,ca.crt}`. `up` and
   `verify` only report it (missing is a warning, never fatal) and never issue.
   - `openldap-leaf.sh`: a byte-identical copy of theOrg identity-platform
-    `deploy/d05/openldap-leaf.sh` at `d706369c`, unchanged since `fcbed3fe` (git blob `1fae6b5c1c598e76e586899fca9250781825aea4`,
+    `deploy/d05/openldap-leaf.sh` at `10b25f39`, unchanged since `fcbed3fe` (git blob `1fae6b5c1c598e76e586899fca9250781825aea4`,
     SHA-256 `2ea98d896a8c6085ea30f539883c33a543204fe994e231ef8663f2ff740681b1`). Never edit it
     here; a new version is a new copy and a new provenance line. It needs util-linux `flock` on the
     host (d05: util-linux 2.41.5, read 2026-11-14) and pulls `smallstep/step-cli:0.30.2` (pinned by
@@ -124,7 +129,7 @@ one-shots (backups, keycloak-configure) are never started by `up`.
   onto the compose names (its header). Only the long-running services (keycloak, keycloak-db,
   openldap) name a secret in `compose.yml`; every one-shot (configure, the backup and restore runs)
   takes its value on stdin, as theOrg's merged main since `5dd8de6` (PR #88); the image tag is
-  pinned to `d706369c` (`compose.yml` header). Images are pulled with the theorg-registry token the
+  pinned to `10b25f39` (`compose.yml` header). Images are pulled with the theorg-registry token the
   workstation hands over at use (`pull_token_env`, as `IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN`)
   through `docker-credential-identity-platform-env`, under a throwaway `DOCKER_CONFIG`.
 - Data: `/mnt/docker/IdentityPlatform/{ca,keycloak-db}` in M1. The system of record stays on the
@@ -143,8 +148,8 @@ runs the cutover image's `unpack` into the two dirs the restores read (`backup/`
 `openldap-backup/` under `/mnt/docker/IdentityPlatform`).
 
 - Pin: `CUTOVER_BUNDLE_COMMIT` in `identity-platform.sh` (one line) is theOrg identity-platform
-  merged main `d706369c` (`d706369c435a092948f4e86fad36f1a8a74cac51`, the #98 merge; #87 merged as
-  `8ff2201a`, #89 as `bb456ee`), the same commit as `IDENTITY_PLATFORM_TAG`. The image is
+  merged main `10b25f39` (`10b25f3905dd3240cf9651773a17b8d41eb29adb`, identity-platform#112; #87
+  merged as `8ff2201a`, #89 as `bb456ee`, #98 as `d706369c`), the same commit as `IDENTITY_PLATFORM_TAG`. The image is
   `gitea.asyla.org/theorg/identity-platform-cutover-bundle:<that commit>`.
 - The relay: the operator copies pack's output on the Mini into the commands below: its `version`
   line (`m5-<12 hex>`, fetch-bundle's ARG) and its three sha256 lines, `manifests-sha256`,

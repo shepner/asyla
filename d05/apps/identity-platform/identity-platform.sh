@@ -8,7 +8,8 @@
 # theOrg's merged main 5dd8de6 (#86, #87, #88: every one-shot takes its value on stdin) and
 # bb456ee (#89: keycloak-configure's read-only check-reset-off, DEPLOY.md cutover step 6), then
 # d706369c (#98: the explicit mail switch KEYCLOAK_MAIL, unset is off, and the read-only
-# check-mail-off; d05's compose.yml sets KEYCLOAK_MAIL=on for keycloak-configure, operator yes, asyla #657).
+# check-mail-off; d05's compose.yml sets KEYCLOAK_MAIL=on for keycloak-configure, operator yes, asyla #657),
+# then 10b25f39 (identity-platform#112: client gitea without PKCE; asyla #645).
 # This is M1 (agreed with theOrg): networks, images, theOrg's root
 # CA, a report on the openldap leaf, and keycloak-db alone. openldap and keycloak are never started
 # here: their first start is the M5 cutover (DEPLOY.md steps 5-6), after a restore, and theOrg's
@@ -45,8 +46,8 @@
 # never written to a file by this script); the rest of up is as on d05, and openldap and keycloak
 # still never start.
 # The openldap leaf (DEPLOY.md "Production on d05: directory (R10)"): openldap-leaf.sh beside this
-# script, a byte-identical copy of theOrg's deploy/d05/openldap-leaf.sh at d706369c, the same blob
-# as at fcbed3fe and bb456ee (README).
+# script, a byte-identical copy of theOrg's deploy/d05/openldap-leaf.sh at 10b25f39, the same blob
+# as at fcbed3fe, bb456ee and d706369c (README).
 #   leaf-issue  reads step-ca's `ldap` provisioner password (OpenBao secret/v2/certificate-management/
 #               step-ca/provisioners/ldap, field password) as one line on its own stdin, which the
 #               workstation writes (scripts/app_switch.sh, over ssh stdin), and writes it to
@@ -276,7 +277,7 @@ IDENTITY_PLATFORM_ROOT="$APP_ROOT"
 # theOrg's four images are pinned to the commit this folder is written from; the two upstream
 # images (keycloak, postgres) are pinned by digest in compose.yml. A pin by hand:
 # IDENTITY_PLATFORM_TAG_OVERRIDE=<a theOrg main sha whose images are published>.
-IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-d706369c435a092948f4e86fad36f1a8a74cac51}"
+IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-10b25f3905dd3240cf9651773a17b8d41eb29adb}"
 REGISTRY="gitea.asyla.org"
 export IDENTITY_PLATFORM_ROOT IDENTITY_PLATFORM_TAG
 
@@ -289,11 +290,11 @@ CA_FILE="$APP_ROOT/ca/root_ca.crt"
 LEAF_DIR="$APP_ROOT/openldap-tls"
 LEAF_SCRIPT="$SCRIPT_DIR/openldap-leaf.sh"
 
-# The M5 cutover bundle. The image is pinned to theOrg identity-platform's merged main d706369c
-# (#87, #88, #89 and #98 merged; its image published there, publish-images.yml tagging every image
-# with the main sha), the same commit as IDENTITY_PLATFORM_TAG. cutover_bundle.sh and
-# Dockerfile.cutover-bundle are unchanged from bb456ee.
-CUTOVER_BUNDLE_COMMIT="d706369c435a092948f4e86fad36f1a8a74cac51"
+# The M5 cutover bundle. The image is pinned to theOrg identity-platform's merged main 10b25f39
+# (#87, #88, #89, #98 and #112 merged; its image published there, publish-images.yml tagging every
+# image with the main sha), the same commit as IDENTITY_PLATFORM_TAG. cutover_bundle.sh is unchanged
+# from bb456ee, and Dockerfile.cutover-bundle too but for one comment changed from d706369c to 10b25f39.
+CUTOVER_BUNDLE_COMMIT="10b25f3905dd3240cf9651773a17b8d41eb29adb"
 CUTOVER_IMAGE="$REGISTRY/theorg/identity-platform-cutover-bundle:$CUTOVER_BUNDLE_COMMIT"
 CUTOVER_PKG_URL="https://$REGISTRY/api/packages/theorg/generic/identity-platform-cutover"
 CUTOVER_VERSION_RE='^m5-[0-9a-f]{12}$'
