@@ -13,7 +13,8 @@
 # mail relay (asyla #657): started last with no --wait, its compose service (no token, no TLS or
 # key mount, 2587 on 10.0.0.65 only, 9117 never published), the root pin agreeing three ways,
 # relay-status's word for stubbed docker output, relay-arm's stdin reaching arm.py as uid 10002,
-# verify's relay check, and a bad root stopping up and restart before compose.
+# verify's relay check, and a bad root stopping up and restart before compose. Last, verify's
+# chat sign-in checks: /health's "oidc" and the issuer's discovery read from inside chat-api.
 # Nothing here reaches a registry, the vault or a host; every value is a random stand-in made at run time.
 # Run: bash scripts/tests/test_communications_sh.sh
 # COMMUNICATIONS_SH=PATH tests another copy of communications.sh (a mutated one, to see cases fail).
@@ -32,6 +33,7 @@ mkdir -p "$T/home/scripts/docker" "$T/bin" "$T/app" "$T/dl" "$T/d1"
 cp "$REPO/docker/backup_lib.sh" "$T/home/scripts/docker/"
 printf 'DOCKER_DL=%s\nDOCKER_D1=%s\n' "$T/dl" "$T/d1" > "$T/home/scripts/docker/common.env"
 cp "$REPO"/d06/apps/communications/{compose.yml,compose.no-ticketing.yml,docker-credential-communications-env,theorg-v2-root.crt} "$T/app/"
+cp -R "$REPO/d06/apps/communications/theorg" "$T/app/"
 cp "${COMMUNICATIONS_SH:-$REPO/d06/apps/communications/communications.sh}" "$T/app/communications.sh"
 USERS="$T/dl/Communications/nats-runtime/users.conf"
 
@@ -74,7 +76,32 @@ case "$*" in
   "logs --since 2026-01-01T00:00:00.000000000Z "*) if [ -n "${STUB_RELAY_LOGS:-}" ]; then cat "$STUB_RELAY_LOGS" >&2; fi ;;
   "exec -i -u 10002 "*" python3 /app/arm.py") cat > "$STUB_ARM_STDIN"; echo "${STUB_ARM_SAYS:-ok}"; exit "${STUB_ARM_RC:-0}" ;;
   "exec "*" python3 /app/smoke.py probe --tls-name mail-relay.asyla.org") exit "${STUB_PROBE_RC:-0}" ;;
+  # verify's discovery probe: run for real with this python, on the issuer verify names (a
+  # file:// stand-in in the tests, so nothing is fetched from the network).
+  "compose "*" exec -T chat-api python -c "*)
+    while [ $# -gt 0 ] && [ "$1" != -c ]; do shift; done
+    shift; exec python3 -c "$@" ;;
+  # verify's other in-container checks: webhook-to-mq-vikunja's /health code, and nats's network
+  # for theOrg's anonymous-connect probe (whose docker run then exits 0).
+  "compose "*" exec -T webhook-to-mq-vikunja python -c "*) echo "${STUB_HOOK_CODE:-000}" ;;
+  "inspect communications-nats-1 "*) echo "${STUB_NATS_NET:-}" ;;
 esac
+EOF
+# curl (verify only): chat-api's /health answers STUB_CHAT_HEALTH, nats's /healthz
+# STUB_NATS_HEALTHZ; unset, or any other URL, is a refused connection (exit 7). -o drops the body.
+cat > "$T/bin/curl" <<'EOF'
+#!/bin/bash
+out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; http*) url="$1" ;; esac
+  shift
+done
+case "$url" in
+  */health) [ -n "${STUB_CHAT_HEALTH+x}" ] || exit 7; body="$STUB_CHAT_HEALTH" ;;
+  */healthz) [ -n "${STUB_NATS_HEALTHZ+x}" ] || exit 7; body="$STUB_NATS_HEALTHZ" ;;
+  *) exit 7 ;;
+esac
+if [ -z "$out" ]; then printf '%s\n' "$body"; fi
 EOF
 # stat: backup/ already has the image's owner and mode, so ensure_dirs needs no sudo.
 cat > "$T/bin/stat" <<'EOF'
@@ -105,7 +132,7 @@ case "$*" in
   *" import "*) exit "${STUB_IMPORT_RC:-0}" ;;
 esac
 EOF
-chmod +x "$T/bin/docker" "$T/bin/stat" "$T/bin/sudo" "$T/bin/date" "$T/bin/ssh"
+chmod +x "$T/bin/docker" "$T/bin/stat" "$T/bin/sudo" "$T/bin/date" "$T/bin/ssh" "$T/bin/curl"
 
 # Runs `communications.sh ${CS_CMD:-up}` in a clean environment plus the NAME=value words given;
 # sets OUT and LOG, returns its exit code.
@@ -140,11 +167,23 @@ if run_up "${START5[@]}"; then bad "up without COMMS_CHAT_OIDC_CLIENT_SECRET is 
 fi
 if grep -qF 'CHAT_OIDC_CLIENT_SECRET: ${COMMS_CHAT_OIDC_CLIENT_SECRET:-}' "$T/app/compose.yml" \
     && grep -qF 'CHAT_OIDC_ISSUER: https://id.asyla.org/realms/theorg' "$T/app/compose.yml" \
-    && grep -qF 'CHAT_OIDC_REDIRECT_URI: https://theorg.asyla.org/auth/callback' "$T/app/compose.yml"; then
+    && grep -qF 'CHAT_OIDC_REDIRECT_URI: https://theorg.asyla.org/auth/callback' "$T/app/compose.yml" \
+    && grep -qF 'CHAT_OIDC_CLIENT_ID: theorg-chat' "$T/app/compose.yml" \
+    && grep -qF 'CHAT_OIDC_REQUIRED_GROUP: front-door' "$T/app/compose.yml"; then
   ok "compose.yml: chat-api's sign-in settings; the client secret by reference only"
 else bad "compose.yml: chat-api's sign-in settings; the client secret by reference only"; fi
+# verify's issuer is compose.yml's, exactly.
+c_iss="$(sed -n 's/^ *CHAT_OIDC_ISSUER: //p' "$T/app/compose.yml")"
+s_iss="$(sed -n 's/^CHAT_OIDC_ISSUER_URL="\${COMMS_CHAT_OIDC_ISSUER:-\(.*\)}"$/\1/p' "$T/app/communications.sh")"
+if [ -n "$c_iss" ] && [ "$c_iss" = "$s_iss" ]; then ok "verify's CHAT_OIDC_ISSUER_URL equals compose.yml's CHAT_OIDC_ISSUER"
+else bad "verify's CHAT_OIDC_ISSUER_URL equals compose.yml's CHAT_OIDC_ISSUER" "$c_iss / $s_iss"; fi
+# 1c. restart without chat's Keycloak client secret: refused before its down, naming it.
+if CS_CMD=restart run_up "${START5[@]}"; then bad "restart without COMMS_CHAT_OIDC_CLIENT_SECRET is refused"
+elif has "$OUT" "COMMS_CHAT_OIDC_CLIENT_SECRET" && ! has "$LOG" "compose"; then
+  ok "restart without COMMS_CHAT_OIDC_CLIENT_SECRET is refused before its down, naming it"
+else bad "restart without COMMS_CHAT_OIDC_CLIENT_SECRET is refused before its down, naming it" "$OUT"; fi
 
-# 2. The six values:users.conf holds a reference only; nats gets the quoted value by name.
+# 2. The six values: users.conf holds a reference only; nats gets the quoted value by name.
 if run_up "${START6[@]}"; then
   if grep -qF '{ user: "webhook-mq", password: $NATS_PW_0 }' "$USERS" && ! grep -qF "$V_MQ" "$USERS"; then
     ok "users.conf names webhook-mq with \$NATS_PW_0 and holds no password"
@@ -510,6 +549,7 @@ verify_case() {  # label want-in-OUT log-file-lines... (env words in VC_ENV)
   printf '%s\n' "$@" > "$LOGF"
   # shellcheck disable=SC2086
   run_cs COMMS_WAIT_S=0 COMMS_RELAY_WAIT_S=0 ${VC_ENV:-} STUB_RELAY_LOGS="$LOGF" -- verify
+  VC_RC=$?
   if has "$OUT" "$want"; then ok "verify: $label"; else bad "verify: $label" "$(grep -i relay <<< "$OUT")"; fi
 }
 VC_ENV="" verify_case "no relay warns" "[WARN] mail-relay is not deployed"
@@ -525,6 +565,33 @@ if has "$OUT" "step-ca" && has "$OUT" "clock" && has "$OUT" "provisioner" && ! h
 else bad "verify: the armed error names step-ca, the clock and the provisioner" "$(grep -i relay <<< "$OUT")"; fi
 has "$LOG" "/app/smoke.py" && bad "verify: no probe of an armed, unhealthy relay" "$LOG"
 VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=unhealthy" verify_case "a wait after the delivered line warns again" "[WARN] mail-relay is running unarmed" "$W" "$D" "$W"
+
+# V1. verify's sign-in checks. Every other check passes here (stubs), so the exit code is theirs.
+# The issuer is a file:// stand-in: its discovery document is read by the real probe, in this python.
+ISS="file://$T/oidc"
+mkdir -p "$T/oidc/.well-known"
+printf '{"issuer": "%s", "authorization_endpoint": "%s/auth"}\n' "$ISS" "$ISS" > "$T/oidc/.well-known/openid-configuration"
+V_OK="STUB_NATS_HEALTHZ={\"status\":\"ok\"} STUB_NATS_NET=communications_net STUB_HOOK_CODE=200"
+VC_ENV="$V_OK STUB_CHAT_HEALTH={\"status\":\"ok\",\"oidc\":\"on\"} COMMS_CHAT_OIDC_ISSUER=$ISS" \
+  verify_case "oidc on and a matching discovery" "[INFO] chat-api sign-in through Keycloak is on"
+if [ "$VC_RC" = 0 ] && has "$OUT" "[INFO] chat-api reaches $ISS; its discovery names that issuer" \
+    && ! has "$OUT" "[ERROR]" && has "$LOG" "exec -T chat-api python -c"; then
+  ok "verify: oidc on and the issuer confirmed from inside chat-api: both INFO lines, exit 0"
+else bad "verify: oidc on and the issuer confirmed from inside chat-api: both INFO lines, exit 0" "exit $VC_RC: $OUT"; fi
+VC_ENV="$V_OK STUB_CHAT_HEALTH={\"status\":\"ok\",\"oidc\":\"off\"} COMMS_CHAT_OIDC_ISSUER=$ISS" \
+  verify_case "oidc off is an error" "[ERROR] chat-api /health does not report \"oidc\": \"on\""
+if [ "$VC_RC" != 0 ] && [ "$(grep -c '^\[ERROR\]' <<< "$OUT")" = 1 ]; then ok "verify: oidc off alone fails verify"
+else bad "verify: oidc off alone fails verify" "exit $VC_RC: $OUT"; fi
+VC_ENV="$V_OK STUB_CHAT_HEALTH={\"status\":\"ok\",\"oidc\":\"on\"} COMMS_CHAT_OIDC_ISSUER=$ISS/" \
+  verify_case "a discovery naming another issuer is an error" "[ERROR] chat-api's check of $ISS/ discovery: issuer mismatch"
+if [ "$VC_RC" != 0 ] && [ "$(grep -c '^\[ERROR\]' <<< "$OUT")" = 1 ]; then ok "verify: an issuer mismatch alone fails verify"
+else bad "verify: an issuer mismatch alone fails verify" "exit $VC_RC: $OUT"; fi
+VC_ENV="$V_OK STUB_CHAT_HEALTH={\"status\":\"ok\",\"oidc\":\"on\"} COMMS_CHAT_OIDC_ISSUER=file://$T/no-such-issuer" \
+  verify_case "an unreachable issuer is an error" "[ERROR] chat-api's check of file://$T/no-such-issuer discovery: unreachable:"
+if [ "$VC_RC" != 0 ] && [ "$(grep -c '^\[ERROR\]' <<< "$OUT")" = 1 ]; then ok "verify: an unreachable issuer alone fails verify"
+else bad "verify: an unreachable issuer alone fails verify" "exit $VC_RC: $OUT"; fi
+if grep -qF 'authorization_endpoint' <<< "$OUT"; then bad "verify prints no discovery body" "$OUT"
+else ok "verify prints no discovery body"; fi
 
 # R7. A bad root: up and restart stop before any compose call.
 cp "$T/app/theorg-v2-root.crt" "$T/root.good"

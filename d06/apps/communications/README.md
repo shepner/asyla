@@ -91,8 +91,11 @@ TOOLS writes it), for chat-api's sign-in through Keycloak (`CHAT_OIDC_*` in `com
 communications DEPLOY.md "Chat sign-in through Keycloak and the Home page"). Browsers without a
 session are sent to `/auth/login`, then `https://id.asyla.org/realms/theorg`; people outside the
 group `front-door` are refused; the Home page is `/home`. The bearer token and the `/login` form
-stay for scripts and Staff. `verify` fails unless `/health` reports `"oidc": "on"`. To turn it
-off, remove the `CHAT_OIDC_ISSUER` line and verify's `oidc` check, then `up`.
+stay for scripts and Staff. `verify` fails unless `/health` reports `"oidc": "on"` and, from
+inside chat-api, `https://id.asyla.org/realms/theorg/.well-known/openid-configuration` answers
+over verified TLS with that `issuer` exactly (`CHAT_OIDC_ISSUER_URL` in `communications.sh`, kept
+equal to `compose.yml`'s `CHAT_OIDC_ISSUER`; the test checks they agree). To turn it off, remove
+the `CHAT_OIDC_ISSUER` line and verify's two sign-in checks, then `up`.
 
 The names go in the asyla hub's `data/components.toml` `[credentials.stored]` (the hub repo, not
 this one). `backup` and `restore` need only `COMMS_POSTGRES_PASSWORD`, and take it from the
