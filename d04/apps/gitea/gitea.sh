@@ -422,11 +422,14 @@ check_cron_config() {
 # second run changes nothing. Both read the client secret as the first line of stdin
 # (scripts/app_switch.sh d04 gitea oidc-plan|oidc-apply GITEA_OIDC_CLIENT_SECRET).
 #
-# The secret is never in an argv: Gitea 1.27.3's `admin auth add-oauth`/`update-oauth` take it only
-# as --secret (cmd/admin_auth_oauth.go; no env or file source) and it has no API for sources. So the
-# CLI adds or updates the source with every value but the secret, and the secret goes into
-# login_source.cfg's ClientSecret (plain JSON: services/auth/source/oauth2/source.go ToDB) through
-# SQL on sqlite3's stdin. The running Gitea registers a source it does not know on the first
+# The secret is in no argv on the host. Gitea's `admin auth add-oauth`/`update-oauth` take it only
+# as --secret (cmd/admin_auth_oauth.go, v1.27.3 and v28.4.0; no env or file source), so it goes as
+# Gitea's Helm chart passes it: by environment-variable name. `GITEA_OIDC_SECRET=... docker exec -e
+# GITEA_OIDC_SECRET` puts the value only in the docker CLI's environment, and `sh -c` inside the
+# container expands it into the short-lived gitea CLI's argv there (accepted). add-oauth sets it at
+# creation; update-oauth gets --secret only when the stored one differs. The stored one is compared
+# read-only, by SQL on sqlite3's stdin, so a second apply changes nothing. Gitea issue #8764 asks for
+# env input; asyla #1687 is the upgrade to v28.x. The running Gitea registers a source it does not know on the first
 # sign-in with it (routers/web/auth/oauth.go SignInOAuth: "no provider for" -> ResetOAuth2, from the
 # DB), so a new source needs no restart. A change to a source it already registered (at start or
 # first use) applies at Gitea's next start (the nightly backup stops and starts it); never restarted here.
@@ -446,9 +449,20 @@ gitea_cli() {
   docker exec -u git gitea gitea "$@" </dev/null
 }
 
-# sqlite3 with the SQL on stdin (never in an argv). Extra sqlite3 options first, e.g. -readonly.
+# gitea_cli_secret VALUE SUBCOMMAND ARGS...: `gitea admin auth SUBCOMMAND ARGS... --secret=VALUE` in
+# the container. VALUE reaches docker by environment-variable name only (-e NAME, no =value), so it
+# is in no host argv; sh -c expands it inside the container. One token, so a VALUE that starts
+# with - is never read as a flag.
+gitea_cli_secret() {
+  local value="$1"
+  shift
+  GITEA_OIDC_SECRET="$value" docker exec -u git -e GITEA_OIDC_SECRET gitea \
+    sh -c 'exec gitea admin auth "$@" --secret="$GITEA_OIDC_SECRET"' sh "$@" </dev/null
+}
+
+# sqlite3 read-only, with the SQL on stdin (never in an argv): compares the stored client secret.
 gitea_sql_stdin() {
-  docker exec -i -u git gitea sqlite3 "$@" -cmd ".timeout 5000" "$GITEA_DB"
+  docker exec -i -u git gitea sqlite3 -readonly -cmd ".timeout 5000" "$GITEA_DB"
 }
 
 # The flags for add-oauth/update-oauth, one token per line: every value but the secret, including
@@ -475,7 +489,7 @@ oidc_state() {
 # sqlite3's stderr is dropped: an error message could quote the SQL, which holds the secret.
 oidc_secret_matches() {
   printf "select coalesce(json_extract(cfg, '\$.ClientSecret') = '%s', 0) from login_source where id = %d;\n" "$2" "$1" \
-    | gitea_sql_stdin -readonly 2>/dev/null \
+    | gitea_sql_stdin 2>/dev/null \
     || { echo "[ERROR] sqlite3 failed reading the stored client secret (its message is not shown: it could quote the secret)" >&2; return 1; }
 }
 
@@ -626,7 +640,7 @@ oidc_id() {
 }
 
 do_oidc() {
-  local mode="$1" secret="" state review action after id="" same=0 n f flags=()
+  local mode="$1" secret="" state review action after id="" same=0 f flags=()
   IFS= read -r secret || true
   if ! [[ "$secret" =~ $OIDC_CLIENT_VALUE_PATTERN ]]; then
     secret=""
@@ -651,8 +665,10 @@ do_oidc() {
   fi
   if [ "$same" = "1" ]; then
     echo "[INFO] ClientSecret: the stored one is the given one"
+  elif [ -z "$state" ]; then
+    echo "[PLAN] ClientSecret: passed as --secret inside the gitea container (by env name; not in any host argv)"
   else
-    echo "[PLAN] ClientSecret: set from the given one (SQL on sqlite3's stdin; never in an argv or output)"
+    echo "[PLAN] ClientSecret: differs from the given one; update-oauth --secret"
   fi
   if [ "$action" = "none" ] && [ "$same" = "1" ]; then
     echo "[INFO] Nothing to change"
@@ -663,24 +679,25 @@ do_oidc() {
     return 0
   fi
 
+  # add-oauth always takes --secret; update-oauth only when the stored one differs, and with no
+  # other flag when only the secret differs (update-oauth changes only the flags it is given).
   case "$action" in
-    add)    gitea_cli admin auth add-oauth "${flags[@]}" || { echo "[ERROR] add-oauth failed (Gitea deletes a source it cannot register)" >&2; exit 1; } ;;
-    update) gitea_cli admin auth update-oauth --id "$id" "${flags[@]}" || { echo "[ERROR] update-oauth failed" >&2; exit 1; } ;;
+    add)
+      gitea_cli_secret "$secret" add-oauth "${flags[@]}" \
+        || { echo "[ERROR] add-oauth failed (Gitea deletes a source it cannot register)" >&2; exit 1; } ;;
+    update)
+      if [ "$same" = "1" ]; then
+        gitea_cli admin auth update-oauth --id "$id" "${flags[@]}"
+      else
+        gitea_cli_secret "$secret" update-oauth --id "$id" "${flags[@]}"
+      fi || { echo "[ERROR] update-oauth failed" >&2; exit 1; } ;;
+    none)
+      gitea_cli_secret "$secret" update-oauth --id "$id" || { echo "[ERROR] update-oauth --secret failed" >&2; exit 1; } ;;
   esac
   state="$(oidc_state)" || { echo "[ERROR] Could not read login_source after $action" >&2; exit 1; }
   [ -n "$state" ] || { echo "[ERROR] No source named $OIDC_NAME after $action" >&2; exit 1; }
   id="$(oidc_id "$state")" || { echo "[ERROR] Could not read the id of source $OIDC_NAME after $action" >&2; exit 1; }
-  if [ "$same" != "1" ]; then
-    # sqlite3's stderr is dropped: an error message could quote the SQL, which holds the secret.
-    n="$(printf "update login_source set cfg = json_set(cfg, '\$.ClientSecret', '%s'), updated_unix = cast(strftime('%%s', 'now') as integer) where id = %d and name = '%s' and type = 6;\nselect changes();\n" "$secret" "$id" "$OIDC_NAME" \
-      | gitea_sql_stdin 2>/dev/null)" || n="failed"
-    if [ "$n" != "1" ]; then
-      echo "[ERROR] Could not set the client secret on source $id (sqlite3: '$n' rows changed, not 1; its message is not shown: it could quote the secret)." >&2
-      echo "[ERROR] The source keeps the secret it had: after add-oauth that is empty, with the source already active. Sign-in through it fails until oidc-apply succeeds, and a sign-in tried before the secret was set leaves the running Gitea with an empty secret until its next start" >&2
-      exit 1
-    fi
-    echo "[INFO] ClientSecret set on source $id"
-  fi
+  [ "$same" = "1" ] || echo "[INFO] ClientSecret passed to Gitea as --secret for source $id"
 
   # Converged? Re-read the source and review it again: every value as wanted and the stored secret
   # the given one, or exit 1.

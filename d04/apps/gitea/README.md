@@ -209,12 +209,16 @@ DISABLE_REGISTRATION` is a true literal (`1 t true y yes on`, any case),
 document with the right issuer. app.ini values are read as go-ini reads them (quotes, then an
 inline ` ;` or ` #` comment, then whitespace stripped); anything else is refused.
 
-**The secret is never in an argv.** Gitea 1.27.3's CLI takes it only as `--secret`, and there is
-no API for login sources. So the CLI gets every other value, and the secret goes into
-`login_source.cfg` (plain JSON) through SQL on sqlite3's stdin. It reaches d04 as one line on ssh
-stdin (`app_switch.sh`). So `add-oauth` makes the source active with an empty secret, set a moment
-later: a sign-in tried in that moment leaves the running Gitea with an empty secret until its next
-start.
+**The secret is in no argv on the host.** Gitea's CLI takes it only as `--secret`
+(`cmd/admin_auth_oauth.go`, v1.27.3 and v28.4.0), and there is no API for login sources. So it goes
+the way Gitea's Helm chart passes it: by environment-variable name.
+`GITEA_OIDC_SECRET=... docker exec -u git -e GITEA_OIDC_SECRET gitea sh -c 'exec gitea admin auth add-oauth "$@" --secret="$GITEA_OIDC_SECRET"' sh <flags>`
+puts the value only in the docker CLI's environment; `sh -c` expands it inside the container, into
+the short-lived gitea CLI's argv there (accepted). It reaches d04 as one line on ssh stdin
+(`app_switch.sh`). `add-oauth` sets the secret at creation. `update-oauth --id N` gets `--secret`
+only when the stored secret differs from the given one, and only `--secret` when nothing else
+differs. The stored secret is compared read-only (SQL on sqlite3's stdin), so a second run passes
+nothing. Gitea issue #8764 asks for env input; asyla #1687 is the upgrade to v28.x.
 
 **No restart.** The running Gitea loads a source it has not registered from the database at that
 source's first sign-in (`routers/web/auth/oauth.go` `SignInOAuth`, "no provider for" →
