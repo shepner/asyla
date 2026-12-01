@@ -12,7 +12,10 @@
 # does, the value from the stub's own environment). A fake `gitea` on that PATH logs its own argv
 # (gitea-argv.log) and emulates `gitea admin auth list|add-oauth|update-oauth` as cmd/admin_auth*.go
 # store them (a given flag is set even when empty; a BoolFlag takes --flag or --flag=BOOL). The stub
-# serves a fixture discovery document for `curl`. app.ini is a fixture (GITEA_APP_INI).
+# serves a fixture discovery document for `curl`. app.ini is a fixture (GITEA_APP_INI). Both stubs,
+# and a wrapper around each other host command gitea.sh runs, log every environment entry whose
+# value is a fixture value (env.log): only the docker exec for `sh -c ... gitea admin auth`, and the
+# gitea it starts in the container, may hold one.
 # Needs bash, python3 and sqlite3 with JSON functions. Run from anywhere:
 #
 #   scripts/tests/test_gitea_oidc.sh
@@ -26,12 +29,13 @@ GITEA_SH="$REPO/d04/apps/gitea/gitea.sh"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 
-mkdir -p "$T/home" "$T/bin" "$T/gbin"
+mkdir -p "$T/home" "$T/bin" "$T/gbin" "$T/wbin"
 ln -s "$REPO" "$T/home/scripts"
 
 # Fixture values only, plain words: nothing in the repo looks like a real client secret.
 VAL1="fixture-value-for-oidc-one"
 VAL2="fixture-value-for-oidc-two"
+printf '%s\n' "$VAL1" "$VAL2" > "$T/fixtures"   # the stubs read them here, not from their environment
 ISSUER="https://id.asyla.org/realms/theorg"
 
 cat > "$T/bin/docker" <<'STUB'
@@ -42,6 +46,12 @@ import json, os, subprocess, sys
 d = os.environ["STUB_DIR"]
 with open(os.path.join(d, "argv.log"), "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\n")
+# env.log: each entry of this process's environment whose value is a fixture value, with its argv.
+fixtures = open(os.path.join(d, "fixtures")).read().split()
+with open(os.path.join(d, "env.log"), "a") as log:
+    for k, v in sorted(os.environ.items()):
+        if v in fixtures:
+            log.write(f"docker {k} {json.dumps(sys.argv[1:])}\n")
 a = sys.argv[1:]
 if a[:1] != ["exec"]:
     sys.exit(f"stub docker: unexpected {a[:2]}")
@@ -95,6 +105,11 @@ import json, os, sqlite3, sys
 d = os.environ["STUB_DIR"]
 with open(os.path.join(d, "gitea-argv.log"), "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\n")
+fixtures = open(os.path.join(d, "fixtures")).read().split()
+with open(os.path.join(d, "env.log"), "a") as log:
+    for k, v in sorted(os.environ.items()):
+        if v in fixtures:
+            log.write(f"gitea {k} {json.dumps(sys.argv[1:])}\n")
 cmd = ["gitea", *sys.argv[1:]]
 db = os.path.join(d, "gitea.db")
 
@@ -179,6 +194,22 @@ sys.exit(f"stub gitea: unexpected {cmd}")
 STUB
 chmod +x "$T/gbin/gitea"
 
+# The host commands gitea.sh runs besides docker go through a wrapper that adds to env.log each
+# exported variable whose value is a fixture value, then runs the real command. python3 running a
+# stub is that stub's own process, which logs itself.
+cat > "$T/logenv.sh" <<'STUB'
+while IFS= read -r v; do
+  for n in $(compgen -e); do
+    [ "${!n}" = "$v" ] && printf 'host %s %s\n' "$1" "$n" >> "$STUB_DIR/env.log"
+  done
+done < "$STUB_DIR/fixtures"
+STUB
+for c in python3 sed grep tail; do
+  printf '#!/bin/bash\ncase "${1:-}" in %s/bin/*|%s/gbin/*) ;; *) . %s/logenv.sh %s ;; esac\nexec %s "$@"\n' \
+    "$T" "$T" "$T" "$c" "$(command -v "$c")" > "$T/wbin/$c"
+  chmod +x "$T/wbin/$c"
+done
+
 make_db() {   # make_db [extra SQL]
   rm -f "$T/gitea.db"
   sqlite3 "$T/gitea.db" "CREATE TABLE login_source (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, type INTEGER NULL, name TEXT NULL, is_active INTEGER DEFAULT 0 NOT NULL, is_sync_enabled INTEGER DEFAULT 0 NOT NULL, two_factor_policy TEXT DEFAULT '' NOT NULL, cfg TEXT NULL, created_unix INTEGER NULL, updated_unix INTEGER NULL); CREATE UNIQUE INDEX UQE_login_source_name ON login_source (name); ${1:-}"
@@ -189,8 +220,8 @@ make_ini() {   # make_ini [extra lines]: d04's [service] as environment-to-ini w
 make_disc() { printf '{"issuer":"%s","token_endpoint":"%s/protocol/openid-connect/token"}\n' "${1:-$ISSUER}" "$ISSUER" > "$T/discovery.json"; }
 
 run() {   # run SWITCH STDIN: output in $T/out, exit in $rc
-  : > "$T/argv.log"; : > "$T/gitea-argv.log"; : > "$T/sql.log"
-  printf '%s' "$2" | env HOME="$T/home" PATH="$T/bin:$PATH" STUB_DIR="$T" GITEA_APP_INI="$T/app.ini" \
+  : > "$T/argv.log"; : > "$T/gitea-argv.log"; : > "$T/sql.log"; : > "$T/env.log"
+  printf '%s' "$2" | env HOME="$T/home" PATH="$T/bin:$T/wbin:$PATH" STUB_DIR="$T" GITEA_APP_INI="$T/app.ini" \
     bash "$GITEA_SH" "$1" > "$T/out" 2>&1
   rc=$?
 }
@@ -204,10 +235,22 @@ has()  { grep -qF -- "$1" "$T/out"; }
 no_secret_in_argv() { ! grep -qF -- "$VAL1" "$T/argv.log" && ! grep -qF -- "$VAL2" "$T/argv.log" \
   && ! grep -qF -- "$VAL1" "$T/out" && ! grep -qF -- "$VAL2" "$T/out" \
   && ! grep -qi 'update login_source' "$T/sql.log" && ! grep -qi 'update login_source' "$T/argv.log"; }
-# gitea_got VAL: the gitea CLI in the container got VAL as --secret, and no other fixture value.
+# gitea_got VAL: the gitea CLI in the container got VAL as one --secret=VAL token, and no other
+# fixture value.
 gitea_got() { local other="$VAL1"; [ "$1" = "$VAL1" ] && other="$VAL2"
-  grep -qF -- "\"--secret\", \"$1\"" "$T/gitea-argv.log" && ! grep -qF -- "$other" "$T/gitea-argv.log"; }
+  grep -qF -- "\"--secret=$1\"" "$T/gitea-argv.log" && ! grep -qF -- "$other" "$T/gitea-argv.log"; }
 gitea_got_none() { ! grep -qF -- "$VAL1" "$T/gitea-argv.log" && ! grep -qF -- "$VAL2" "$T/gitea-argv.log"; }
+# env_only_in_exec: a fixture value is in the environment of each docker exec that runs
+# `sh -c ... gitea admin auth` (as GITEA_OIDC_SECRET) and of the gitea add-oauth/update-oauth it starts
+# in the container, and of nothing else: no other docker call (sqlite3, curl, auth list), no other
+# gitea and no host command gitea.sh runs (env.log).
+env_only_in_exec() {
+  local execs d g
+  execs="$(grep -cF '"sh", "-c", "exec gitea admin auth ' "$T/argv.log")"
+  d="$(grep -cE '^docker GITEA_OIDC_SECRET \[.*"sh", "-c", "exec gitea admin auth ' "$T/env.log")"
+  g="$(grep -cE '^gitea GITEA_OIDC_SECRET \["admin", "auth", "(add|update)-oauth", ' "$T/env.log")"
+  [ "$d" = "$execs" ] && [ "$g" = "$execs" ] && [ "$(grep -c '' "$T/env.log")" = $((d + g)) ]
+}
 
 FLAGS_SHOWN="--name keycloak --provider openidConnect --key gitea --auto-discover-url $ISSUER/.well-known/openid-configuration --group-claim-name groups --admin-group forge-admin --icon-url '' --required-claim-name '' --required-claim-value '' --restricted-group '' --group-team-map '' --group-team-map-removal=false --scopes openid --scopes profile --scopes email"
 
@@ -230,15 +273,15 @@ if [ "$rc" = 0 ] && has "ClientSecret passed to Gitea as --secret for source 1" 
    && [ "$(q "select json_extract(cfg, '\$.ClientSecret') from login_source where name = 'keycloak'")" = "$VAL1" ] \
    && [ "$(q "select type || '|' || is_active || '|' || json_extract(cfg, '\$.Provider') || '|' || json_extract(cfg, '\$.ClientID') || '|' || json_extract(cfg, '\$.AdminGroup') || '|' || json_extract(cfg, '\$.GroupClaimName') || '|' || json(json_extract(cfg, '\$.Scopes')) from login_source")" = '6|1|openidConnect|gitea|forge-admin|groups|["openid","profile","email"]' ] \
    && grep -q '"add-oauth"' "$T/argv.log" && grep -qF '"--group-team-map-removal=false"' "$T/argv.log" \
-   && grep -q '"add-oauth".*"--secret"' "$T/gitea-argv.log" \
-   && no_secret_in_argv && gitea_got "$VAL1"; then
+   && grep -q '"add-oauth".*"--secret=' "$T/gitea-argv.log" \
+   && no_secret_in_argv && gitea_got "$VAL1" && env_only_in_exec; then
   ok "2 apply adds keycloak, secret as --secret in the container only, converged"
 else bad "2 apply adds (rc=$rc)"; fi
 
 # 3. a second apply changes nothing.
 run oidc-apply "$VAL1"$'\n'
 if [ "$rc" = 0 ] && has "Nothing to change" && ! grep -q 'oauth"' "$T/argv.log" \
-   && no_secret_in_argv && gitea_got_none; then
+   && no_secret_in_argv && gitea_got_none && [ ! -s "$T/env.log" ]; then
   ok "3 second apply: nothing to change"
 else bad "3 second apply (rc=$rc)"; fi
 
@@ -253,7 +296,7 @@ else bad "4a plan with a new secret (rc=$rc)"; fi
 run oidc-apply "$VAL2"$'\n'
 if [ "$rc" = 0 ] && has "Changed an existing source" && grep -q '"update-oauth"' "$T/argv.log" \
    && [ "$(q "select json_extract(cfg, '\$.ClientSecret') from login_source")" = "$VAL2" ] \
-   && no_secret_in_argv && gitea_got "$VAL2"; then
+   && no_secret_in_argv && gitea_got "$VAL2" && env_only_in_exec; then
   ok "4b apply sets the new secret only"
 else bad "4b apply with a new secret (rc=$rc)"; fi
 
@@ -267,7 +310,7 @@ else bad "5a drift plan (rc=$rc)"; fi
 run oidc-apply "$VAL2"$'\n'
 if [ "$rc" = 0 ] && grep -q '"update-oauth"' "$T/argv.log" \
    && [ "$(q "select json_extract(cfg, '\$.AdminGroup') || '|' || json_extract(cfg, '\$.ClientSecret') from login_source")" = "forge-admin|$VAL2" ] \
-   && no_secret_in_argv && gitea_got_none; then
+   && no_secret_in_argv && gitea_got_none && [ ! -s "$T/env.log" ]; then
   ok "5b drift fixed, secret kept"
 else bad "5b drift apply (rc=$rc)"; fi
 run oidc-apply "$VAL2"$'\n'
@@ -318,7 +361,7 @@ make_db; touch "$T/fail-register"
 run oidc-apply "$VAL1"$'\n'
 rm -f "$T/fail-register"
 if [ "$rc" = 1 ] && has "add-oauth failed" && [ "$(q 'select count(*) from login_source')" = 0 ] \
-   && no_secret_in_argv; then
+   && no_secret_in_argv && env_only_in_exec; then
   ok "11 add-oauth fails: exit 1"
 else bad "11 add-oauth fails (rc=$rc)"; fi
 
@@ -327,7 +370,7 @@ make_db "insert into login_source (type, name, is_active, cfg) values (6, 'other
 run oidc-apply "$VAL1"$'\n'
 if [ "$rc" = 0 ] && [ "$(q "select cfg from login_source where name = 'other'")" = '{"Provider":"github","ClientSecret":"x"}' ] \
    && [ "$(q "select json_extract(cfg, '\$.ClientSecret') from login_source where name = 'keycloak'")" = "$VAL1" ] \
-   && no_secret_in_argv && gitea_got "$VAL1"; then
+   && no_secret_in_argv && gitea_got "$VAL1" && env_only_in_exec; then
   ok "12 other sources untouched"
 else bad "12 other sources (rc=$rc)"; fi
 
@@ -345,7 +388,7 @@ if [ "$rc" = 0 ] && grep -q '"update-oauth"' "$T/argv.log" && grep -qF '"--restr
    && has "Re-read source 1: every value is as wanted" \
    && [ "$(q "select json_extract(cfg, '\$.RestrictedGroup') = '' from login_source")" = 1 ] \
    && [ "$(q "select json_extract(cfg, '\$.ClientSecret') from login_source")" = "$VAL1" ] \
-   && no_secret_in_argv && gitea_got_none; then
+   && no_secret_in_argv && gitea_got_none && [ ! -s "$T/env.log" ]; then
   ok "13b apply clears RestrictedGroup"
 else bad "13b RestrictedGroup apply (rc=$rc)"; fi
 run oidc-apply "$VAL1"$'\n'
@@ -359,7 +402,7 @@ touch "$T/ignore-empty"
 run oidc-apply "$VAL1"$'\n'
 rm -f "$T/ignore-empty"
 if [ "$rc" = 1 ] && has "oidc-apply did not converge" && has "RestrictedGroup: 'x' -> ''" \
-   && no_secret_in_argv && gitea_got_none; then
+   && no_secret_in_argv && gitea_got_none && [ ! -s "$T/env.log" ]; then
   ok "13d not converged: exit 1"
 else bad "13d not converged (rc=$rc)"; fi
 
@@ -392,11 +435,11 @@ else bad "16 auto-registration maybe (rc=$rc)"; fi
 make_db; make_ini; make_disc
 run oidc-apply "$VAL1"$'\n'
 run oidc-apply "$VAL2"$'\n'
-want='["admin", "auth", "update-oauth", "--id", "1", "--secret", "'"$VAL2"'"]'
+want='["admin", "auth", "update-oauth", "--id", "1", "--secret='"$VAL2"'"]'
 if [ "$rc" = 0 ] && [ "$(grep -c '"update-oauth"' "$T/gitea-argv.log")" = 1 ] \
    && grep -qxF -- "$want" "$T/gitea-argv.log" && grep -qF '"sh", "update-oauth", "--id", "1"]' "$T/argv.log" \
    && [ "$(q "select json_extract(cfg, '\$.AdminGroup') || '|' || json_extract(cfg, '\$.ClientSecret') from login_source")" = "forge-admin|$VAL2" ] \
-   && no_secret_in_argv && gitea_got "$VAL2"; then
+   && no_secret_in_argv && gitea_got "$VAL2" && env_only_in_exec; then
   ok "17a only the secret differs: update-oauth --secret alone"
 else bad "17a only the secret differs (rc=$rc)"; fi
 
@@ -404,9 +447,9 @@ else bad "17a only the secret differs (rc=$rc)"; fi
 q "update login_source set cfg = json_set(cfg, '\$.AdminGroup', '')"
 run oidc-apply "$VAL1"$'\n'
 if [ "$rc" = 0 ] && grep -qF '"update-oauth", "--id", "1", "--name", "keycloak"' "$T/gitea-argv.log" \
-   && grep -qF "\"--scopes\", \"email\", \"--secret\", \"$VAL1\"]" "$T/gitea-argv.log" \
+   && grep -qF "\"--scopes\", \"email\", \"--secret=$VAL1\"]" "$T/gitea-argv.log" \
    && [ "$(q "select json_extract(cfg, '\$.AdminGroup') || '|' || json_extract(cfg, '\$.ClientSecret') from login_source")" = "forge-admin|$VAL1" ] \
-   && no_secret_in_argv && gitea_got "$VAL1"; then
+   && no_secret_in_argv && gitea_got "$VAL1" && env_only_in_exec; then
   ok "17b drift and a new secret: every flag plus --secret"
 else bad "17b drift and a new secret (rc=$rc)"; fi
 

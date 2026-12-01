@@ -449,14 +449,15 @@ gitea_cli() {
   docker exec -u git gitea gitea "$@" </dev/null
 }
 
-# gitea_cli_secret VALUE SUBCOMMAND ARGS...: `gitea admin auth SUBCOMMAND ARGS... --secret VALUE` in
+# gitea_cli_secret VALUE SUBCOMMAND ARGS...: `gitea admin auth SUBCOMMAND ARGS... --secret=VALUE` in
 # the container. VALUE reaches docker by environment-variable name only (-e NAME, no =value), so it
-# is in no host argv; sh -c expands it inside the container.
+# is in no host argv; sh -c expands it inside the container. One token, so a VALUE that starts
+# with - is never read as a flag.
 gitea_cli_secret() {
   local value="$1"
   shift
   GITEA_OIDC_SECRET="$value" docker exec -u git -e GITEA_OIDC_SECRET gitea \
-    sh -c 'exec gitea admin auth "$@" --secret "$GITEA_OIDC_SECRET"' sh "$@" </dev/null
+    sh -c 'exec gitea admin auth "$@" --secret="$GITEA_OIDC_SECRET"' sh "$@" </dev/null
 }
 
 # sqlite3 read-only, with the SQL on stdin (never in an argv): compares the stored client secret.

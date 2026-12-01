@@ -212,7 +212,7 @@ inline ` ;` or ` #` comment, then whitespace stripped); anything else is refused
 **The secret is in no argv on the host.** Gitea's CLI takes it only as `--secret`
 (`cmd/admin_auth_oauth.go`, v1.27.3 and v28.4.0), and there is no API for login sources. So it goes
 the way Gitea's Helm chart passes it: by environment-variable name.
-`GITEA_OIDC_SECRET=... docker exec -u git -e GITEA_OIDC_SECRET gitea sh -c 'exec gitea admin auth add-oauth "$@" --secret "$GITEA_OIDC_SECRET"' sh <flags>`
+`GITEA_OIDC_SECRET=... docker exec -u git -e GITEA_OIDC_SECRET gitea sh -c 'exec gitea admin auth add-oauth "$@" --secret="$GITEA_OIDC_SECRET"' sh <flags>`
 puts the value only in the docker CLI's environment; `sh -c` expands it inside the container, into
 the short-lived gitea CLI's argv there (accepted). It reaches d04 as one line on ssh stdin
 (`app_switch.sh`). `add-oauth` sets the secret at creation. `update-oauth --id N` gets `--secret`
