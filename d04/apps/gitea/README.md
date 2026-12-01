@@ -175,6 +175,66 @@ identity provider:
 Open sign-up stays off throughout: the compose sets `GITEA__service__DISABLE_REGISTRATION=true`
 (the image default is open sign-up).
 
+## Sign-in through Keycloak
+
+A login source `keycloak` (OAuth2, OpenID Connect) against theOrg's Keycloak, beside the local
+login, which stays (asyla #645; theOrg people's access piece 10). Gitea's sign-in page then offers
+it. Values (`gitea.sh`, `OIDC_*`):
+
+| Setting | Value |
+| --- | --- |
+| Issuer / discovery | `https://id.asyla.org/realms/theorg` / its `/.well-known/openid-configuration` |
+| Client id | `gitea` (secret: hub credential `GITEA_OIDC_CLIENT_SECRET`, OpenBao `v2/identity-platform/keycloak-client-gitea#client_secret`) |
+| Redirect URI (registered in Keycloak) | `https://gitea.asyla.org/user/oauth2/keycloak/callback` |
+| Scopes | `openid profile email` |
+| Group claim, admin group | `groups`, `forge-admin` |
+
+**Set it** with the operator's yes for the exact plan output, from `~/local/asyla`:
+
+```bash
+python3 core/tools/credentials.py exec GITEA_OIDC_CLIENT_SECRET -- projects/asyla-hosts/scripts/app_switch.sh d04 gitea oidc-plan GITEA_OIDC_CLIENT_SECRET
+```
+
+```bash
+python3 core/tools/credentials.py exec GITEA_OIDC_CLIENT_SECRET -- projects/asyla-hosts/scripts/app_switch.sh d04 gitea oidc-apply GITEA_OIDC_CLIENT_SECRET
+```
+
+`oidc-plan` changes nothing. `oidc-apply` adds or updates the source, re-reads it, and exits 1
+unless every value and the stored secret are then as wanted; a second run reports "Nothing to
+change". The CLI gets every value the review compares, empty ones included, so `update-oauth`
+also clears one that drifted. Both refuse, changing nothing, unless `[service]
+DISABLE_REGISTRATION` is a true literal (`1 t true y yes on`, any case),
+`[oauth2_client] ENABLE_AUTO_REGISTRATION` is unset or a false literal (`0 f false n no off`),
+`ACCOUNT_LINKING` is unset, `login` or `disabled`, and the gitea container reads the discovery
+document with the right issuer. app.ini values are read as go-ini reads them (quotes, then an
+inline ` ;` or ` #` comment, then whitespace stripped); anything else is refused.
+
+**The secret is never in an argv.** Gitea 1.27.3's CLI takes it only as `--secret`, and there is
+no API for login sources. So the CLI gets every other value, and the secret goes into
+`login_source.cfg` (plain JSON) through SQL on sqlite3's stdin. It reaches d04 as one line on ssh
+stdin (`app_switch.sh`). So `add-oauth` makes the source active with an empty secret, set a moment
+later: a sign-in tried in that moment leaves the running Gitea with an empty secret until its next
+start.
+
+**No restart.** The running Gitea loads a source it has not registered from the database at that
+source's first sign-in (`routers/web/auth/oauth.go` `SignInOAuth`, "no provider for" →
+`ResetOAuth2`). A change to a source it already registered applies at its next start (the nightly
+backup stops and starts it).
+
+**Linking `shepner`.** Auto-registration is off and account linking is `login` (Gitea's
+defaults), so an SSO sign-in creates no account. The first one shows Gitea's link page, and
+signing in there with the local password links the Keycloak identity to the existing account once.
+
+**Admin follows the group claim.** With an admin group set, Gitea sets the admin flag on every SSO
+sign-in from whether `groups` contains `forge-admin` (`getUserAdminAndRestrictedFromGroupClaims`).
+A token without it demotes the account. The way back is break-glass, above.
+
+**PKCE.** Gitea 1.27.3 sends no PKCE, so Keycloak's `gitea` client must not require it. On
+2026-12-01 the client required S256: an authorization request without a challenge got
+`invalid_request` "Missing parameter: code_challenge_method".
+
+Offline test: `scripts/tests/test_gitea_oidc.sh`.
+
 ## Usage
 
 ```bash
