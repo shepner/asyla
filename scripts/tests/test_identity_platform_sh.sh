@@ -405,13 +405,13 @@ grep -qxF '      - KC_PROXY_TRUSTED_ADDRESSES=10.213.5.2' <<< "$KC" \
   && ok "compose.yml: KC_PROXY_TRUSTED_ADDRESSES=10.213.5.2 (Caddy alone)" || bad "compose.yml: KC_PROXY_TRUSTED_ADDRESSES"
 # theOrg identity-platform deploy/d05/compose.example.yml, read 2026-11-14 (git show): the same at
 # 701e893, 47f65add and fcbed3fe; read again 2026-11-20: the same at 5dd8de6; 2026-11-21: at bb456ee;
-# 2026-11-22: at d706369c.
+# 2026-11-22: at d706369c; 2026-12-01: at 10b25f39 (nothing under deploy/d05/ changed).
 KC_IMAGE="quay.io/keycloak/keycloak:26.8.2@sha256:3879c623248408de29a5303178b5816c77e8dfef3890c361f8c0bbeaa979ba3b"
 DB_IMAGE="postgres:16.14-bookworm@sha256:64154d0babcb1741988719e703419af0382b19953706149f9872fbd0f438efa8"
 [ "$(grep -E '^    image:' <<< "$KC")" = "    image: $KC_IMAGE" ] \
-  && ok "compose.yml: keycloak's image is d706369c's digest" || bad "compose.yml: keycloak image" "$(grep -E '^    image:' <<< "$KC")"
+  && ok "compose.yml: keycloak's image is 10b25f39's digest" || bad "compose.yml: keycloak image" "$(grep -E '^    image:' <<< "$KC")"
 [ "$(grep -E '^    image:' <<< "$DB")" = "    image: $DB_IMAGE" ] \
-  && ok "compose.yml: keycloak-db's image is d706369c's digest" || bad "compose.yml: keycloak-db image" "$(grep -E '^    image:' <<< "$DB")"
+  && ok "compose.yml: keycloak-db's image is 10b25f39's digest" || bad "compose.yml: keycloak-db image" "$(grep -E '^    image:' <<< "$DB")"
 db_img_script="$(sed -nE 's/^KC_DB_IMAGE="(.*)"$/\1/p' "$SRC/identity-platform.sh")"
 [ "    image: $db_img_script" = "$(grep -E '^    image:' <<< "$DB")" ] \
   && ok "identity-platform.sh's KC_DB_IMAGE (the data check's image) equals compose.yml's keycloak-db image" \
@@ -625,11 +625,11 @@ STUB_MISSING=1 STUB_SET="$DB_NAME" run up; rc=$?
 STUB_MISSING=1 STUB_SET="$DB_NAME $PULL_NAME" run up; rc=$?
 [ "$rc" -eq 0 ] && grep -q HELPER_OK "$T/log" && ok "up with an image missing: pulls it through the helper, then starts" || bad "up pulls missing" "rc=$rc; $OUT"
 tags="$(awk '/^TAG / {print $2}' "$T/log" | sort -u)"
-[ "$tags" = "d706369c435a092948f4e86fad36f1a8a74cac51" ] \
-  && ok "theOrg's images are pinned to merged main d706369c's full sha in every compose call" || bad "tag pin" "[$tags]"
+[ "$tags" = "10b25f3905dd3240cf9651773a17b8d41eb29adb" ] \
+  && ok "theOrg's images are pinned to merged main 10b25f39's full sha in every compose call" || bad "tag pin" "[$tags]"
 cut_commit="$(sed -nE 's/^CUTOVER_BUNDLE_COMMIT="([0-9a-f]{40})"$/\1/p' "$SRC/identity-platform.sh")"
-[ "$cut_commit" = "d706369c435a092948f4e86fad36f1a8a74cac51" ] \
-  && ok "the cutover-bundle image is pinned to merged main d706369c's full sha" || bad "cutover pin" "[$cut_commit]"
+[ "$cut_commit" = "10b25f3905dd3240cf9651773a17b8d41eb29adb" ] \
+  && ok "the cutover-bundle image is pinned to merged main 10b25f39's full sha" || bad "cutover pin" "[$cut_commit]"
 # KEYCLOAK_MAIL=on (operator yes; asyla #657, theOrg #1097): exactly one non-comment line names it,
 # `- KEYCLOAK_MAIL=on` under keycloak-configure in compose.yml (theOrg's accepted on | off); none in
 # identity-platform.sh, so no other service or compose call passes it.
@@ -1768,7 +1768,7 @@ START_EXTRA="STUB_NO_OL=1" start_run start-openldap; rc=$?
 
 # dhparam.pem (asyla #654): every step a one-off of the pinned openldap image as root, no network,
 # openldap-tls at /certs; then the up.
-OL_IMG="gitea.asyla.org/theorg/identity-platform-openldap:d706369c435a092948f4e86fad36f1a8a74cac51"
+OL_IMG="gitea.asyla.org/theorg/identity-platform-openldap:10b25f3905dd3240cf9651773a17b8d41eb29adb"
 DH_PRE="docker run --rm --network none --user 0 -v $ROOT/openldap-tls:/certs --entrypoint"
 DH_CHECK="$DH_PRE openssl $OL_IMG dhparam -in /certs/dhparam.pem -noout"
 DH_RM="$DH_PRE rm $OL_IMG -f /certs/dhparam.pem.tmp"
