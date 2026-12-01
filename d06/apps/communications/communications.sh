@@ -5,7 +5,7 @@
 # switches can be combined; `import PATH` stands alone (C4: another host's backup into the mirror,
 # never restored by it), as does `relay-arm` (the heal's wrapping token on stdin, for the relay).
 # Loads ~/scripts/docker/common.env. No file asyla writes, here or on the
-# host, holds a secret: the workstation resolves the five values below from OpenBao at deploy and
+# host, holds a secret: the workstation resolves the six values below from OpenBao at deploy and
 # hands them to this process's environment (build_host.py [[app]] start_env); up and restart refuse
 # without them.
 # NATS users: this script writes users.conf with user names and $NATS_PW_<i> references only, and
@@ -78,7 +78,7 @@ export DOCKER_DL DOCKER_D1 COMMS_ROOT COMMS_TAG COMMS_REGISTRY COMMS_RELAY_TAG
 
 # The values the start needs, from OpenBao at deploy (d06/host.toml start_env).
 START_ENV=(COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD
-  COMMS_CHAT_API_TOKEN COMMS_VIKUNJA_WEBHOOK_SECRET)
+  COMMS_CHAT_API_TOKEN COMMS_VIKUNJA_WEBHOOK_SECRET COMMS_CHAT_OIDC_CLIENT_SECRET)
 
 # Refuse before anything is stopped unless each named value is in this process's environment.
 # Checks presence only; never prints a value.
@@ -777,10 +777,18 @@ wait_chat() {
 # DEPLOY.md, After a restore, checks 1-4. Each is fatal. theorg.asyla.org is not checked: until
 # the cutover it reaches the Mini.
 do_verify() {
-  local rc=0 code
+  local rc=0 code health
   wait_chat || true
-  if curl -sf -o /dev/null --max-time 15 "$LOCAL_CHAT/health"; then
+  if health="$(curl -sf --max-time 15 "$LOCAL_CHAT/health")"; then
     echo "[INFO] chat-api $LOCAL_CHAT/health OK"
+    # Sign-in through Keycloak is on (compose.yml CHAT_OIDC_*); "off" means the issuer did not
+    # reach chat-api, and browsers would get the token form instead of Keycloak.
+    if grep -qE '"oidc" *: *"on"' <<< "$health"; then
+      echo "[INFO] chat-api sign-in through Keycloak is on"
+    else
+      echo "[ERROR] chat-api /health does not report \"oidc\": \"on\"" >&2
+      rc=1
+    fi
   else
     echo "[ERROR] chat-api $LOCAL_CHAT/health failed" >&2
     rc=1

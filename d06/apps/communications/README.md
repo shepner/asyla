@@ -68,7 +68,7 @@ start: `pull up`) or `update` does.
 ## Secrets
 
 No secret is in any file asyla writes, here or on the host (asyla SEC-5, SEC-7; d06 keeps no
-secret on disk, the operator's rule of 2026-10-18). The workstation resolves five values from
+secret on disk, the operator's rule of 2026-10-18). The workstation resolves six values from
 OpenBao at deploy and sends them over SSH stdin into the process environment only (build_host.py
 `start_env`); `up` and `restart` refuse before anything is stopped unless each is present, and
 never print one.
@@ -84,6 +84,15 @@ for ticketing's Dex values. That file is Docker's, not one asyla writes.
 | `COMMS_NATS_WEBHOOK_MQ_PASSWORD` | `v2/communications/nats-webhook-mq` `password` |
 | `COMMS_CHAT_API_TOKEN` | `v2/communications/chat-api-token` `value` |
 | `COMMS_VIKUNJA_WEBHOOK_SECRET` | `v2/communications/vikunja-webhook-secret` `value` |
+| `COMMS_CHAT_OIDC_CLIENT_SECRET` | `v2/identity-platform/keycloak-client-theorg-chat` `client_secret` |
+
+The last is Keycloak client `theorg-chat`'s secret (identity-platform `scripts/keycloak_realm.py`
+TOOLS writes it), for chat-api's sign-in through Keycloak (`CHAT_OIDC_*` in `compose.yml`; theOrg
+communications DEPLOY.md "Chat sign-in through Keycloak and the Home page"). Browsers without a
+session are sent to `/auth/login`, then `https://id.asyla.org/realms/theorg`; people outside the
+group `front-door` are refused; the Home page is `/home`. The bearer token and the `/login` form
+stay for scripts and Staff. `verify` fails unless `/health` reports `"oidc": "on"`. To turn it
+off, remove the `CHAT_OIDC_ISSUER` line and verify's `oidc` check, then `up`.
 
 The names go in the asyla hub's `data/components.toml` `[credentials.stored]` (the hub repo, not
 this one). `backup` and `restore` need only `COMMS_POSTGRES_PASSWORD`, and take it from the

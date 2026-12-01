@@ -111,10 +111,11 @@ chmod +x "$T/bin/docker" "$T/bin/stat" "$T/bin/sudo" "$T/bin/date" "$T/bin/ssh"
 # sets OUT and LOG, returns its exit code.
 # Stand-in values, fresh each run: hex, so URL-safe as the vault's generated values are.
 fresh() { python3 -c 'import secrets; print(secrets.token_hex(10))'; }
-V_PG="$(fresh)"; V_MQ="$(fresh)"; V_CHAT="$(fresh)"; V_HOOK="$(fresh)"; V_QA="$(fresh)"
+V_PG="$(fresh)"; V_MQ="$(fresh)"; V_CHAT="$(fresh)"; V_HOOK="$(fresh)"; V_QA="$(fresh)"; V_OIDC="$(fresh)"
 V_PERCENT="$(fresh)%$(fresh)"; V_DOLLAR="$(fresh)\$$(fresh)"
 START5=(COMMS_POSTGRES_PASSWORD="$V_PG" COMMS_NATS_WEBHOOK_MQ_USERNAME=webhook-mq
   COMMS_NATS_WEBHOOK_MQ_PASSWORD="$V_MQ" COMMS_CHAT_API_TOKEN="$V_CHAT" COMMS_VIKUNJA_WEBHOOK_SECRET="$V_HOOK")
+START6=("${START5[@]}" COMMS_CHAT_OIDC_CLIENT_SECRET="$V_OIDC")
 run_up() {
   local rc
   : > "$T/log"
@@ -131,9 +132,20 @@ if run_up; then bad "up without the start values is refused"; else
   if has "$OUT" "COMMS_POSTGRES_PASSWORD" && ! has "$LOG" "compose"; then ok "up without the start values is refused before compose"
   else bad "up without the start values is refused before compose" "$OUT"; fi
 fi
+# 1b. The five values before chat sign-in, without chat's Keycloak client secret: refused, named.
+if run_up "${START5[@]}"; then bad "up without COMMS_CHAT_OIDC_CLIENT_SECRET is refused"; else
+  if has "$OUT" "COMMS_CHAT_OIDC_CLIENT_SECRET" && ! has "$LOG" "compose"; then
+    ok "up without COMMS_CHAT_OIDC_CLIENT_SECRET is refused before compose, naming it"
+  else bad "up without COMMS_CHAT_OIDC_CLIENT_SECRET is refused before compose, naming it" "$OUT"; fi
+fi
+if grep -qF 'CHAT_OIDC_CLIENT_SECRET: ${COMMS_CHAT_OIDC_CLIENT_SECRET:-}' "$T/app/compose.yml" \
+    && grep -qF 'CHAT_OIDC_ISSUER: https://id.asyla.org/realms/theorg' "$T/app/compose.yml" \
+    && grep -qF 'CHAT_OIDC_REDIRECT_URI: https://theorg.asyla.org/auth/callback' "$T/app/compose.yml"; then
+  ok "compose.yml: chat-api's sign-in settings; the client secret by reference only"
+else bad "compose.yml: chat-api's sign-in settings; the client secret by reference only"; fi
 
-# 2. The five values: users.conf holds a reference only; nats gets the quoted value by name.
-if run_up "${START5[@]}"; then
+# 2. The six values:users.conf holds a reference only; nats gets the quoted value by name.
+if run_up "${START6[@]}"; then
   if grep -qF '{ user: "webhook-mq", password: $NATS_PW_0 }' "$USERS" && ! grep -qF "$V_MQ" "$USERS"; then
     ok "users.conf names webhook-mq with \$NATS_PW_0 and holds no password"
   else bad "users.conf names webhook-mq with \$NATS_PW_0 and holds no password" "$(cat "$USERS")"; fi
@@ -145,22 +157,22 @@ if run_up "${START5[@]}"; then
     ok "start order: nats, exporter, postgres, chat-api, webhook-to-mq, vector, mail-relay"
   else bad "start order" "$order"; fi
   if has "$OUT" "users.conf changed"; then ok "first up writes users.conf"; else bad "first up writes users.conf" "$OUT"; fi
-else bad "up with the five values starts" "$OUT"; fi
+else bad "up with the six values starts" "$OUT"; fi
 
 # 3. Same values again while nats runs: users.conf unchanged, nats not recreated.
-if run_up "${START5[@]}" STUB_RUNNING=1 && has "$OUT" "users.conf unchanged" && ! has "$LOG" "--force-recreate"; then
+if run_up "${START6[@]}" STUB_RUNNING=1 && has "$OUT" "users.conf unchanged" && ! has "$LOG" "--force-recreate"; then
   ok "unchanged users.conf: nats is not recreated"
 else bad "unchanged users.conf: nats is not recreated" "$OUT"; fi
 
 # 4. An mq-user password with \ " $ in it: quoted as a NATS string (\ doubled, " escaped), $ kept.
-if run_up "${START5[@]}" COMMS_MQ_USER_QA_USERNAME=staff-qa 'COMMS_MQ_USER_QA_PASSWORD=a$b\c"d' \
+if run_up "${START6[@]}" COMMS_MQ_USER_QA_USERNAME=staff-qa 'COMMS_MQ_USER_QA_PASSWORD=a$b\c"d' \
     && has "$LOG" 'ENV NATS_PW_1="a$b\\c\"d"'; then
   ok "a value with \\, \" and \$ is pre-quoted for nats"
 else bad "a value with \\, \" and \$ is pre-quoted for nats" "$(grep '^ENV' <<< "$LOG")"; fi
-run_up "${START5[@]}" >/dev/null || bad "back to webhook-mq alone" "$OUT"
+run_up "${START6[@]}" >/dev/null || bad "back to webhook-mq alone" "$OUT"
 
 # 5. An mq-user pair added while nats runs: two users, sorted after webhook-mq; nats recreated.
-if run_up "${START5[@]}" STUB_RUNNING=1 COMMS_MQ_USER_QA_USERNAME=staff-qa COMMS_MQ_USER_QA_PASSWORD="$V_QA"; then
+if run_up "${START6[@]}" STUB_RUNNING=1 COMMS_MQ_USER_QA_USERNAME=staff-qa COMMS_MQ_USER_QA_PASSWORD="$V_QA"; then
   if grep -qF '{ user: "staff-qa", password: $NATS_PW_1 }' "$USERS" && has "$LOG" "ENV NATS_PW_1=\"$V_QA\"" \
       && has "$LOG" "--force-recreate nats"; then
     ok "an mq-user pair becomes NATS_PW_1; nats is recreated because users.conf changed while it ran"
@@ -177,33 +189,33 @@ for c in "COMMS_MQ_USER_QA_USERNAME=staff-qa|a half pair" \
          "COMMS_NATS_WEBHOOK_MQ_PASSWORD=$V_PERCENT|a webhook-mq password that is not URL-safe" \
          "COMMS_NATS_WEBHOOK_MQ_USERNAME=webhook.mq|a webhook-mq user name that is not URL-safe"; do
   # shellcheck disable=SC2086  # the case's NAME=value words, split on purpose
-  if run_up "${START5[@]}" ${c%%|*}; then bad "${c##*|} is refused"
+  if run_up "${START6[@]}" ${c%%|*}; then bad "${c##*|} is refused"
   elif has "$LOG" "up -d"; then bad "${c##*|} is refused before any start" "$LOG"
   elif [ "$(cat "$USERS")" != "$before" ]; then bad "${c##*|} leaves users.conf as it was"
   else ok "${c##*|} is refused before any start; users.conf unchanged"; fi
 done
 
 # 6b. restart with a webhook-mq password that is not URL-safe: refused before its down.
-if CS_CMD=restart run_up "${START5[@]}" "COMMS_NATS_WEBHOOK_MQ_PASSWORD=$V_DOLLAR"; then bad "restart with a non-URL-safe webhook-mq password is refused"
+if CS_CMD=restart run_up "${START6[@]}" "COMMS_NATS_WEBHOOK_MQ_PASSWORD=$V_DOLLAR"; then bad "restart with a non-URL-safe webhook-mq password is refused"
 elif has "$LOG" "compose" || ! has "$OUT" "outside A-Z a-z 0-9 _ -"; then
   bad "restart with a non-URL-safe webhook-mq password is refused before any compose call" "$LOG"
 else ok "restart with a non-URL-safe webhook-mq password is refused before its down"; fi
 
 # 7. No observability network: vector is not started, the rest is, and up says so.
-if run_up "${START5[@]}" STUB_NO_OBS=1 && ! has "$LOG" "up -d vector" && has "$LOG" "webhook-to-mq-vikunja" \
+if run_up "${START6[@]}" STUB_NO_OBS=1 && ! has "$LOG" "up -d vector" && has "$LOG" "webhook-to-mq-vikunja" \
     && has "$OUT" "vector not started"; then
   ok "no observability network: vector is left out with a warning"
 else bad "no observability network: vector is left out with a warning" "$OUT"; fi
 
 # 8. ticketing's network present: webhook-to-mq-vikunja starts from compose.yml alone (both networks).
-if run_up "${START5[@]}" && ! has "$OUT" "does not exist" && ! has "$LOG" "NO_TICKETING" \
+if run_up "${START6[@]}" && ! has "$OUT" "does not exist" && ! has "$LOG" "NO_TICKETING" \
     && grep -qE 'up -d --wait --wait-timeout [0-9]+ webhook-to-mq-vikunja$' <<< "$LOG"; then
   ok "ticketing network present: webhook-to-mq-vikunja starts with no override and no warning"
 else bad "ticketing network present: webhook-to-mq-vikunja starts with no override and no warning" "$OUT"; fi
 
 # 9. No ticketing network: a warning, the override on webhook-to-mq-vikunja's start (not before),
 # vector still started; the override puts it on communications_net alone.
-if run_up "${START5[@]}" STUB_NO_TICKETING=1; then
+if run_up "${START6[@]}" STUB_NO_TICKETING=1; then
   hook="$(grep -E 'webhook-to-mq-vikunja$' <<< "$LOG")"
   chat="$(grep -E ' chat-api$' <<< "$LOG")"
   if has "$OUT" "[WARN] network ticketing_net does not exist" && has "$hook" "-f NO_TICKETING" \
@@ -388,7 +400,7 @@ APP_SRC="$REPO/d06/apps/communications"
 RELAY_BLOCK="$(awk '/^  mail-relay:$/{f=1;print;next} f && /^  [a-z]|^[a-z]/{f=0} f' "$APP_SRC/compose.yml" | grep -vE '^ *#')"
 
 # R1. up starts the relay last, once, with no --wait; the script names no --wait for it either.
-if run_up "${START5[@]}"; then
+if run_up "${START6[@]}"; then
   relay_up="$(grep -E ' mail-relay$' <<< "$LOG")"
   if [ "$(grep -c . <<< "$relay_up")" = 1 ] && grep -qE '^docker compose (-f [^ ]+ )+up -d mail-relay$' <<< "$relay_up" \
       && [ "$(tail -n 1 <<< "$(grep -E '^docker compose ' <<< "$LOG")")" = "$relay_up" ] \
@@ -399,7 +411,7 @@ if run_up "${START5[@]}"; then
   if cmp -s "$placed" "$APP_SRC/theorg-v2-root.crt" && [ "$(mode "$placed")" = "-rw-r--r--" ]; then
     ok "up places the committed root at mail-relay-ca/root_ca.crt, 0644"
   else bad "up places the committed root at mail-relay-ca/root_ca.crt, 0644" "$(mode "$placed" 2>&1)"; fi
-else bad "up with the five values starts the relay" "$OUT"; fi
+else bad "up with the six values starts the relay" "$OUT"; fi
 
 # R2. The compose service: no token variable or value, no TLS or key mount, the root file only,
 # restart unless-stopped, 2587 on 10.0.0.65 only, 9116 on loopback only, 9117 never published.
@@ -517,10 +529,10 @@ VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=unhealthy" verify_case "a wait after
 # R7. A bad root: up and restart stop before any compose call.
 cp "$T/app/theorg-v2-root.crt" "$T/root.good"
 printf 'not a certificate\n' > "$T/app/theorg-v2-root.crt"
-if run_up "${START5[@]}"; then bad "up with a bad root is refused"
+if run_up "${START6[@]}"; then bad "up with a bad root is refused"
 elif has "$LOG" "compose" || ! has "$OUT" "not placing it"; then bad "up with a bad root stops before compose" "$OUT"
 else ok "up with a bad root stops before compose"; fi
-if CS_CMD=restart run_up "${START5[@]}"; then bad "restart with a bad root is refused"
+if CS_CMD=restart run_up "${START6[@]}"; then bad "restart with a bad root is refused"
 elif has "$LOG" "compose"; then bad "restart with a bad root stops before its down" "$LOG"
 else ok "restart with a bad root stops before its down"; fi
 cp "$T/root.good" "$T/app/theorg-v2-root.crt"
