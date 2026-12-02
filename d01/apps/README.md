@@ -14,6 +14,7 @@ Folders deployed here by other repos must be listed in `apps/.gitignore`, or `up
 | **duplicati** | `~/scripts/d01/apps/duplicati/duplicati.sh` | Duplicati backup (internal proxy, optional tunnel) |
 | **home-assistant** | `~/scripts/d01/apps/home-assistant/home-assistant.sh` | Home Assistant Container (internal-access only); config folder holds integration logins, mode 700, `.storage` not mirrored; `up` installs the vendored Watts Home integration (`custom_components/`). See its README |
 | **breeding-program** | `~/scripts/d01/apps/breeding-program/breeding-program.sh` | Breeding app (tunnel + its own Access app; LAN route via internal-access, trusted as the owner). See its README |
+| **gym** | `~/scripts/d01/apps/gym/gym.sh` | Private static site with videos, `gym.asyla.org` (internal-access only, never the tunnel: no accounts). Its server and settings are shipped from the workstation, not from this repo. See its README |
 | **gitea-runner** | `~/scripts/d01/apps/gitea-runner/gitea-runner.sh` | Gitea Actions runner, native (systemd); jobs run on the host as `docker`. Instance-wide; labels `asyla`, `d01`, `docker`. Symlink to the shared `docker/gitea-runner/`; see its README |
 
 ## Backups
@@ -43,4 +44,5 @@ Start after boot (order: media, then cloudflared, then internal-access, then cal
 ~/scripts/d01/apps/homebridge/homebridge.sh up
 ~/scripts/d01/apps/duplicati/duplicati.sh up
 ~/scripts/d01/apps/home-assistant/home-assistant.sh up
+~/scripts/d01/apps/gym/gym.sh up
 ```

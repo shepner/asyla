@@ -72,6 +72,9 @@ name = "breeding-program"
 start = ["build", "up"]    # builds breeding-program:local from the restored src/ (push-source.sh ships it)
 verify = ["verify"]
 [[app]]
+name = "gym"              # gym.asyla.org, LAN and WARP only (asyla #1728); its server and settings come back with the mirror
+verify = ["verify"]
+[[app]]
 name = "cloudflared"       # d01's own tunnel (token mode, container cloudflared-d01), as it runs live
 
 # Deployed onto this host by other repos, from the workstation.

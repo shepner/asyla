@@ -1,0 +1,48 @@
+# gym: a private static site with videos at https://gym.asyla.org, LAN and WARP only (asyla #1728).
+# No accounts, so no public hostname: never in cloudflared's apps.yml, a tunnel or public DNS.
+# Run: ~/scripts/d01/apps/gym/gym.sh up   (reads GYM_SITE_DIR from /mnt/docker/gym/site.env; see README.md)
+
+networks:
+  d01_internal:            # caddy-internal-d01 is on it already, so the name needs only a Caddy reload
+    external: true
+    name: d01_internal
+
+services:
+  gym:
+    image: python:3.13-alpine
+    container_name: gym
+    restart: unless-stopped
+    command: ["python3", "-I", "/app/server.py"]
+    user: "${DOCKER_UID:-1003}:${DOCKER_GID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:           # 200 only when the site's index.html can be read (its share is mounted)
+      test: ["CMD", "python3", "-I", "/app/server.py", "--health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    environment:
+      - TZ=${LOCAL_TZ:-America/Chicago}
+    volumes:
+      - ${DOCKER_DL:-/mnt/docker}/gym/state:/state      # the only writable path
+      # create_host_path false: fail rather than make an empty folder when the server was never
+      # shipped or the site's share is not mounted.
+      - type: bind
+        source: ${DOCKER_DL:-/mnt/docker}/gym/app      # server.py, shipped from the workstation
+        target: /app
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GYM_SITE_DIR:?not set in /mnt/docker/gym/site.env (README.md)}
+        target: /site
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - d01_internal
+    # Port 8080, not published: caddy-internal-d01 reaches it on d01_internal.
