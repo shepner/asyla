@@ -8,13 +8,53 @@ theOrg's own `deploy.yml` does not target d06.
   example with the network named `ticketing_net` (internal-access `hosts/d06` joins it), vikunja
   published on `127.0.0.1:3456` only and vikunja-mcp not published.
 - `compose.vault.yml`: added by `ticketing.sh` on d06 only: `vikunja-jwt`, `configure`, Vikunja's
-  JWT file on an in-memory volume, and the vault settings of vikunja-mcp. Never on a replica (its
-  containers reach nothing off the host, and configure would overwrite production's token).
-- No secret is in any file, here or on the host. On d06, `up`, `restart` and `configure` need the
-  `svc-ticketing-deploy-a` and `svc-ticketing-mcp-a` Dex client values in the process environment
-  (`TICKETING_DEPLOY_DEX_CLIENT_SECRET`, `TICKETING_MCP_DEX_CLIENT_SECRET`): the workstation
-  resolves them from OpenBao at deploy (build_host.py `start_env`) and refuses to start without
-  them. A replica runs vikunja alone, with no JWT setting.
+  JWT file on an in-memory volume, the vault settings of vikunja-mcp, and Vikunja run by theOrg's
+  `serve` for Keycloak sign-in (below). Never on a replica (its containers reach nothing off the
+  host, and configure would overwrite production's token).
+- No secret is in any file here, and none is written to d06 as a file (but see the exception
+  below: Docker's container config holds the Dex values). On d06, `up`, `restart`
+  and `configure` need the `svc-ticketing-deploy-a`, `svc-ticketing-mcp-a` and `svc-ticketing-sso-a`
+  Dex client values in the process environment (`TICKETING_DEPLOY_DEX_CLIENT_SECRET`,
+  `TICKETING_MCP_DEX_CLIENT_SECRET`, `TICKETING_SSO_DEX_CLIENT_SECRET`): the workstation resolves
+  them from OpenBao at deploy (build_host.py `start_env`), and `ticketing.sh` refuses to start
+  without all three. A replica runs vikunja alone, with no JWT setting and no Keycloak sign-in.
+- **An exception, for the operator to accept, not compliance:** compose hands each Dex value to its
+  container as an environment variable, so `docker inspect` shows it and Docker stores it in the
+  container's config on d06's disk. theOrg's other choice, a file in a tmpfs (`TICKETING_RUN_DIR`),
+  is a file at run time and is gone after a reboot, when the restart then fails on the missing bind
+  source. Each Dex value's role is narrow; `svc-ticketing-sso-a`'s one grant is read on the
+  Keycloak client secret Vikunja already holds.
+- People's sign-in through Keycloak (asyla #1693; theOrg ticketing DEPLOY.md "People's sign-in
+  (Keycloak)", main `e3a6cc3`): on d06 `vikunja` runs the `ticketing-configure` image with
+  `serve` and `TICKETING_KEYCLOAK_SSO` on. `serve` signs in to OpenBao as `svc-ticketing-sso`, reads
+  `keycloak-client-vikunja#client_secret` and starts `vikunja web` with the provider `keycloak`
+  ("theOrg sign-in", `https://id.asyla.org/realms/theorg`, client `vikunja`). The Keycloak client
+  secret reaches only Vikunja's process environment: not `docker inspect`, not a file, not argv.
+  Local sign-in stays on. A failed vault read starts Vikunja local-only with one ERROR line in its
+  log, and a failed Keycloak discovery at Vikunja's start drops the provider until vikunja
+  restarts, so `verify` on d06 fails unless `/api/v1/info` lists the provider `keycloak`. On d06
+  the Vikunja binary is `ticketing-configure:latest`'s (theOrg's `Dockerfile.configure` pin), not
+  `compose.yml`'s `vikunja/vikunja` pin, which governs only a replica; `verify` warns when the two
+  versions differ and `sso-plan` prints both. A missing
+  `TICKETING_SSO_DEX_CLIENT_SECRET` would make `serve` exit 1 in a restart loop (an outage), which
+  is why `up` refuses without it. `configure` gets the flag too: its alerts step shares Alerts and
+  the board with the team `tickets-user (OIDC)` once the first SSO sign-in has made it (run
+  `configure` again after that sign-in).
+- **Account linking, in this order:** sign in locally as the existing account, then link "theOrg
+  sign-in" from Settings > Linked accounts **before any SSO sign-in**. Vikunja 2.8.0 matches an SSO
+  sign-in by issuer and subject, or a linked identity, and otherwise creates a new account
+  (`getOrCreateUser`, `getLinkedUser` in
+  [openid.go](https://github.com/go-vikunja/vikunja/blob/v2.8.0/pkg/modules/auth/openid/openid.go));
+  once that account exists, linking the same Keycloak identity is refused (409: `identityToLink` in
+  [identities.go](https://github.com/go-vikunja/vikunja/blob/v2.8.0/pkg/modules/auth/openid/identities.go)
+  refuses when an OIDC user already exists). Linking reuses the login redirect URI
+  ([redirectToProvider.ts](https://github.com/go-vikunja/vikunja/blob/v2.8.0/frontend/src/helpers/redirectToProvider.ts)).
+- `sso-plan` (read-only, no secret, starts and writes nothing): the running vikunja's image and
+  command (`docker inspect` of those fields only), the target's from `docker compose config` (image,
+  command, the Keycloak flag, and the environment's names, never values), whether the target image
+  is here with its `org.opencontainers.image.revision`, the live `/api/v1/info` sign-in state, and
+  one line saying what an up would change. From `~/local/asyla`:
+  `projects/asyla-hosts/scripts/app_switch.sh d06 ticketing sso-plan` (`d06/host.toml` switch_env).
 - Images: pulled with the `theorg-registry` read:package token, which the workstation hands over
   at use (build_host.py `pull_token_env`, as `TICKETING_REGISTRY_PULL_TOKEN`); see `ticketing.sh`.
 - Data: `/mnt/docker/Ticketing/{db,mcp-data,backup,vector}`. `db` is the system of record.

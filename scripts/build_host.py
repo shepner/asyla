@@ -128,8 +128,9 @@ host, never in a command line, a file or this output; an unset one fails, naming
                            app script decides what to start without it (d06's observability: the
                            wrapped vault tokens its deploy_role.py mints, which a plain build lacks);
                            one app's only: no other [[app]] of the host may name it (single use)
-d06's ticketing: pull_token_env = "THEORG_REGISTRY_PULL_TOKEN", start_env = its two Dex client
-values (d06/apps/ticketing/README.md).
+d06's ticketing: pull_token_env = "THEORG_REGISTRY_PULL_TOKEN", start_env = its three Dex client
+values: deploy, mcp, and the SSO one (TICKETING_SSO_DEX_CLIENT_SECRET, for svc-ticketing-sso-a)
+(d06/apps/ticketing/README.md).
 
 Replica: a spec with [replica] of = "dNN" (test01 as a d03 replica) takes the source spec's
 [[secret]] and [[app]] lists (minus exclude_secrets) and runs the apps from ~/scripts/dNN/ (its

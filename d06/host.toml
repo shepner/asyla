@@ -55,16 +55,21 @@ textfile_sources = [
 # the host that serves vikunja.asyla.org). At the cutover the Mini's final copy is put there first.
 # Values the workstation resolves from OpenBao and sends over SSH stdin at use (build_host.py, App
 # environment): the theorg-registry pull token for the image pulls (before restore, and for the start),
-# and the two Dex client values (identity-platform#25) for the start commands only.
+# and the three Dex client values (identity-platform#25; svc-ticketing-sso-a for Vikunja's Keycloak
+# sign-in, asyla #1693) for the start commands only.
 # Its images follow `latest` (ticketing.sh); up pulls only missing ones, so the start pulls first: a
 # deploy, by hand or by the workstation's weekly agent (asyla hub tools/redeploy_apps.py), moves the
 # running stack to the newest `latest`.
+# sso-plan: the operator's read-only look at what an up changes for Keycloak sign-in, through
+# scripts/app_switch.sh (no VAR, no secret; build_host.py does not read this key). From ~/local/asyla:
+#   projects/asyla-hosts/scripts/app_switch.sh d06 ticketing sso-plan
 [[app]]
 name = "ticketing"
 start = ["pull", "up"]
 verify = ["verify"]
 pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
-start_env = ["TICKETING_DEPLOY_DEX_CLIENT_SECRET", "TICKETING_MCP_DEX_CLIENT_SECRET"]
+start_env = ["TICKETING_DEPLOY_DEX_CLIENT_SECRET", "TICKETING_MCP_DEX_CLIENT_SECRET", "TICKETING_SSO_DEX_CLIENT_SECRET"]
+switch_env = { "sso-plan" = [] }
 
 # theOrg's observability stack (d06/apps/observability, theOrg observability DEPLOY.md last read
 # at main f757911; follows latest, the revision read from the images' provenance at deploy). The
