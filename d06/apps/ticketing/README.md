@@ -31,15 +31,24 @@ theOrg's own `deploy.yml` does not target d06.
   ("theOrg sign-in", `https://id.asyla.org/realms/theorg`, client `vikunja`). The Keycloak client
   secret reaches only Vikunja's process environment: not `docker inspect`, not a file, not argv.
   Local sign-in stays on. A failed vault read starts Vikunja local-only with one ERROR line in its
-  log, so `verify` on d06 fails unless `/api/v1/info` lists the provider `keycloak`; a missing
+  log, and a failed Keycloak discovery at Vikunja's start drops the provider until vikunja
+  restarts, so `verify` on d06 fails unless `/api/v1/info` lists the provider `keycloak`. On d06
+  the Vikunja binary is `ticketing-configure:latest`'s (theOrg's `Dockerfile.configure` pin), not
+  `compose.yml`'s `vikunja/vikunja` pin, which governs only a replica; `verify` warns when the two
+  versions differ and `sso-plan` prints both. A missing
   `TICKETING_SSO_DEX_CLIENT_SECRET` would make `serve` exit 1 in a restart loop (an outage), which
   is why `up` refuses without it. `configure` gets the flag too: its alerts step shares Alerts and
   the board with the team `tickets-user (OIDC)` once the first SSO sign-in has made it (run
   `configure` again after that sign-in).
 - **Account linking, in this order:** sign in locally as the existing account, then link "theOrg
   sign-in" from Settings > Linked accounts **before any SSO sign-in**. Vikunja 2.8.0 matches an SSO
-  sign-in by issuer and subject, or a linked identity, and otherwise creates a new account; once
-  that account exists, linking the same Keycloak identity is refused (409).
+  sign-in by issuer and subject, or a linked identity, and otherwise creates a new account
+  (`getOrCreateUser`, `getLinkedUser` in
+  [openid.go](https://github.com/go-vikunja/vikunja/blob/v2.8.0/pkg/modules/auth/openid/openid.go));
+  once that account exists, linking the same Keycloak identity is refused (409: `identityToLink` in
+  [identities.go](https://github.com/go-vikunja/vikunja/blob/v2.8.0/pkg/modules/auth/openid/identities.go)
+  refuses when an OIDC user already exists). Linking reuses the login redirect URI
+  ([redirectToProvider.ts](https://github.com/go-vikunja/vikunja/blob/v2.8.0/frontend/src/helpers/redirectToProvider.ts)).
 - `sso-plan` (read-only, no secret, starts and writes nothing): the running vikunja's image and
   command (`docker inspect` of those fields only), the target's from `docker compose config` (image,
   command, the Keycloak flag, and the environment's names, never values), whether the target image

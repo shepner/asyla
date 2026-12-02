@@ -8,8 +8,9 @@
 # an environment variable (docker inspect shows it; Docker stores it in the container config on
 # d06's disk): an exception for the operator to accept, not compliance (compose.vault.yml).
 # On d06 Vikunja signs people in through Keycloak (asyla #1693; compose.vault.yml, theOrg `serve`):
-# verify fails unless /api/v1/info lists the provider keycloak; sso-plan shows, read-only, what an
-# up would change.
+# verify fails unless /api/v1/info lists the provider keycloak, and warns when its version differs
+# from compose.yml's vikunja/vikunja pin (on d06 the binary is ticketing-configure's; the pin governs
+# only a replica); sso-plan shows, read-only, both versions and what an up would change.
 # Data under /mnt/docker/Ticketing; backup = theOrg's one-shot backup image into
 # /mnt/docker/Ticketing/backup, then a mirror of that to /mnt/nas/data1/docker/Ticketing/mirror.
 # Start order and commands: theOrg ticketing DEPLOY.md (main 041215a, the #19 merge), "Start order".
@@ -280,6 +281,25 @@ except Exception:
 print("true" if oc.get("enabled") is True else "false", ",".join(keys) or "none")
 '
 
+# Reads /api/v1/info's JSON on stdin; prints its version without a leading "v" (Vikunja reports
+# "v2.8.0"), or "unknown" when there is none or it holds anything but [0-9A-Za-z.+-].
+INFO_VERSION='
+import json, re, sys
+try:
+    v = json.load(sys.stdin).get("version")
+except Exception:
+    v = None
+v = v[1:] if isinstance(v, str) and v.startswith("v") else v
+print(v if isinstance(v, str) and re.fullmatch(r"[0-9A-Za-z.+-]+", v) else "unknown")
+'
+
+# The version compose.yml pins for vikunja/vikunja (its `image: vikunja/vikunja:X.Y.Z@sha256:...`
+# line): what a replica runs. On d06 the Vikunja binary is ticketing-configure:$TICKETING_TAG's,
+# theOrg's Dockerfile.configure pin, which this pin does not govern. Prints nothing when absent.
+pinned_vikunja_version() {
+  sed -n -E 's#^[[:space:]]*image:[[:space:]]*vikunja/vikunja:([0-9][0-9A-Za-z.+-]*)@.*#\1#p' "$COMPOSE_FILE" | head -1
+}
+
 wait_ready() {
   local deadline
   deadline=$(( $(date +%s) + TICKETING_VERIFY_WAIT_S ))
@@ -316,7 +336,7 @@ probe_mcp() {
 # DEPLOY.md, Health checks. Local checks are fatal. The public name reaches the Mini until the
 # cutover, so it is reported, as d04's gitea.sh does, and fails only when it does not answer.
 do_verify() {
-  local rc=0 metrics mcp waited="" info="" oidc_on oidc_keys
+  local rc=0 metrics mcp waited="" info="" oidc_on oidc_keys live_v pin_v
   wait_ready || true
   if info="$(curl -sf --max-time 15 "$LOCAL_VIKUNJA/api/v1/info")"; then
     echo "[INFO] vikunja $LOCAL_VIKUNJA/api/v1/info OK"
@@ -329,9 +349,24 @@ do_verify() {
     echo "[INFO] Replica: vikunja-mcp, Keycloak sign-in and $PUBLIC_URL not checked (not run here / production's name)"
     return "$rc"
   fi
-  # People's sign-in (asyla #1693): `serve` starts Vikunja local-only when its vault read fails,
-  # with one ERROR line in its log and no other sign; /api/v1/info then lists no provider. So a
-  # missing provider keycloak fails verify.
+  # On d06 the Vikunja binary is ticketing-configure:$TICKETING_TAG's (theOrg's Dockerfile.configure
+  # pin), not compose.yml's vikunja/vikunja pin, which governs only a replica. A difference is worth
+  # knowing (the replica and backup tests run another version), not a failure.
+  if [ -n "$info" ]; then
+    live_v="$(printf '%s' "$info" | python3 -c "$INFO_VERSION" 2>/dev/null)" || live_v=unknown
+    pin_v="$(pinned_vikunja_version)"
+    if [ "$live_v" = "${pin_v:-}" ]; then
+      echo "[INFO] vikunja runs $live_v, the version compose.yml's vikunja/vikunja pin names"
+    else
+      echo "[WARN] vikunja on d06 runs ${live_v:-unknown} (/api/v1/info; from ticketing-configure:$TICKETING_TAG, theOrg's Dockerfile.configure pin), but compose.yml's vikunja/vikunja pin (a replica's) names ${pin_v:-no version}: they differ" >&2
+    fi
+  fi
+  # People's sign-in (asyla #1693): Keycloak sign-in is off, and /api/v1/info lists no provider
+  # keycloak, for either of two causes: `serve` starts Vikunja local-only when its vault read fails
+  # (one ERROR line in its log, "Keycloak sign-in is OFF for this start"), or Vikunja dropped the
+  # provider because Keycloak discovery failed at its start (Vikunja v2.8.0 providers.go
+  # GetAllProviders skips a provider whose getProviderFromMap errors, and the list stays until
+  # vikunja restarts). So a missing provider keycloak fails verify.
   if [ -n "$info" ]; then
     read -r oidc_on oidc_keys <<< "$(printf '%s' "$info" | python3 -c "$INFO_OIDC" 2>/dev/null || echo unreadable)"
     case ",${oidc_keys:-}," in
@@ -344,7 +379,7 @@ do_verify() {
         fi
         ;;
       *)
-        echo "[ERROR] vikunja's /api/v1/info lists no OpenID provider keycloak (openid_connect enabled: ${oidc_on:-?}, providers: ${oidc_keys:-none}): Keycloak sign-in is off. serve starts local-only when its vault read fails; see \`ticketing.sh logs vikunja\` for 'Keycloak sign-in is OFF', fix it, then restart vikunja (asyla #1693)" >&2
+        echo "[ERROR] vikunja's /api/v1/info lists no OpenID provider keycloak (openid_connect enabled: ${oidc_on:-?}, providers: ${oidc_keys:-none}): Keycloak sign-in is off. Two causes: (a) serve's vault read failed, so serve started Vikunja local-only and logged 'Keycloak sign-in is OFF for this start' (\`ticketing.sh logs vikunja\`); (b) Keycloak discovery failed when Vikunja started, so Vikunja dropped the provider (v2.8.0 providers.go GetAllProviders skips a provider whose getProviderFromMap errors) and keeps that list until it restarts. Fix: once vault.asyla.org and id.asyla.org answer, restart vikunja with \`ticketing.sh restart\` (down then up, with the Dex values from the workstation); a restart of vikunja is what clears it (asyla #1693)" >&2
         rc=1
         ;;
     esac
@@ -407,7 +442,7 @@ print(" ".join(sorted(env)))
 # what an up would change.
 do_sso_plan() {
   local cid run_image="" run_id="" run_entry="" run_command="" run_rev="" target t_image t_cmd t_flag t_names
-  local t_id="" t_rev="" info oidc_on="?" oidc_keys="?" change
+  local t_id="" t_rev="" info oidc_on="?" oidc_keys="?" change live_v="" pin_v
   if is_replica; then
     echo "[PLAN] replica of $SERVING_HOST ($(hostname -s)): compose.yml alone, no Keycloak sign-in"
   fi
@@ -432,12 +467,15 @@ do_sso_plan() {
     t_id=""
     echo "[PLAN] target image not here: up pulls it first (with the workstation's pull token)"
   fi
+  pin_v="$(pinned_vikunja_version)"
   if info="$(curl -sf --max-time 10 "$LOCAL_VIKUNJA/api/v1/info")"; then
     read -r oidc_on oidc_keys <<< "$(printf '%s' "$info" | python3 -c "$INFO_OIDC" 2>/dev/null || echo unreadable)"
+    live_v="$(printf '%s' "$info" | python3 -c "$INFO_VERSION" 2>/dev/null)" || live_v=unknown
     echo "[PLAN] live /api/v1/info: openid_connect enabled ${oidc_on:-?}; providers ${oidc_keys:-none}"
   else
     echo "[PLAN] live /api/v1/info: no answer from $LOCAL_VIKUNJA"
   fi
+  echo "[PLAN] vikunja version: live ${live_v:-unknown} (/api/v1/info); compose.yml's vikunja/vikunja pin ${pin_v:-none} (a replica's; on $SERVING_HOST the binary is ticketing-configure's)"
   if [ -z "$cid" ]; then
     change="start vikunja on $t_image with command $t_cmd (Keycloak flag $t_flag)"
   elif [ "$run_image" != "$t_image" ] || [ "$run_command" != "$t_cmd" ]; then
@@ -525,10 +563,11 @@ usage() {
   echo "  verify    - Vikunja on 127.0.0.1:3456 (fatal; waits up to TICKETING_VERIFY_WAIT_S, 120 s, for it)" >&2
   echo "              on d06 also vikunja-mcp from inside its container (/metrics 200, /mcp with no bearer" >&2
   echo "              401; fatal; asks again while there is no answer, up to TICKETING_MCP_WAIT_S, 60 s)" >&2
-  echo "              and $PUBLIC_URL; on d06 fails unless /api/v1/info lists the OpenID provider keycloak" >&2
+  echo "              and $PUBLIC_URL; on d06 fails unless /api/v1/info lists the OpenID provider keycloak," >&2
+  echo "              and warns when its version differs from compose.yml's vikunja/vikunja pin" >&2
   echo "  sso-plan  - Read-only, no secret: the running vikunja's image and command, the target's (image, command," >&2
   echo "              Keycloak flag, environment names only), the target image's revision, the live" >&2
-  echo "              /api/v1/info sign-in state, and what an up would change" >&2
+  echo "              /api/v1/info sign-in state, the live and pinned Vikunja versions, and what an up would change" >&2
   echo "  logs      - Follow logs (optionally for one service)" >&2
 }
 

@@ -41,8 +41,10 @@ x-sso-vault: &sso-vault
   VAULT_JWT_ROLE: svc-ticketing-sso
 
 services:
-  # On d06 Vikunja runs in the configure image (its Vikunja binary is theOrg's pinned one, the
-  # version compose.yml's vikunja/vikunja line names; compose.yml's image is a replica's alone):
+  # On d06 Vikunja runs in the configure image: the Vikunja binary comes from
+  # ticketing-configure:${TICKETING_TAG} (`latest`), that is, the version theOrg's Dockerfile.configure
+  # pins, not compose.yml's. compose.yml's vikunja/vikunja pin governs only a replica. verify on d06
+  # warns when /api/v1/info's version differs from compose.yml's pin; sso-plan prints both.
   # `serve` execs `vikunja web`. With TICKETING_KEYCLOAK_SSO on it first signs in as
   # svc-ticketing-sso, reads the Keycloak client secret and hands it to Vikunja in the process
   # environment only; the VAULT_* and OPENBAO_* variables are not passed on to Vikunja. A failed
@@ -55,6 +57,11 @@ services:
       <<: *sso-vault
       TICKETING_KEYCLOAK_SSO: "on"
       VIKUNJA_SERVICE_JWTSECRET_FILE: /secrets/vikunja-jwt-secret
+      # The upstream image sets this; theOrg's ticketing-configure image does not (checked on d06
+      # 2026-12-01), and `serve` passes the container environment through to Vikunja. Upstream:
+      # "Mitigates CVE-2026-98432 ... disabling MPTCP on Vikunja's listen sockets"
+      # (https://github.com/go-vikunja/vikunja/blob/v2.8.0/Dockerfile#L59-L61).
+      GODEBUG: "multipathtcp=0"
     volumes:
       - vikunja-jwt:/secrets:ro
     depends_on:
@@ -96,6 +103,10 @@ services:
     image: gitea.asyla.org/theorg/ticketing-configure:${TICKETING_TAG:?}
     profiles: ["ops"]
     restart: "no"
+    # With TICKETING_KEYCLOAK_SSO on, converge copies vikunja.db and its WAL into /dev/shm and
+    # refuses when /dev/shm holds less than need*2+1 MiB. On d06 on 2026-12-01: db 14.3 MB, WAL
+    # 4.8 MB, against Docker's 64 MB default /dev/shm.
+    shm_size: "128m"
     environment:
       <<: *deploy-vault
       # On: the alerts step also shares Alerts and the board with the people's team "tickets-user

@@ -8,7 +8,7 @@
 # those cases fail.
 set -uo pipefail
 # A value exported in the caller's shell must not reach a case that does not set it.
-unset TICKETING_MCP_WAIT_S STUB_MCP STUB_MCP_DOWN STUB_MCP_NO_CONTAINER STUB_INFO STUB_RUNNING STUB_MISSING
+unset TICKETING_MCP_WAIT_S STUB_MCP STUB_MCP_DOWN STUB_MCP_NO_CONTAINER STUB_INFO STUB_VERSION STUB_RUNNING STUB_MISSING
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 T="$(mktemp -d)"
@@ -102,13 +102,16 @@ EOF
 # curl: succeeds; with no -o among its args (verify's and sso-plan's read of /api/v1/info, not
 # wait_ready or the public check) it prints an info JSON: STUB_INFO unset, openid_connect enabled
 # with the provider keycloak; STUB_INFO=local, openid_connect off with no provider (serve's
-# local-only start after a failed vault read).
+# local-only start after a failed vault read). Its version is "v" plus STUB_VERSION (default 2.8.0,
+# compose.yml's vikunja/vikunja pin; another value stands in for ticketing-configure's binary
+# differing from that pin).
 cat > "$T/bin/curl" <<'EOF'
 #!/bin/bash
 for a in "$@"; do [ "$a" = -o ] && exit 0; done
+v="v${STUB_VERSION:-2.8.0}"
 case "${STUB_INFO:-keycloak}" in
-  local) echo '{"version":"v2.8.0","auth":{"local":{"enabled":true},"openid_connect":{"enabled":false,"providers":null}}}' ;;
-  *) echo '{"version":"v2.8.0","auth":{"local":{"enabled":true},"openid_connect":{"enabled":true,"providers":[{"name":"theOrg sign-in","key":"keycloak","auth_url":"https://id.asyla.org/realms/theorg","client_id":"vikunja","scope":"openid profile email theorg-groups"}]}}}' ;;
+  local) printf '{"version":"%s","auth":{"local":{"enabled":true},"openid_connect":{"enabled":false,"providers":null}}}\n' "$v" ;;
+  *) printf '{"version":"%s","auth":{"local":{"enabled":true},"openid_connect":{"enabled":true,"providers":[{"name":"theOrg sign-in","key":"keycloak","auth_url":"https://id.asyla.org/realms/theorg","client_id":"vikunja","scope":"openid profile email theorg-groups"}]}}}\n' "$v" ;;
 esac
 exit 0
 EOF
@@ -232,9 +235,40 @@ STUB_INFO=local STUB_IP=10.0.0.65 run d06 verify; rc=$?
   && echo "$OUT" | grep -qF '[INFO] vikunja-mcp /metrics OK' \
   && ok "verify on d06: Vikunja local-only (no provider keycloak): fails with an ERROR naming it" \
   || bad "verify d06 local-only" "rc=$rc; $OUT"
+# The ERROR names both causes (serve's failed vault read; Vikunja dropping the provider after a
+# failed Keycloak discovery at its start) and the fix, a restart of vikunja.
+err="$(echo "$OUT" | grep -F "lists no OpenID provider keycloak")"
+echo "$err" | grep -qF "Keycloak sign-in is OFF for this start" && echo "$err" | grep -qF "Keycloak discovery failed" \
+  && echo "$err" | grep -qF "GetAllProviders" && echo "$err" | grep -qF "ticketing.sh restart" \
+  && echo "$err" | grep -qF "id.asyla.org" \
+  && ok "verify on d06: the no-keycloak ERROR names both causes and the restart" || bad "verify d06 keycloak causes" "$err"
 STUB_INFO=local STUB_IP=10.0.0.69 run test01 verify; rc=$?
 [ "$rc" -eq 0 ] && ! echo "$OUT" | grep -q ERROR \
   && ok "verify on a replica: no Keycloak sign-in there, not checked" || bad "verify replica local-only" "rc=$rc; $OUT"
+
+# On d06 the Vikunja binary is ticketing-configure's, not compose.yml's vikunja/vikunja pin (2.8.0):
+# verify compares /api/v1/info's version with the pin and warns, never fails, on a difference.
+STUB_IP=10.0.0.65 run d06 verify; rc=$?
+[ "$rc" -eq 0 ] && echo "$OUT" | grep -qF "[INFO] vikunja runs 2.8.0, the version compose.yml's vikunja/vikunja pin names" \
+  && ! echo "$OUT" | grep -q WARN \
+  && ok "verify on d06: live version equals compose.yml's pin: INFO, no warning" || bad "verify d06 version same" "rc=$rc; $OUT"
+STUB_VERSION=2.9.1 STUB_IP=10.0.0.65 run d06 verify; rc=$?
+[ "$rc" -eq 0 ] && echo "$OUT" | grep -F '[WARN] vikunja on d06 runs 2.9.1' | grep -qF 'names 2.8.0: they differ' \
+  && ! echo "$OUT" | grep -q ERROR \
+  && ok "verify on d06: live 2.9.1 against the 2.8.0 pin: a WARN naming both, still passes" || bad "verify d06 version differs" "rc=$rc; $OUT"
+STUB_VERSION=2.9.1 STUB_IP=10.0.0.69 run test01 verify; rc=$?
+[ "$rc" -eq 0 ] && ! echo "$OUT" | grep -q WARN \
+  && ok "verify on a replica: no version comparison" || bad "verify replica version" "rc=$rc; $OUT"
+
+# compose.vault.yml: the vikunja service sets GODEBUG=multipathtcp=0 (upstream's image sets it,
+# ticketing-configure's does not), and configure has a /dev/shm big enough for converge's db copy.
+service_block() {   # service_block NAME: that service's lines in compose.vault.yml
+  awk -v s="  $1:" '$0 == s {on=1; next} on && /^  [^ #]/ {exit} on && /^[^ ]/ {exit} on' "$REPO/d06/apps/ticketing/compose.vault.yml"
+}
+service_block vikunja | grep -qE '^ +GODEBUG: "multipathtcp=0"$' \
+  && ok "compose.vault.yml: vikunja sets GODEBUG multipathtcp=0" || bad "vikunja GODEBUG" "$(service_block vikunja)"
+service_block configure | grep -qE '^ +shm_size: "128m"$' \
+  && ok "compose.vault.yml: configure has shm_size 128m" || bad "configure shm_size" "$(service_block configure)"
 STUB_MCP="200 200" STUB_IP=10.0.0.65 run d06 verify; rc=$?
 [ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'answered 200, not 401' && ok "verify on d06: an open /mcp fails" || bad "verify open mcp" "rc=$rc; $OUT"
 [ "$MCP_TRIES" -eq 1 ] && [ "$CLOCK" -eq 0 ] && ! echo "$OUT" | grep -q 'waited' \
@@ -288,6 +322,11 @@ echo "$OUT" | grep -qF '[PLAN] running vikunja: image vikunja/vikunja:2.8.0 (rev
   && echo "$OUT" | grep -qF '[PLAN] an up would: recreate vikunja: vikunja/vikunja:2.8.0 null -> gitea.asyla.org/theorg/ticketing-configure:latest ["serve"]' \
   && ok "sso-plan on d06: running and target image and command, env names, live sign-in, the change" \
   || bad "sso-plan content" "$OUT"
+echo "$OUT" | grep -qF "[PLAN] vikunja version: live 2.8.0 (/api/v1/info); compose.yml's vikunja/vikunja pin 2.8.0" \
+  && ok "sso-plan on d06: prints the live and pinned Vikunja versions" || bad "sso-plan versions" "$OUT"
+STUB_VERSION=2.9.1 STUB_IP=10.0.0.65 run d06 sso-plan; rc=$?
+[ "$rc" -eq 0 ] && echo "$OUT" | grep -qF "[PLAN] vikunja version: live 2.9.1 (/api/v1/info); compose.yml's vikunja/vikunja pin 2.8.0" \
+  && ok "sso-plan on d06: a live version other than the pin is shown beside it" || bad "sso-plan versions differ" "rc=$rc; $OUT"
 STUB_IP=10.0.0.65 run d06 sso-plan; rc=$?
 [ "$rc" -eq 0 ] && echo "$OUT" | grep -qF '[PLAN] running vikunja: none' && echo "$OUT" | grep -q '^\[PLAN\] an up would: start vikunja' \
   && ok "sso-plan on d06 with no Dex name set: rc 0 (needs none)" || bad "sso-plan without Dex" "rc=$rc; $OUT"
