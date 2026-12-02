@@ -1006,7 +1006,8 @@ results = [
           (lambda d: [(a["name"], a.get("verify"), a.get("pull_token_env"), a.get("start_env"),
                        sorted(a.get("start_env_optional", [])), a.get("restore", True)) for a in d["app"]]
            == [("ticketing", ["verify"], "THEORG_REGISTRY_PULL_TOKEN",
-                ["TICKETING_DEPLOY_DEX_CLIENT_SECRET", "TICKETING_MCP_DEX_CLIENT_SECRET"], [], True),
+                ["TICKETING_DEPLOY_DEX_CLIENT_SECRET", "TICKETING_MCP_DEX_CLIENT_SECRET",
+                 "TICKETING_SSO_DEX_CLIENT_SECRET"], [], True),
                ("observability", ["verify"], "THEORG_REGISTRY_PULL_TOKEN", None, D06_OBS_TOKENS, False),
                ("communications", ["verify"], "THEORG_REGISTRY_PULL_TOKEN",
                 ["COMMS_POSTGRES_PASSWORD", "COMMS_NATS_WEBHOOK_MQ_USERNAME", "COMMS_NATS_WEBHOOK_MQ_PASSWORD",
@@ -1025,7 +1026,8 @@ results = [
                build_host.load_spec("d06"))),
     check("d06: a ticketing-only start needs only ticketing's values",
           (lambda d: sorted({n for n, _ in build_host.env_needed(d, ["apps"])} | {n for n, _ in build_host.env_optional(d, ["apps"])})
-           == ["THEORG_REGISTRY_PULL_TOKEN", "TICKETING_DEPLOY_DEX_CLIENT_SECRET", "TICKETING_MCP_DEX_CLIENT_SECRET"])(
+           == ["THEORG_REGISTRY_PULL_TOKEN", "TICKETING_DEPLOY_DEX_CLIENT_SECRET", "TICKETING_MCP_DEX_CLIENT_SECRET",
+               "TICKETING_SSO_DEX_CLIENT_SECRET"])(
                (lambda d: {**d, "app": [a for a in d["app"] if a["name"] == "ticketing"]})(build_host.load_spec("d06")))),
     # ns02 in the new form (draft): build/setup/ steps with dns_port.sh, no secret, pihole verified by its own verify.
     check("ns02's spec: the operator's values (2026-10-18), VM 311 on vmh02 at 10.0.0.11, not disposable, port 53 freed, no secret, no runner",

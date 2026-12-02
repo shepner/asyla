@@ -8,7 +8,7 @@
 # those cases fail.
 set -uo pipefail
 # A value exported in the caller's shell must not reach a case that does not set it.
-unset TICKETING_MCP_WAIT_S STUB_MCP STUB_MCP_DOWN STUB_MCP_NO_CONTAINER
+unset TICKETING_MCP_WAIT_S STUB_MCP STUB_MCP_DOWN STUB_MCP_NO_CONTAINER STUB_INFO STUB_RUNNING STUB_MISSING
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 T="$(mktemp -d)"
@@ -31,7 +31,7 @@ cp "$REPO"/d06/apps/ticketing/{compose.yml,compose.vault.yml,docker-credential-t
 cp "${TICKETING_SH:-$REPO/d06/apps/ticketing/ticketing.sh}" "$T/app/ticketing.sh"
 # The names the workstation hands ticketing.sh at deploy. A case sets them (to a plain stand-in
 # word) by listing names in STUB_SET; no value is written here.
-DEX_NAMES="TICKETING_DEPLOY_DEX_CLIENT_SECRET TICKETING_MCP_DEX_CLIENT_SECRET"
+DEX_NAMES="TICKETING_DEPLOY_DEX_CLIENT_SECRET TICKETING_MCP_DEX_CLIENT_SECRET TICKETING_SSO_DEX_CLIENT_SECRET"
 PULL_NAME="TICKETING_REGISTRY_PULL_TOKEN"
 
 # docker: logs every call; `image inspect` says present unless STUB_MISSING; `compose ... config
@@ -41,6 +41,10 @@ PULL_NAME="TICKETING_REGISTRY_PULL_TOKEN"
 # with STUB_MCP_NO_CONTAINER, failed as an exec into a container that is not running does. Like
 # compose, any compose call fails when a `${...:?}` the files use is empty: compose interpolates
 # the whole file, unused services included. Each compose call also logs the tag it would use (TAG ...).
+# For sso-plan: `compose ... config --format json` prints a vikunja service as compose.vault.yml
+# makes it, its VAULT_DEX_CLIENT_SECRET the environment's TICKETING_SSO_DEX_CLIENT_SECRET (as compose
+# would interpolate it); `inspect -f` prints a running upstream vikunja's image|id|entrypoint|cmd;
+# `image inspect -f` prints an id or a revision (nothing, exit 1, with STUB_MISSING).
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s#-f [^ ]*/compose.vault.yml#-f compose.vault.yml#; s# --project-directory [^ ]*##; s#-c .*#-c PROBE#" >> "$STUB_LOG"
@@ -52,7 +56,14 @@ if [ "$1" = compose ]; then
 fi
 case "$*" in
   *"config --images"*) echo "img:1" ;;
+  *"config --format json"*)
+    printf '{"name":"ticketing","services":{"vikunja":{"image":"gitea.asyla.org/theorg/ticketing-configure:%s","command":["serve"],"environment":{"OPENBAO_ADDR":"https://vault.asyla.org","VAULT_DEX_CLIENT_ID":"svc-ticketing-sso-a","VAULT_DEX_CLIENT_SECRET":"%s","VAULT_JWT_ROLE":"svc-ticketing-sso","TICKETING_KEYCLOAK_SSO":"on","VIKUNJA_SERVICE_JWTSECRET_FILE":"/secrets/vikunja-jwt-secret"}}}}\n' \
+      "$TICKETING_TAG" "${TICKETING_SSO_DEX_CLIENT_SECRET:-}" ;;
+  "image inspect -f"*)
+    [ -z "${STUB_MISSING:-}" ] || exit 1
+    case "$*" in *".Id"*) echo "sha256:target0" ;; *) echo "rev0" ;; esac ;;
   "image inspect"*) [ -z "${STUB_MISSING:-}" ] ;;
+  "inspect -f"*) echo 'vikunja/vikunja:2.8.0|sha256:running0|["/app/vikunja/vikunja"]|null' ;;
   *" pull"*)
     echo "PULLCFG $DOCKER_CONFIG $(cat "$DOCKER_CONFIG/config.json" 2>/dev/null)" >> "$STUB_LOG"
     printf 'gitea.asyla.org' | docker-credential-ticketing-env get | grep -q '"Username":"theorg-registry"' \
@@ -88,8 +99,17 @@ cat > "$T/bin/getent" <<'EOF'
 #!/bin/bash
 [ -n "${STUB_RESOLVES:-}" ] && echo "$STUB_RESOLVES  STREAM vikunja.asyla.org"
 EOF
+# curl: succeeds; with no -o among its args (verify's and sso-plan's read of /api/v1/info, not
+# wait_ready or the public check) it prints an info JSON: STUB_INFO unset, openid_connect enabled
+# with the provider keycloak; STUB_INFO=local, openid_connect off with no provider (serve's
+# local-only start after a failed vault read).
 cat > "$T/bin/curl" <<'EOF'
 #!/bin/bash
+for a in "$@"; do [ "$a" = -o ] && exit 0; done
+case "${STUB_INFO:-keycloak}" in
+  local) echo '{"version":"v2.8.0","auth":{"local":{"enabled":true},"openid_connect":{"enabled":false,"providers":null}}}' ;;
+  *) echo '{"version":"v2.8.0","auth":{"local":{"enabled":true},"openid_connect":{"enabled":true,"providers":[{"name":"theOrg sign-in","key":"keycloak","auth_url":"https://id.asyla.org/realms/theorg","client_id":"vikunja","scope":"openid profile email theorg-groups"}]}}}' ;;
+esac
 exit 0
 EOF
 chmod +x "$T/bin/"*
@@ -137,11 +157,20 @@ TICKETING_TAG_OVERRIDE=pin0 STUB_SET="$DEX_NAMES" STUB_IP=10.0.0.65 run d06 up; 
 tags="$(awk '/^TAG / {print $2}' "$T/log" | sort -u)"
 [ "$rc" -eq 0 ] && [ "$tags" = pin0 ] && ok "TICKETING_TAG_OVERRIDE pins the tag" || bad "tag override" "rc=$rc; tags=[$tags]"
 
-# d06 without both Dex values in its environment: up, restart and configure refuse before any docker call.
+# d06 without every Dex value in its environment: up, restart and configure refuse before any docker call.
 for sw in up restart configure; do
   STUB_SET="TICKETING_MCP_DEX_CLIENT_SECRET" STUB_IP=10.0.0.65 run d06 "$sw"; rc=$?
   [ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'come from OpenBao at deploy' && [ ! -s "$T/log" ] \
     && ok "$sw on d06 with one Dex value missing: refused before anything stops" || bad "d06 $sw without Dex" "rc=$rc; $OUT; $(cat "$T/log")"
+done
+# asyla #1693: the deploy and mcp values alone are not enough. Without the SSO one, vikunja's serve
+# would exit 1 in a restart loop (an outage), so the start is refused before any docker call.
+for sw in up restart configure; do
+  STUB_SET="TICKETING_DEPLOY_DEX_CLIENT_SECRET TICKETING_MCP_DEX_CLIENT_SECRET" STUB_IP=10.0.0.65 run d06 "$sw"; rc=$?
+  [ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'come from OpenBao at deploy' && echo "$OUT" | grep -q TICKETING_SSO_DEX_CLIENT_SECRET \
+    && [ ! -s "$T/log" ] && ! echo "$OUT" | grep -q stand-in \
+    && ok "$sw on d06 with only the deploy and mcp Dex values: refused before any docker call" \
+    || bad "d06 $sw without the SSO Dex value" "rc=$rc; $OUT; $(cat "$T/log")"
 done
 
 # Replica: compose.yml alone, vikunja only, no configure, no Dex values needed.
@@ -194,6 +223,18 @@ STUB_IP=10.0.0.65 run d06 verify; rc=$?
   && ok "verify on d06: vikunja-mcp /metrics 200 and /mcp 401 from inside its container" || bad "verify d06" "rc=$rc; $OUT"
 [ "$MCP_TRIES" -eq 1 ] && [ "$CLOCK" -eq 0 ] && ! echo "$OUT" | grep -q 'answered after' \
   && ok "verify on d06: vikunja-mcp answering at once is one probe, no wait" || bad "verify d06 no wait" "tries=$MCP_TRIES clock=$CLOCK; $OUT"
+# asyla #1693: verify on d06 checks Keycloak sign-in in /api/v1/info. serve starts Vikunja
+# local-only when its vault read fails (one ERROR line in its log, nothing else): verify fails then.
+echo "$OUT" | grep -qF '[INFO] vikunja lists the OpenID provider keycloak' && ! echo "$OUT" | grep -q ERROR \
+  && ok "verify on d06: /api/v1/info lists the provider keycloak: passes" || bad "verify d06 keycloak" "rc=$rc; $OUT"
+STUB_INFO=local STUB_IP=10.0.0.65 run d06 verify; rc=$?
+[ "$rc" -ne 0 ] && echo "$OUT" | grep -qF "[ERROR] vikunja's /api/v1/info lists no OpenID provider keycloak (openid_connect enabled: false, providers: none)" \
+  && echo "$OUT" | grep -qF '[INFO] vikunja-mcp /metrics OK' \
+  && ok "verify on d06: Vikunja local-only (no provider keycloak): fails with an ERROR naming it" \
+  || bad "verify d06 local-only" "rc=$rc; $OUT"
+STUB_INFO=local STUB_IP=10.0.0.69 run test01 verify; rc=$?
+[ "$rc" -eq 0 ] && ! echo "$OUT" | grep -q ERROR \
+  && ok "verify on a replica: no Keycloak sign-in there, not checked" || bad "verify replica local-only" "rc=$rc; $OUT"
 STUB_MCP="200 200" STUB_IP=10.0.0.65 run d06 verify; rc=$?
 [ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'answered 200, not 401' && ok "verify on d06: an open /mcp fails" || bad "verify open mcp" "rc=$rc; $OUT"
 [ "$MCP_TRIES" -eq 1 ] && [ "$CLOCK" -eq 0 ] && ! echo "$OUT" | grep -q 'waited' \
@@ -231,6 +272,28 @@ STUB_MCP_DOWN=1 STUB_MCP="200 000" TICKETING_MCP_WAIT_S=4 STUB_IP=10.0.0.65 run 
   && ok "verify on d06: /mcp alone 000 is asked again, fatal at the deadline" || bad "verify mcp half" "rc=$rc tries=$MCP_TRIES; $OUT"
 STUB_IP=10.0.0.69 run test01 verify; rc=$?
 [ "$rc" -eq 0 ] && ! grep -q 'exec' "$T/log" && ok "verify on a replica: vikunja only" || bad "verify replica" "rc=$rc; $OUT"
+
+# sso-plan (asyla #1693): read-only. With every Dex name set (compose config then holds the SSO
+# stand-in): no compose up, run, down or pull, no container environment read, no value printed.
+STUB_RUNNING=1 STUB_SET="$DEX_NAMES $PULL_NAME" STUB_IP=10.0.0.65 run d06 sso-plan; rc=$?
+writes="$(grep -E '^docker compose .* (up|run|down|pull)( |$)' "$T/log")"
+[ "$rc" -eq 0 ] && [ -z "$writes" ] && ! grep -qF '.Config.Env' "$T/log" && grep -q 'config --format json' "$T/log" \
+  && ok "sso-plan on d06: no compose up, run, down or pull; no .Config.Env read" || bad "sso-plan writes" "rc=$rc; $OUT; $(cat "$T/log")"
+! echo "$OUT" | grep -q stand-in \
+  && ok "sso-plan on d06 with every Dex name set: no value in its output" || bad "sso-plan value shown" "$OUT"
+echo "$OUT" | grep -qF '[PLAN] running vikunja: image vikunja/vikunja:2.8.0 (revision rev0)' \
+  && echo "$OUT" | grep -qF '[PLAN] target vikunja: image gitea.asyla.org/theorg/ticketing-configure:latest; command ["serve"]; TICKETING_KEYCLOAK_SSO on' \
+  && echo "$OUT" | grep -q '^\[PLAN\] target vikunja environment names: .*VAULT_DEX_CLIENT_SECRET' \
+  && echo "$OUT" | grep -qF '[PLAN] live /api/v1/info: openid_connect enabled true; providers keycloak' \
+  && echo "$OUT" | grep -qF '[PLAN] an up would: recreate vikunja: vikunja/vikunja:2.8.0 null -> gitea.asyla.org/theorg/ticketing-configure:latest ["serve"]' \
+  && ok "sso-plan on d06: running and target image and command, env names, live sign-in, the change" \
+  || bad "sso-plan content" "$OUT"
+STUB_IP=10.0.0.65 run d06 sso-plan; rc=$?
+[ "$rc" -eq 0 ] && echo "$OUT" | grep -qF '[PLAN] running vikunja: none' && echo "$OUT" | grep -q '^\[PLAN\] an up would: start vikunja' \
+  && ok "sso-plan on d06 with no Dex name set: rc 0 (needs none)" || bad "sso-plan without Dex" "rc=$rc; $OUT"
+STUB_IP=10.0.0.69 run test01 sso-plan; rc=$?
+[ "$rc" -eq 0 ] && ! grep -q 'compose.vault.yml' "$T/log" && echo "$OUT" | grep -q '^\[PLAN\] replica of d06' \
+  && ok "sso-plan on a replica: compose.yml alone" || bad "sso-plan replica" "rc=$rc; $OUT"
 
 # Restore: a db with data is refused with the marker build_host.py reads as a skip.
 mkdir -p "$T/dl/Ticketing/db" && touch "$T/dl/Ticketing/db/vikunja.db"
