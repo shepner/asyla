@@ -422,7 +422,9 @@ check_cron_config() {
 # second run changes nothing. Both read the client secret as the first line of stdin
 # (scripts/app_switch.sh d04 gitea oidc-plan|oidc-apply GITEA_OIDC_CLIENT_SECRET).
 #
-# The secret is in no argv on the host. Gitea's `admin auth add-oauth`/`update-oauth` take it only
+# The secret is on no ssh or docker command line, but it is in the in-container gitea CLI's argv,
+# which d04's process list and /proc show while that CLI runs (an accepted exception to "no secret
+# in argv", asyla #645). Gitea's `admin auth add-oauth`/`update-oauth` take it only
 # as --secret (cmd/admin_auth_oauth.go, v1.27.3 and v28.4.0; no env or file source), so it goes as
 # Gitea's Helm chart passes it: by environment-variable name. `GITEA_OIDC_SECRET=... docker exec -e
 # GITEA_OIDC_SECRET` puts the value only in the docker CLI's environment, and `sh -c` inside the
@@ -451,8 +453,9 @@ gitea_cli() {
 
 # gitea_cli_secret VALUE SUBCOMMAND ARGS...: `gitea admin auth SUBCOMMAND ARGS... --secret=VALUE` in
 # the container. VALUE reaches docker by environment-variable name only (-e NAME, no =value), so it
-# is in no host argv; sh -c expands it inside the container. One token, so a VALUE that starts
-# with - is never read as a flag.
+# is not on the docker command line; sh -c expands it inside the container into the gitea CLI's
+# argv, which d04's process list shows while it runs (accepted, asyla #645). One token, so a VALUE
+# that starts with - is never read as a flag.
 gitea_cli_secret() {
   local value="$1"
   shift
@@ -666,9 +669,9 @@ do_oidc() {
   if [ "$same" = "1" ]; then
     echo "[INFO] ClientSecret: the stored one is the given one"
   elif [ -z "$state" ]; then
-    echo "[PLAN] ClientSecret: passed as --secret inside the gitea container (by env name; not in any host argv)"
+    echo "[PLAN] ClientSecret: passed as --secret to the gitea CLI inside the container (not on the ssh or docker command line; visible in d04's process list while that CLI runs: an accepted exception, asyla #645)"
   else
-    echo "[PLAN] ClientSecret: differs from the given one; update-oauth --secret"
+    echo "[PLAN] ClientSecret: differs from the given one; update-oauth --secret, passed to the gitea CLI inside the container (not on the ssh or docker command line; visible in d04's process list while that CLI runs: an accepted exception, asyla #645)"
   fi
   if [ "$action" = "none" ] && [ "$same" = "1" ]; then
     echo "[INFO] Nothing to change"
@@ -697,7 +700,7 @@ do_oidc() {
   state="$(oidc_state)" || { echo "[ERROR] Could not read login_source after $action" >&2; exit 1; }
   [ -n "$state" ] || { echo "[ERROR] No source named $OIDC_NAME after $action" >&2; exit 1; }
   id="$(oidc_id "$state")" || { echo "[ERROR] Could not read the id of source $OIDC_NAME after $action" >&2; exit 1; }
-  [ "$same" = "1" ] || echo "[INFO] ClientSecret passed to Gitea as --secret for source $id"
+  [ "$same" = "1" ] || echo "[INFO] ClientSecret passed to Gitea as --secret for source $id (in the in-container gitea CLI's argv, visible in d04's process list while it ran: an accepted exception, asyla #645)"
 
   # Converged? Re-read the source and review it again: every value as wanted and the stored secret
   # the given one, or exit 1.
@@ -798,7 +801,8 @@ if [ $# -eq 0 ]; then
   echo "             backup beside it first; applies at Gitea's next start, never restarts Gitea" >&2
   echo "  oidc-plan - what oidc-apply would change on the Keycloak login source '$OIDC_NAME' (read-only; client secret on stdin)" >&2
   echo "  oidc-apply - add or update login source '$OIDC_NAME' (OpenID Connect, $OIDC_ISSUER, client $OIDC_KEY);" >&2
-  echo "             secret from stdin's first line, never in an argv; refuses if registration or auto-registration is on" >&2
+  echo "             secret from stdin's first line, on no ssh or docker command line (the in-container gitea CLI's argv" >&2
+  echo "             holds it while it runs, visible in d04's process list: asyla #645); refuses if registration or auto-registration is on" >&2
   echo "  logs     - Follow logs (optionally for one service)" >&2
   exit 1
 fi

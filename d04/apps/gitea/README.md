@@ -209,7 +209,10 @@ DISABLE_REGISTRATION` is a true literal (`1 t true y yes on`, any case),
 document with the right issuer. app.ini values are read as go-ini reads them (quotes, then an
 inline ` ;` or ` #` comment, then whitespace stripped); anything else is refused.
 
-**The secret is in no argv on the host.** Gitea's CLI takes it only as `--secret`
+**The secret is in the gitea CLI's argv while it runs: an accepted exception (asyla #645).** It is
+on no ssh or docker command line, but the in-container `gitea admin auth` process runs on d04's
+kernel, so its `--secret` is readable in d04's process list and `/proc` (no `hidepid`) for the
+second or so that it runs. Gitea's CLI takes it only as `--secret`
 (`cmd/admin_auth_oauth.go`, v1.27.3 and v28.4.0), and there is no API for login sources. So it goes
 the way Gitea's Helm chart passes it: by environment-variable name.
 `GITEA_OIDC_SECRET=... docker exec -u git -e GITEA_OIDC_SECRET gitea sh -c 'exec gitea admin auth add-oauth "$@" --secret="$GITEA_OIDC_SECRET"' sh <flags>`
