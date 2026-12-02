@@ -131,8 +131,9 @@ SELF_PROBES_WANT="http_2xx=1 icmp=1 tcp_connect=1"
 
 # The operations Prometheus's own jobs at the running revision (OBSERVABILITY_REVISION; last read at
 # theOrg f757911, unchanged at 7947763), as job:service: theOrg
-# prometheus/scrape-stack/*.yml (always read), the two optional pieces compose.yml switches on
-# (scrape-optional/blackbox-exporter.yml, docker-state-exporter.yml) and base_config.py's own job.
+# prometheus/scrape-stack/*.yml (always read), the three optional pieces compose.yml switches on
+# (scrape-optional/blackbox-exporter.yml, docker-state-exporter.yml, cadvisor.yml) and
+# base_config.py's own job.
 # The service is the one a sample must follow the start of. theOrg's deploy.yml step "Verify this
 # stack's own scrape targets are up" (#327) checks the scrape-stack jobs from its checkout's files;
 # d06 has only the images, so they are listed here (check_stack_targets). With `latest` theOrg may
@@ -244,7 +245,8 @@ trap cleanup EXIT
 # Pulls never log in and never write a credential: they run under a throwaway DOCKER_CONFIG whose
 # config.json names only the credential helper beside this script (docker-credential-observability-env),
 # which hands Docker OBSERVABILITY_REGISTRY_PULL_TOKEN from this process's environment
-# (build_host.py pull_token_env). Docker Hub images (pushgateway) pull anonymously. As ticketing.sh.
+# (build_host.py pull_token_env). Third-party images (pushgateway from Docker Hub, cadvisor from
+# ghcr.io) pull anonymously. As ticketing.sh.
 pull_config() {
   if [ -z "${OBSERVABILITY_REGISTRY_PULL_TOKEN:-}" ]; then
     echo "[ERROR] OBSERVABILITY_REGISTRY_PULL_TOKEN is not in this process's environment; the pull token comes from the workstation (build_host.py pull_token_env)" >&2
@@ -313,8 +315,8 @@ images_ready() {
 }
 
 # Pull every theOrg image the stack names ($REGISTRY/theorg/...), so a newer `latest` replaces the
-# one here (never kept because it is present); a third-party image (pinned by version: pushgateway)
-# only when it is missing. Then list them all: deploy_role.py's pull before it mints the wrapped
+# one here (never kept because it is present); a third-party image (pinned by version: pushgateway,
+# cadvisor) only when it is missing. Then list them all: deploy_role.py's pull before it mints the wrapped
 # tokens, and build_host.py's restore and replica guard.
 do_images() {
   local img imgs

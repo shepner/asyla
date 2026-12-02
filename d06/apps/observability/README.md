@@ -208,7 +208,7 @@ cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_
 ```
 
 It pulls first (`observability.sh images`: every theOrg image, so a newer `latest` replaces the one
-d06 has; pushgateway, pinned by version, only when missing), then reads the theOrg revision R the
+d06 has; pushgateway and cadvisor, pinned by version, only when missing), then reads the theOrg revision R the
 images were built from (`observability.sh digests`, then the registry's provenance attestation of
 each digest, every answer hash-checked against its digest; each digest must name exactly one commit,
 the images must agree, every theOrg image and the provenance source must be on `REGISTRY`, and R must
@@ -299,8 +299,8 @@ a path d06 does not have: Docker would create an empty directory there, and a
 `DEPLOY.md`, "Optional pieces"). Check after a deploy:
 `count(container_memory_working_set_bytes{job="cadvisor",name!=""})` is about d06's container
 count (`count(docker_container_running{host="d06"})`); near 0 means the docker factory did not
-register (cAdvisor's log, `factory.go`). No alert covers that; `verify` checks only that the target
-is up.
+register (cAdvisor's log, `factory.go`). No alert covers that; `verify` checks only that `cadvisor-1` is
+healthy and its target up.
 
 ## Restart behaviour
 
@@ -374,7 +374,9 @@ check it were the relay to query through the gateway. At b5bd228 the only theOrg
 (`alert-test`, below) and any later rule with one.
 
 The Docker socket is bound into `vector-1` and `docker-state-exporter-1` as theOrg's
-`compose.docker-socket.yml` binds it. The bind's `:ro` does not make the Docker API read-only:
+`compose.docker-socket.yml` binds it, and into `cadvisor-1` with containerd's socket directory and
+`/` at `/rootfs`, all read-only, as theOrg's `compose.cadvisor.yml` binds them
+([cAdvisor](#cadvisor-asyla-1694)). The bind's `:ro` does not make the Docker API read-only:
 whatever can connect to the socket has the whole API. Vector's only inputs are `internal_metrics`
 and `docker_logs` limited to compose project `observability` (theOrg `vector.toml` and
 `vector-docker-logs.toml` at f757911). A socket proxy in front of it would be theOrg's change.
