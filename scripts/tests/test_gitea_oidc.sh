@@ -1,7 +1,8 @@
 #!/bin/bash
 # Offline test of `gitea.sh oidc-plan` and `gitea.sh oidc-apply` (d04/apps/gitea/gitea.sh; asyla #645):
 # the Keycloak login source; its client secret on stdin, passed to Gitea as --secret only inside the
-# container (by environment-variable name) and never in a host argv, the output or an SQL write; the
+# container (by environment-variable name; never on the ssh or docker command line, the output or an
+# SQL write; in the in-container gitea CLI's argv, an accepted exception, asyla #645); the
 # refusals when registration or auto-registration is on (read fail-closed, as go-ini reads app.ini)
 # or discovery fails, that apply clears a drifted value and checks it converged, and that a second
 # apply changes nothing.
@@ -259,16 +260,16 @@ make_db; make_ini; make_disc
 run oidc-plan "$VAL1"$'\n'
 if [ "$rc" = 0 ] && has "[PLAN] No login source named 'keycloak': add it" \
    && has "add-oauth $FLAGS_SHOWN" \
-   && has "[PLAN] ClientSecret: passed as --secret inside the gitea container (by env name; not in any host argv)" \
+   && has "[PLAN] ClientSecret: passed as --secret to the gitea CLI inside the container (not on the ssh or docker command line; visible in d04's process list while that CLI runs: an accepted exception, asyla #645)" \
    && has "Plan only: nothing changed" \
    && [ "$(q 'select count(*) from login_source')" = 0 ] && no_secret_in_argv && gitea_got_none; then
   ok "1 plan, no source: add planned, nothing changed"
 else bad "1 plan, no source (rc=$rc)"; fi
 
-# 2. apply adds the source with the secret as --secret inside the container (in no host argv or
-# output, no SQL write); the re-read converges.
+# 2. apply adds the source with the secret as --secret inside the container (on no ssh or docker
+# command line, in no output, no SQL write); the re-read converges.
 run oidc-apply "$VAL1"$'\n'
-if [ "$rc" = 0 ] && has "ClientSecret passed to Gitea as --secret for source 1" && has "New source" \
+if [ "$rc" = 0 ] && has "ClientSecret passed to Gitea as --secret for source 1 (in the in-container gitea CLI's argv, visible in d04's process list while it ran: an accepted exception, asyla #645)" && has "New source" \
    && has "Re-read source 1: every value is as wanted and the stored secret is the given one" \
    && [ "$(q "select json_extract(cfg, '\$.ClientSecret') from login_source where name = 'keycloak'")" = "$VAL1" ] \
    && [ "$(q "select type || '|' || is_active || '|' || json_extract(cfg, '\$.Provider') || '|' || json_extract(cfg, '\$.ClientID') || '|' || json_extract(cfg, '\$.AdminGroup') || '|' || json_extract(cfg, '\$.GroupClaimName') || '|' || json(json_extract(cfg, '\$.Scopes')) from login_source")" = '6|1|openidConnect|gitea|forge-admin|groups|["openid","profile","email"]' ] \
@@ -287,7 +288,7 @@ else bad "3 second apply (rc=$rc)"; fi
 
 # 4. a new secret: planned, then set by update-oauth --secret; the other values untouched.
 run oidc-plan "$VAL2"$'\n'
-if [ "$rc" = 0 ] && has "[PLAN] ClientSecret: differs from the given one; update-oauth --secret" \
+if [ "$rc" = 0 ] && has "[PLAN] ClientSecret: differs from the given one; update-oauth --secret, passed to the gitea CLI inside the container (not on the ssh or docker command line; visible in d04's process list while that CLI runs: an accepted exception, asyla #645)" \
    && has "Every value but the secret is as wanted" \
    && [ "$(q "select json_extract(cfg, '\$.ClientSecret') from login_source")" = "$VAL1" ] \
    && no_secret_in_argv && gitea_got_none; then
