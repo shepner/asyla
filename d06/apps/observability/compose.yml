@@ -1,12 +1,13 @@
 # theOrg's observability stack on d06: Loki, its gateway, Prometheus, the trends and ingest Prometheus,
 # Alertmanager, alert-relay, emporia-collector, scrape-proxy, the pushgateway, Vector,
-# docker-state-exporter and blackbox-exporter. Written by asyla from theOrg observability docker-compose.yml,
+# docker-state-exporter, blackbox-exporter and cadvisor. Written by asyla from theOrg observability docker-compose.yml,
 # compose.docker-socket.yml and compose.blackbox.yml, last read at main
-# f7579118fdac5d90101a5ec6698200ae2c9d836f (#327; design 4 since #311; DEPLOY.md at that sha).
+# f7579118fdac5d90101a5ec6698200ae2c9d836f (#327; design 4 since #311; DEPLOY.md at that sha),
+# and compose.cadvisor.yml at 7c200a7 (observability#395; theOrg #1669, asyla #1694).
 # The images follow theOrg's `latest`; the revision is read from the images' provenance at deploy.
 # Project, container names, volume names and the network are theOrg's. asyla's choices:
-# - the Docker-socket and blackbox pieces are folded in; credential-probe and the Ollama log are
-#   not here. MONITOR_THEORG is on (theOrg's rules, on the Mini's series federated from
+# - the Docker-socket, blackbox and cAdvisor pieces are folded in; credential-probe and the Ollama
+#   log are not here. MONITOR_THEORG is on (theOrg's rules, on the Mini's series federated from
 #   prometheus-ingest, since theorg #1269's agent pushes them, 2026-11-23), with THEORG_SCRAPE=false
 #   (no scrape-theorg/ job here) and COMMUNICATIONS_REMOTE=true (communications' one job, chat-api,
 #   scraped on d06 by its LAN name);
@@ -350,10 +351,14 @@ services:
     # which host they came from. observability.sh sets it to this host's short name (d06; a replica
     # its own). pushgateway opts out in its file and the self-scrape job `prometheus` is not
     # covered (base_config.py), so both stay without host; asyla-hw sets its own per target.
+    # SCRAPE_CADVISOR (theOrg compose.cadvisor.yml at 7c200a7): the entrypoint enables
+    # scrape-optional/cadvisor.yml, job cadvisor at cadvisor:8080 (the cadvisor service below), which
+    # STACK_HOST labels host="d06".
     environment:
       STACK_HOST: "${STACK_HOST:?}"
       SCRAPE_DOCKER_STATE_EXPORTER: "true"
       SCRAPE_BLACKBOX_EXPORTER: "true"
+      SCRAPE_CADVISOR: "true"
       FEDERATE_INGEST: "true"
       MONITOR_THEORG: "true"
       THEORG_SCRAPE: "false"
@@ -586,6 +591,52 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    restart: unless-stopped
+    networks:
+      - observability-net
+
+  # Per-container CPU, memory and network use for every container on this daemon (theOrg's
+  # compose.cadvisor.yml at 7c200a7, folded in; observability#395, theOrg #1669, asyla #1694).
+  # Upstream and unmodified, pinned by version as the pushgateway is (index digest
+  # sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916, amd64 and arm64), so
+  # observability.sh pulls it only when missing and deploy_role.py reads no provenance for it.
+  # Not published: the operations Prometheus scrapes cadvisor:8080 on observability-net (job
+  # cadvisor, SCRAPE_CADVISOR above). Flags as theOrg's (docs/runtime_options.md at v0.61.1):
+  # --enable_metrics is an allowlist; only the two Compose labels become series labels.
+  # --containerd: d06's storage driver is overlayfs (the containerd image store), where cAdvisor's
+  # docker factory reads each container's rootfs through a containerd client and without one does
+  # not register, so no container has a name. d06's daemon uses the system containerd
+  # (`docker info --format '{{.Containerd.Address}}'` read /run/containerd/containerd.sock on
+  # 2026-12-01), so CADVISOR_CONTAINERD_DIR stays at its default, /run/containerd. It is a
+  # directory, never the socket: a missing bind source is created as an empty directory, and an
+  # existing /run/containerd/containerd.sock directory stops dockerd starting its own containerd
+  # (theOrg DEPLOY.md, "Optional pieces"). Either socket is full control of the host, as the
+  # Docker socket is. Unprivileged: no capability, read-only, no-new-privileges; it logs "OOM
+  # events disabled" once (no /dev/kmsg), which is expected. Caps are theOrg's guesses; revisit
+  # from container_memory_working_set_bytes{name="cadvisor-1"}.
+  cadvisor:
+    image: ghcr.io/google/cadvisor:0.61.1
+    container_name: cadvisor-1
+    command:
+      - --docker_only=true
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service
+      - --housekeeping_interval=30s
+      - --enable_metrics=cpu,memory,network
+      - --containerd=/run/containerd/containerd.sock
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    volumes:
+      - /:/rootfs:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - ${CADVISOR_CONTAINERD_DIR:-/run/containerd}:/run/containerd:ro
+    cpus: 0.25
+    mem_limit: 256m
     restart: unless-stopped
     networks:
       - observability-net

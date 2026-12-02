@@ -2,7 +2,7 @@
 
 theOrg's observability stack: Loki, Prometheus, the trends and ingest Prometheus, Alertmanager,
 alert-relay, emporia-collector, scrape-proxy, the pushgateway, Vector, docker-state-exporter,
-blackbox-exporter and three gateways from theOrg's loki-gateway image (theOrg's option B and route
+blackbox-exporter, cAdvisor and three gateways from theOrg's loki-gateway image (theOrg's option B and route
 modes, asyla #1268; On, off, below): loki-gateway, prometheus-write-gateway (in front of the ingest
 Prometheus, which the operations Prometheus federates) and pushgateway-gateway. asyla deploys it here from
 theOrg observability `DEPLOY.md`, last read at main `f7579118fdac5d90101a5ec6698200ae2c9d836f`
@@ -13,15 +13,16 @@ commit each was built from out of the provenance attestation the registry holds 
 pulled, and stops, with nothing minted or started, when one is missing, names no theOrg commit, or
 the images disagree. It prints that revision and passes it to `verify`.
 
-- `compose.yml`: theOrg's `docker-compose.yml` with `compose.docker-socket.yml` and
-  `compose.blackbox.yml` folded in (the Docker-socket and blackbox pieces are on). `MONITOR_THEORG`
+- `compose.yml`: theOrg's `docker-compose.yml` with `compose.docker-socket.yml`,
+  `compose.blackbox.yml` and `compose.cadvisor.yml` (at 7c200a7, asyla #1694) folded in (the
+  Docker-socket, blackbox and cAdvisor pieces are on; [cAdvisor](#cadvisor-asyla-1694)). `MONITOR_THEORG`
   is on ("theOrg's rules" below), with `THEORG_SCRAPE=false`, so theOrg's `scrape-theorg/`
   jobs are not here (communications' `chat-api` is); credential-probe and the Ollama log are theOrg's, not here. Project,
   container, volume and network names are theOrg's. No build sections.
 - `observability.sh`: `up`, `down`, `restart`, `verify`, `update`, `pull`, `images`, `logs`,
   `status`, `digests`, `alert-test`. It names the tag (`latest`), sets the settings, creates the
   data directories and keeps the start order. A replica (a host with `[replica] of = "d06"`) runs
-  only the services with nothing to reach off the host: no alert-relay, emporia-collector,
+  only the services with nothing to reach off the host (cadvisor among them): no alert-relay, emporia-collector,
   scrape-proxy, Vector or any of the three gateways.
 - `deploy_role.py`: the deploy (below): pulls, mints the six wrapped tokens, starts the stack.
 - `loki_accounts.py` and the three account registries, created once in OpenBao (Secrets, below):
@@ -50,7 +51,7 @@ the images disagree. It prints that revision and passes it to `verify`.
   the three gateways (each `3100`, plain HTTP, reached by Caddy by its edge alias on `loki-edge`),
   the pushgateway (`9091`, reached only on `push`), prometheus-ingest (`9090`, reached only on
   `ingest`), alert-relay's health port, emporia-collector (`9108`), scrape-proxy (`9119`) and
-  blackbox-exporter are not published. The pushgateway's old `127.0.0.1:9091` publish is dropped:
+  blackbox-exporter and cadvisor (`8080`, reached only on `observability-net`) are not published. The pushgateway's old `127.0.0.1:9091` publish is dropped:
   a grep of asyla-hosts for `9091` found no d06 user of it (the other hits are d01's own apps and
   communications' list of ports d06 had in use). The operations Prometheus's own remote-write receiver stays off; remote writes go to
   prometheus-ingest (Gateways, below).
@@ -277,6 +278,29 @@ docker run --rm -v "$PWD/d06/apps/observability/prometheus:/r:ro" -w /r/tests --
 theOrg's `scripts/check_deployer_rules.sh <image> d06/apps/observability/prometheus/rules
 d06/apps/observability/prometheus/tests` also checks every rule has a `runbook_url`, with the image
 d06 runs. A changed rule or scrape file reaches Prometheus at its next restart (a deploy).
+
+## cAdvisor (asyla #1694)
+
+Per-container CPU, memory and network use for every container on d06 (theOrg #1669): theOrg's
+cAdvisor piece, `compose.cadvisor.yml` at 7c200a7 (observability#395), folded into `compose.yml`
+as service `cadvisor` (`ghcr.io/google/cadvisor:0.61.1`, upstream, pinned by version, pulled only
+when missing) with `SCRAPE_CADVISOR=true` on the operations Prometheus, which scrapes it as job
+`cadvisor` (`host="d06"` from `STACK_HOST`). Its series are `container_*` with `name`, `project`
+and `service` (theOrg `prometheus/scrape-optional/cadvisor.yml`), about 49 per container.
+
+It runs unprivileged (every capability dropped, read-only, `no-new-privileges`), capped at 0.25 CPU
+and 256 MiB, and mounts the Docker socket and containerd's directory read-only, each full control
+of the host. d06's storage driver is `overlayfs` (the containerd image store), so cAdvisor's docker
+factory needs a containerd client: d06's daemon uses the system containerd
+(`docker info --format '{{.Containerd.Address}}'` read `/run/containerd/containerd.sock`,
+2026-12-01), so `CADVISOR_CONTAINERD_DIR` keeps its default, `/run/containerd`. Never point it at
+a path d06 does not have: Docker would create an empty directory there, and a
+`/run/containerd/containerd.sock` directory stops dockerd starting its own containerd (theOrg
+`DEPLOY.md`, "Optional pieces"). Check after a deploy:
+`count(container_memory_working_set_bytes{job="cadvisor",name!=""})` is about d06's container
+count (`count(docker_container_running{host="d06"})`); near 0 means the docker factory did not
+register (cAdvisor's log, `factory.go`). No alert covers that; `verify` checks only that the target
+is up.
 
 ## Restart behaviour
 
@@ -560,8 +584,9 @@ and needs each to read health `up` at a scrape (`lastScrape`) after S, S the lat
 `.State.StartedAt` of `prometheus-1` and the job's service, and each job of `STACK_JOBS`
 (`observability.sh`) to have a target. `STACK_JOBS` lists the jobs the prometheus image of the
 running revision (R) runs here: theOrg's `prometheus/scrape-stack/*.yml` (alert-relay, alertmanager,
-loki, prometheus-trends, pushgateway, scrape-proxy, vector), the two optional pieces'
-(`scrape-optional/blackbox-exporter.yml`: also blackbox-selftest; `docker-state-exporter.yml`) and
+loki, prometheus-trends, pushgateway, scrape-proxy, vector), the three optional pieces'
+(`scrape-optional/blackbox-exporter.yml`: also blackbox-selftest; `docker-state-exporter.yml`;
+`cadvisor.yml`) and
 `base_config.py`'s `prometheus`. A job whose service is not expected here (a replica's, or a tokened
 service never deployed) is left out. This is theOrg's deploy step "Verify this stack's own scrape
 targets are up" (#327), which reads the jobs from its checkout; d06 has only the images, so an

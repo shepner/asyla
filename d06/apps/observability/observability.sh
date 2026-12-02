@@ -1,6 +1,6 @@
 #!/bin/bash
 # theOrg's observability stack on d06 (Loki and its gateway, Prometheus, the trends Prometheus,
-# Alertmanager, alert-relay, emporia-collector, scrape-proxy, Vector and the probes). Usage:
+# Alertmanager, alert-relay, emporia-collector, scrape-proxy, Vector, cAdvisor and the probes). Usage:
 # observability.sh [switch ...], e.g. up|down|restart|verify|update|pull|images|logs|status;
 # switches can be combined. Loads ~/scripts/docker/common.env. From theOrg observability DEPLOY.md,
 # last read at main f7579118fdac5d90101a5ec6698200ae2c9d836f (README.md here says what asyla changed).
@@ -65,9 +65,11 @@ LOKI_IMAGE="$REGISTRY/theorg/observability-loki:$OBSERVABILITY_TAG"
 # the services below only: no alert-relay (it files tasks in Vikunja), no emporia-collector or
 # scrape-proxy or the three gateways (they read production's OpenBao records) and no Vector (its chronicle
 # episodes would reach production's memory-system). prometheus-ingest runs on a replica too: it
-# reads nothing off this host, and the operations Prometheus's ingest-federate job reads it.
+# reads nothing off this host, and the operations Prometheus's ingest-federate job reads it. So
+# does cadvisor (asyla #1694): it reads this host's own daemon only, and the operations
+# Prometheus's cadvisor job reads it.
 SERVING_HOST="d06"
-REPLICA_SERVICES="loki prometheus prometheus-trends prometheus-ingest alertmanager pushgateway docker-state-exporter blackbox-exporter"
+REPLICA_SERVICES="loki prometheus prometheus-trends prometheus-ingest alertmanager pushgateway docker-state-exporter blackbox-exporter cadvisor"
 
 # The services that read OpenBao in-process, each through the single-use wrapped token in the
 # variable token_var names. Each starts only when its token is here: started without one,
@@ -136,11 +138,12 @@ SELF_PROBES_WANT="http_2xx=1 icmp=1 tcp_connect=1"
 # d06 has only the images, so they are listed here (check_stack_targets). With `latest` theOrg may
 # add, drop or rename a job: a job that reads "no target" fails verify until this list follows.
 # ingest-federate is the entrypoint's federate job of prometheus-ingest (FEDERATE_INGEST=true,
-# compose.yml; theOrg compose.ingest.yml at 04f31709).
+# compose.yml; theOrg compose.ingest.yml at 04f31709). cadvisor is the cAdvisor piece's job
+# (SCRAPE_CADVISOR=true, compose.yml; theOrg scrape-optional/cadvisor.yml at 7c200a7, asyla #1694).
 STACK_JOBS="prometheus:prometheus alert-relay:alert-relay alertmanager:alertmanager loki:loki
   prometheus-trends:prometheus-trends pushgateway:pushgateway scrape-proxy:scrape-proxy vector:vector
   blackbox-exporter:blackbox-exporter blackbox-selftest:blackbox-exporter
-  docker-state-exporter:docker-state-exporter ingest-federate:prometheus-ingest"
+  docker-state-exporter:docker-state-exporter ingest-federate:prometheus-ingest cadvisor:cadvisor"
 # Jobs MONITOR_THEORG adds whose service is another stack's (compose.yml: communications' remote
 # set at theOrg 04f31709, prometheus/scrape-communications/remote/chat-api.yml, d06's chat-api by
 # theorg.asyla.org:443). Each must have a target, so verify fails if the switch stops taking
