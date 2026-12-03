@@ -47,7 +47,9 @@ PY
 # has them (1.27.3, read 2026-11-04), with d04's three rules. User ids differ from rule ids so a
 # wrong join shows. theOrg's keep pattern is the README's, with the hostid releases (asyla #1745).
 # `sqlite_stub.py DB QUERY` prints rows as sqlite3's default list mode does.
-PINS='aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51'
+# PINS_1126 is the rule's content from 2026-11-26 on; d05's pin of 2026-12-01 is the fourth.
+PINS_1126='aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51'
+PINS="$PINS_1126|10b25f3905dd3240cf9651773a17b8d41eb29adb"
 KEEP="($PINS"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 cat > "$T/sqlite_stub.py" <<'PY'
 import sqlite3, sys
@@ -180,15 +182,16 @@ run_gitea 1 0 verify
 check "verify prints the three cleanup rules and the cron keys, no warning" \
   '[ "$RC" -eq 0 ] && grep -qF "1|theOrg|1|container|0|7|'"'\$KEEP'|''"'" <<<"$OUT" && grep -qF "2|asyla|1|container|0|7|" <<<"$OUT" && grep -qF "3|personal|1|container|0|7|" <<<"$OUT" && grep -qF "Cleanup rules for theOrg, asyla, personal as in the README" <<<"$OUT" && grep -qF "[INFO] app.ini [cron.cleanup_packages]: RUN_AT_START = false, SCHEDULE = 10 3 * * * as in the README" <<<"$OUT" && ! grep -q "WARN" <<<"$OUT"'
 
-# 7a. The change-over (asyla #1745): theOrg's rule still has the pins alone, as on d04 on
-#     2026-12-03. verify warns for theOrg only, prints the pattern to set, and still exits 0.
-make_db "update package_cleanup_rule set keep_pattern = '($PINS)' where id = 1;"
+# 7a. The change-over (asyla #1745): theOrg's rule still has the pins of 2026-11-26 alone, as on
+#     d04 on 2026-12-03. verify warns for theOrg only, prints the pattern to set, and still exits 0.
+make_db "update package_cleanup_rule set keep_pattern = '($PINS_1126)' where id = 1;"
 run_gitea 1 0 verify
-check "verify warns for theOrg until its rule has the hostid pattern, exit 0" \
+check "verify warns for theOrg until its rule has the new pattern, exit 0" \
   '[ "$RC" -eq 0 ] && grep -qE "^\[WARN\] No enabled .* for: theOrg \(README" <<<"$OUT" && grep -qF "[WARN] theOrg'"'"'s keep pattern in the README: $KEEP" <<<"$OUT" && ! grep -q "Cleanup rules for .* as in the README" <<<"$OUT"'
 
-# 7b. The hostid alternative alone (the pins lost), or no pattern at all, is drift too.
-for p in 'hostid-[0-9]{8}(\.[0-9]+)?' ''; do
+# 7b. Drift too: every pin but no hostid, hostid but not d05's pin of 2026-12-01 (theOrg's
+#     DEPLOY.md has that value), hostid alone (the pins lost), and no pattern at all.
+for p in "($PINS)" "($PINS_1126"'|hostid-[0-9]{8}(\.[0-9]+)?)' 'hostid-[0-9]{8}(\.[0-9]+)?' ''; do
   make_db "update package_cleanup_rule set keep_pattern = '$p' where id = 1;"
   run_gitea 1 0 verify
   check "verify warns for theOrg with keep pattern '$p', exit 0" \
@@ -207,12 +210,13 @@ OUT="$(python3 - "$REPO/d04/apps/gitea/README.md" "$KEEP" "${PINS//|/ }" <<'PY' 
 import re, sys
 readme, keep, pins = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2], sys.argv[3].split()
 assert f"```text\n{keep}\n```" in readme, "README's keep pattern differs"
+assert len(pins) == 4, pins
 rx = re.compile(r"(?i)\A%s\Z" % keep)   # Python's \Z is Go's \z
 for tag in pins + ["hostid-20261202", "hostid-20261202.2", "hostid-20261202.10"]:
     assert rx.search(tag), f"not kept: {tag}"
 for tag in ["hostid-2026120", "hostid-202612021", "hostid-20261202.", "hostid-20261202-x", "xhostid-20261202",
-            "workload-identity-hostid/hostid-20261202", "hostid-", pins[0] + "0", "0" + pins[2], "f" * 40,
-            "sha256:" + "a" * 64, "latest"]:
+            "workload-identity-hostid/hostid-20261202", "hostid-", "f" * 40, "sha256:" + "a" * 64, "latest",
+            pins[1].split("-")[0], *(p + "0" for p in pins), *("0" + p for p in pins), *(p[:-1] for p in pins)]:
     assert not rx.search(tag), f"kept: {tag}"
 PY
 )"
