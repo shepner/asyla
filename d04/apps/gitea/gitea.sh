@@ -204,6 +204,10 @@ do_verify() {
 # build_host.py verify, the empty Gitea of test_gitea_verify_test01.sh), and a failed verify after an
 # applied update rolls the image back (host-maintenance), which would not fix a rule.
 GITEA_CLEANUP_OWNERS="theOrg asyla personal"
+# theOrg's "Keep versions matching" (README, "Keep pattern"): the tags d05 and d06 pin, and every
+# release of theOrg's hostid image. The other owners' is empty. The outer parentheses are needed:
+# Gitea matches \A<pattern>\z. No single quote in it: it goes into a SQL string.
+GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|hostid-[0-9]{8}(\.[0-9]+)?)'
 
 gitea_sql_ro() {
   docker exec -u git gitea sqlite3 -readonly -cmd ".timeout 5000" /data/gitea/gitea.db "$1"
@@ -222,12 +226,15 @@ check_cleanup_rules() {
     echo "         (none)"
   fi
   # The owners whose rule is as the README's table has it.
-  good="$(gitea_sql_ro "select u.name from package_cleanup_rule r join user u on u.id = r.owner_id where r.enabled = 1 and r.type = 'container' and r.keep_count = 0 and r.remove_days = 7 and r.keep_pattern = '' and r.remove_pattern = '';" 2>/dev/null)" || good=""
+  good="$(gitea_sql_ro "select u.name from package_cleanup_rule r join user u on u.id = r.owner_id where r.enabled = 1 and r.type = 'container' and r.keep_count = 0 and r.remove_days = 7 and r.keep_pattern = case u.name when 'theOrg' then '$GITEA_THEORG_KEEP_PATTERN' else '' end and r.remove_pattern = '';" 2>/dev/null)" || good=""
   for owner in $GITEA_CLEANUP_OWNERS; do
     grep -qxF "$owner" <<<"$good" || missing="$missing $owner"
   done
   if [ -n "$missing" ]; then
-    echo "[WARN] No enabled container cleanup rule with keep_count 0, remove_days 7 and no pattern for:$missing (README, Registry retention)" >&2
+    echo "[WARN] No enabled container cleanup rule with keep_count 0, remove_days 7, the README's keep pattern and no remove pattern for:$missing (README, Registry retention)" >&2
+    case "$missing " in
+      *" theOrg "*) echo "[WARN] theOrg's keep pattern in the README: $GITEA_THEORG_KEEP_PATTERN" >&2 ;;
+    esac
   else
     echo "[INFO] Cleanup rules for ${GITEA_CLEANUP_OWNERS// /, } as in the README"
   fi

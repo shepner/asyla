@@ -58,15 +58,35 @@ Three package cleanup rules, turned on 2026-11-04 with the operator's approval, 
 
 | Rule | Owner | Enabled | Type | Keep the most recent | Keep versions matching | Remove versions older than | Remove versions matching | Match full name |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | theOrg | yes | container | 0 | empty | 7 days | empty | off |
+| 1 | theOrg | yes | container | 0 | the keep pattern below | 7 days | empty | off |
 | 2 | asyla | yes | container | 0 | empty | 7 days | empty | off |
 | 3 | personal | yes | container | 0 | empty | 7 days | empty | off |
 
+theOrg's keep pattern, the whole field:
+
+```text
+(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|hostid-[0-9]{8}(\.[0-9]+)?)
+```
+
+- **Keep pattern:** the first three alternatives are tags that d05 and d06 pinned on 2026-11-26, when
+  the operator set them (asyla #1508). `hostid-[0-9]{8}(\.[0-9]+)?` is every release of theOrg's
+  `workload-identity-hostid` image, which hosts pin by digest and which has no `latest` (asyla
+  #1745; theOrg workload-identity `DEPLOY.md`, "Images"). Until the operator adds it to the rule,
+  `gitea.sh verify` warns for theOrg and still passes.
+  - Gitea matches it, ignoring case, against the whole version (tag) and not the image's name,
+    because "Match full name" is off: turn that on and it matches nothing
+    ([cleanup.go](https://github.com/go-gitea/gitea/blob/146cc3eec57174711eac0e0a0c7b38670c6e3922/services/packages/cleanup/cleanup.go#L61-L68)).
+    It compiles `\A<pattern>\z`, so the outer parentheses must stay: without them the anchors bind
+    only to the first and last alternative
+    ([package_cleanup_rule.go](https://github.com/go-gitea/gitea/blob/146cc3eec57174711eac0e0a0c7b38670c6e3922/models/packages/package_cleanup_rule.go#L46-L52)).
+  - A tag that a host pins and that is neither here nor `latest` is deleted once it is 7 days old.
+    On a re-pin, add the new tag to the rule, here and in `gitea.sh` (`GITEA_THEORG_KEEP_PATTERN`),
+    before the old one goes.
 - **Set in the web UI only:** Gitea 1.27.3 has no REST API for cleanup rules (org Settings →
   Packages → Cleanup rules, `/org/<owner>/settings/packages/rules`). Don't open theOrg's Preview
   page: on 2026-11-04 it held the database for 207 s and Gitea's health check failed meanwhile.
-- **Always kept:** each package's `latest`, and a `sha256:` digest version while a kept version
-  still references it. Everything else older than 7 days is deleted with its files
+- **Always kept:** each package's `latest`, a version the keep pattern matches, and a `sha256:`
+  digest version while a version still references it. Everything else older than 7 days is deleted with its files
   ([cleanup.go](https://github.com/go-gitea/gitea/blob/v1.27.3/services/packages/cleanup/cleanup.go),
   [container/cleanup.go](https://github.com/go-gitea/gitea/blob/v1.27.3/services/packages/container/cleanup.go)).
 - **When:** Gitea's `cleanup_packages` job, once a night at 03:10 America/Chicago, and never at
@@ -105,9 +125,9 @@ Three package cleanup rules, turned on 2026-11-04 with the operator's approval, 
   02:00-02:59 does not exist on 2027-03-14. The old 01:30 would overlap deploy-all from 2027-03-15.
 - **Why:** the registry grew about 2 GB a day from per-commit images (theOrg pushes every image
   tagged with the commit on each push to main), filling d04's disk and slowing the nightly backup.
-  Hosts follow `latest` and are redeployed weekly, so none runs a version the rules remove.
+  Hosts follow `latest` and are redeployed weekly, or pin a tag that the keep pattern must name.
 - `gitea.sh verify` prints the rules (read-only) and warns when one is missing or differs from the
-  table above.
+  table and the keep pattern above (it does not read "Match full name").
 
 History and the decision: asyla hub backlog `2026-11-03-hosts-gitea-registry-retention-for-theorg-images`.
 

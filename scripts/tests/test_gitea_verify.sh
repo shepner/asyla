@@ -1,7 +1,8 @@
 #!/bin/bash
 # Offline test of `gitea.sh verify` and `gitea.sh restart verify` (d04/apps/gitea/gitea.sh, the one
 # copy since Gitea left d03 on 2026-10-16), where a local :3000 failure fails verify (case 5), and
-# verify's read-only print of the package cleanup rules, which warns on drift (cases 7-10), and its
+# verify's read-only print of the package cleanup rules, which warns on drift (cases 7-10; theOrg's
+# keep pattern in 7a-7d), and its
 # read-only check of app.ini's [cron.cleanup_packages] (cases 11-15).
 # Touches no host and no real Gitea: `docker` is a stub on PATH, Gitea is a stand-in HTTP
 # server on a free local port that starts answering a few seconds after the stub's `up`, as the
@@ -44,7 +45,10 @@ PY
 
 # Gitea's DB for verify's cleanup-rule read: the tables and columns it reads, as d04's gitea.db
 # has them (1.27.3, read 2026-11-04), with d04's three rules. User ids differ from rule ids so a
-# wrong join shows. `sqlite_stub.py DB QUERY` prints rows as sqlite3's default list mode does.
+# wrong join shows. theOrg's keep pattern is the README's, with the hostid releases (asyla #1745).
+# `sqlite_stub.py DB QUERY` prints rows as sqlite3's default list mode does.
+PINS='aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51'
+KEEP="($PINS"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 cat > "$T/sqlite_stub.py" <<'PY'
 import sqlite3, sys
 try:
@@ -57,7 +61,7 @@ except sqlite3.Error as e:
 PY
 make_db() {  # make_db [extra SQL]: d04's rules, then the extra SQL
   rm -f "$T/gitea.db"
-  python3 - "$T/gitea.db" "${1:-}" <<'PY'
+  python3 - "$T/gitea.db" "${1:-}" "$KEEP" <<'PY'
 import sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
 con.executescript("""
@@ -70,7 +74,9 @@ create table package_cleanup_rule (id integer primary key, enabled integer not n
 insert into user values (5, 'theOrg'), (7, 'asyla'), (9, 'personal'), (11, 'shepner');
 insert into package_cleanup_rule (id, enabled, owner_id, type, keep_count, keep_pattern, remove_days, remove_pattern)
   values (1, 1, 5, 'container', 0, '', 7, ''), (2, 1, 7, 'container', 0, '', 7, ''), (3, 1, 9, 'container', 0, '', 7, '');
-""" + sys.argv[2])
+""")
+con.execute("update package_cleanup_rule set keep_pattern = ? where id = 1", (sys.argv[3],))
+con.executescript(sys.argv[2])
 con.commit()
 PY
 }
@@ -172,9 +178,48 @@ check "d04 verify, local and public up: passes" '[ "$RC" -eq 0 ] && grep -q "Loc
 #    does not warn.
 run_gitea 1 0 verify
 check "verify prints the three cleanup rules and the cron keys, no warning" \
-  '[ "$RC" -eq 0 ] && grep -qF "1|theOrg|1|container|0|7|'"''|''"'" <<<"$OUT" && grep -qF "2|asyla|1|container|0|7|" <<<"$OUT" && grep -qF "3|personal|1|container|0|7|" <<<"$OUT" && grep -qF "Cleanup rules for theOrg, asyla, personal as in the README" <<<"$OUT" && grep -qF "[INFO] app.ini [cron.cleanup_packages]: RUN_AT_START = false, SCHEDULE = 10 3 * * * as in the README" <<<"$OUT" && ! grep -q "WARN" <<<"$OUT"'
+  '[ "$RC" -eq 0 ] && grep -qF "1|theOrg|1|container|0|7|'"'\$KEEP'|''"'" <<<"$OUT" && grep -qF "2|asyla|1|container|0|7|" <<<"$OUT" && grep -qF "3|personal|1|container|0|7|" <<<"$OUT" && grep -qF "Cleanup rules for theOrg, asyla, personal as in the README" <<<"$OUT" && grep -qF "[INFO] app.ini [cron.cleanup_packages]: RUN_AT_START = false, SCHEDULE = 10 3 * * * as in the README" <<<"$OUT" && ! grep -q "WARN" <<<"$OUT"'
 
-# 8. Drift (control for 7): personal's rule off, asyla's at 30 days, theOrg's with a keep pattern,
+# 7a. The change-over (asyla #1745): theOrg's rule still has the pins alone, as on d04 on
+#     2026-12-03. verify warns for theOrg only, prints the pattern to set, and still exits 0.
+make_db "update package_cleanup_rule set keep_pattern = '($PINS)' where id = 1;"
+run_gitea 1 0 verify
+check "verify warns for theOrg until its rule has the hostid pattern, exit 0" \
+  '[ "$RC" -eq 0 ] && grep -qE "^\[WARN\] No enabled .* for: theOrg \(README" <<<"$OUT" && grep -qF "[WARN] theOrg'"'"'s keep pattern in the README: $KEEP" <<<"$OUT" && ! grep -q "Cleanup rules for .* as in the README" <<<"$OUT"'
+
+# 7b. The hostid alternative alone (the pins lost), or no pattern at all, is drift too.
+for p in 'hostid-[0-9]{8}(\.[0-9]+)?' ''; do
+  make_db "update package_cleanup_rule set keep_pattern = '$p' where id = 1;"
+  run_gitea 1 0 verify
+  check "verify warns for theOrg with keep pattern '$p', exit 0" \
+    '[ "$RC" -eq 0 ] && grep -qE "for: theOrg \(README" <<<"$OUT"'
+done
+
+# 7c. theOrg's pattern on another owner's rule is drift: theirs stays empty.
+make_db "update package_cleanup_rule set keep_pattern = '$KEEP' where id = 2;"
+run_gitea 1 0 verify
+check "verify warns for asyla with theOrg's keep pattern, exit 0" \
+  '[ "$RC" -eq 0 ] && grep -qE "for: asyla \(README" <<<"$OUT" && ! grep -qF "theOrg'"'"'s keep pattern in the README" <<<"$OUT"'
+
+# 7d. The README's code block is the pattern verify expects, and it matches, as Gitea does
+#     ((?i)\A<pattern>\z on the tag), hostid releases and the pins, and no other tag.
+OUT="$(python3 - "$REPO/d04/apps/gitea/README.md" "$KEEP" "${PINS//|/ }" <<'PY' 2>&1
+import re, sys
+readme, keep, pins = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2], sys.argv[3].split()
+assert f"```text\n{keep}\n```" in readme, "README's keep pattern differs"
+rx = re.compile(r"(?i)\A%s\Z" % keep)   # Python's \Z is Go's \z
+for tag in pins + ["hostid-20261202", "hostid-20261202.2", "hostid-20261202.10"]:
+    assert rx.search(tag), f"not kept: {tag}"
+for tag in ["hostid-2026120", "hostid-202612021", "hostid-20261202.", "hostid-20261202-x", "xhostid-20261202",
+            "workload-identity-hostid/hostid-20261202", "hostid-", pins[0] + "0", "0" + pins[2], "f" * 40,
+            "sha256:" + "a" * 64, "latest"]:
+    assert not rx.search(tag), f"kept: {tag}"
+PY
+)"
+RC=$?; TOOK=0
+check "the README's keep pattern is verify's; it keeps hostid releases and the pins only" '[ "$RC" -eq 0 ]'
+
+# 8. Drift (control for 7): personal's rule off, asyla's at 30 days, theOrg's with another pattern,
 #    and shepner's extra rule. verify warns naming the three owners, and still exits 0.
 make_db "update package_cleanup_rule set enabled = 0 where id = 3;
   update package_cleanup_rule set remove_days = 30 where id = 2;
