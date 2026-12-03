@@ -1,0 +1,16 @@
+# Renews this host's certificate and restarts spire-agent (on d05 also spire-server) for a new file.
+# A template: `host-certificate.sh install` fills in the words between two @. No secret.
+[Unit]
+Description=workload-identity: this host's certificate (host-certificate.sh run)
+After=network-online.target docker.service
+Wants=network-online.target
+RequiresMountsFor=@ROOT@
+
+[Service]
+Type=oneshot
+User=@USER@
+ExecStart=@SCRIPT@ run
+# 3: waiting for a person's approval. Why that is no failure is in the script's header.
+SuccessExitStatus=3
+# The longest good run: the image 2 minutes, hostid 4 minutes, two containers 3 minutes each.
+TimeoutStartSec=840

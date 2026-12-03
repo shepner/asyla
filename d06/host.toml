@@ -12,6 +12,8 @@
 # DEPLOY.md, last read at main f757911; its images follow `latest` (observability.sh), and the
 # revision is read from the images' provenance at deploy (deploy_role.py). The communications
 # [[app]] is from theOrg communications DEPLOY.md at beff7c55, its images pinned to that commit.
+# The workload-identity-agent [[app]] is the agent of theOrg's SPIRE (asyla #1745), from theOrg
+# workload-identity DEPLOY.md at main 08d7fb6e; its server is on d05.
 # external-access deploys d06's own tunnel `d06` (cloudflared-d06, running since 2026-11-10, no routes
 # yet) into ~/scripts/d06/apps/external-access/, kept by d06/apps/.gitignore; theorg.asyla.org moves to
 # it at the C4 cutover. Every other name here is LAN-only.
@@ -28,8 +30,12 @@ os_disk = { storage = "local-data2", size = "64G" }
 data_disk = { storage = "local-data2", size = "64G" }   # /mnt/docker: theOrg's stacks' data
 cloudinit_storage = "local-data2"
 startup = "order=20"                                    # set at create, checked by verify
-# A virtual TPM for theOrg's SPIRE (asyla #1724). The running VM gets it only with the operator's
-# approval of that change (asyla #1723); until then `plan` says DIFFERS for it.
+# A virtual TPM for theOrg's SPIRE (asyla #1724): it holds the key of the host's
+# certificate. A VM that was built
+# without it gets it at a stop and a start, with the operator's approval (asyla #1723); while it is missing
+# `plan` says DIFFERS and `up` of the app starts nothing. It is the host's identity: a VM that is built again
+# has another one and is enrolled again (d06/apps/workload-identity-agent/README.md, A rebuilt host).
+# Never copy it: no vzdump of this VM, no copy of its volume.
 tpm_storage = "local-data2"
 
 [setup]
@@ -115,6 +121,23 @@ restore = true
 pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
 start_env = ["COMMS_POSTGRES_PASSWORD", "COMMS_NATS_WEBHOOK_MQ_USERNAME", "COMMS_NATS_WEBHOOK_MQ_PASSWORD", "COMMS_CHAT_API_TOKEN", "COMMS_VIKUNJA_WEBHOOK_SECRET", "COMMS_CHAT_OIDC_CLIENT_SECRET"]
 start_env_optional = ["COMMS_MQ_USER_STAFF_WORKER_1_USERNAME", "COMMS_MQ_USER_STAFF_WORKER_1_PASSWORD", "COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_USERNAME", "COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_PASSWORD", "COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_USERNAME", "COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_PASSWORD", "COMMS_MQ_USER_STAFF_QA_1_USERNAME", "COMMS_MQ_USER_STAFF_QA_1_PASSWORD"]
+
+# SPIRE's agent on this host and the host's own certificate (d06/apps/workload-identity-agent, the same as on
+# d05; asyla #1745; DEPLOY.md of theOrg workload-identity at main 08d7fb6e). No value but the theorg-registry
+# pull token, for the hostid image (WORKLOAD_IDENTITY_AGENT_REGISTRY_PULL_TOKEN). On a host with no
+# certificate `up` starts no agent and `verify` says "not enrolled", exit 0: a build ends there. It never
+# enrols, and it never installs host-certificate.timer: only `host-certificate.sh install` does, on the host,
+# once the operator has approved the schedule. Nothing to restore: a lost certificate is asked for again.
+# switch_env (scripts/app_switch.sh): the read-only switches. A deploy is `build --only apps --app NAME --apply`,
+# which alone sends the pull token.
+# A replica of d06 starts no agent: name this app in its [replica] app_verify, or leave it out with `apps`.
+[[app]]
+name = "workload-identity-agent"
+start = ["up"]
+verify = ["verify"]
+restore = false
+pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
+switch_env = { "verify" = [], "status" = [], "firewall-status" = [] }
 
 [[external]]
 name = "internal-access"

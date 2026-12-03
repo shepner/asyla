@@ -1,0 +1,14 @@
+# Runs host-certificate.service every 5 minutes, and a minute after a boot. The certificate lives 24 hours
+# and is renewed from half of that. Installed only by `host-certificate.sh install`, once the
+# operator has approved this schedule for the host.
+[Unit]
+Description=workload-identity: this host's certificate, every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnCalendar=*:0/5
+AccuracySec=5s
+RandomizedDelaySec = 30s
+
+[Install]
+WantedBy=timers.target

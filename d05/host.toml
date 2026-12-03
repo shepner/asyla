@@ -14,6 +14,9 @@
 # without PKCE; asyla #645),
 # M1 only: keycloak-db alone
 # (d05/apps/identity-platform/README.md).
+# The workload-identity and workload-identity-agent [[app]]s are theOrg's SPIRE (asyla #1745): the
+# server's side, for every host, and this host's agent, from theOrg workload-identity DEPLOY.md at
+# main 08d7fb6e (d05/apps/workload-identity/README.md).
 # No [[external]] yet: the proxy (internal-access hosts/d05) and the tunnel (external-access
 # hosts/d05, one public name, id.asyla.org, outside Access) are added when theOrg declares them.
 # No runner: host-layout's rule for this host is no general job runner (only jobs naming d05).
@@ -34,8 +37,12 @@ data_disk = { storage = "local-data2", size = "16G" }   # /mnt/docker: theOrg's 
 cloudinit_storage = "local-data2"
 startup = "order=22"                                    # set at create, checked by verify
 cpu = "x86-64-v2-AES"                                   # Keycloak's image needs x86-64-v2; live since 2026-11-23 (asyla #1286)
-# A virtual TPM for theOrg's SPIRE (asyla #1724). The running VM gets it only with the operator's
-# approval of that change (asyla #1723); until then `plan` says DIFFERS for it.
+# A virtual TPM for theOrg's SPIRE (asyla #1724): the host's
+# certificate, and here also the key of the CA that signs every host's. A VM that was built
+# without it gets it at a stop and a start, with the operator's approval (asyla #1723); while it is missing
+# `plan` says DIFFERS and `up` of the app starts nothing. It is the host's identity: a VM that is built again
+# has another one and is enrolled again (d05/apps/workload-identity-agent/README.md, A rebuilt host).
+# Never copy it: no vzdump of this VM, no copy of its volume.
 tpm_storage = "local-data2"
 
 [setup]
@@ -49,8 +56,9 @@ textfile_sources = [
   "/home/docker/maint/guest-health.prom",   # asyla_hw_*, written by host-maintenance's monitor every 15 min (asyla #610 step 5)
 ]
 
-# No [[secret]]: d05 keeps no secret on disk, like d06 and d07. Every credential is a start_env or
+# No [[secret]]: the build puts no secret on d05's disk, like d06 and d07. Every credential is a start_env or
 # [[external]] env value, resolved from OpenBao on the workstation and sent over SSH stdin at use.
+# workload-identity has none to send: its keys are made on d05, in the TPM and in memory.
 
 # theOrg's identity-platform (d05/apps/identity-platform; DEPLOY.md "Production on d05" at d706369c; pinned to 10b25f39),
 # M1: its networks, images and root CA, and keycloak-db alone; openldap and keycloak start only at
@@ -105,3 +113,35 @@ start_env = ["IDP_KEYCLOAK_DB_PASSWORD", "IDP_LDAP_ADMIN_PASSWORD"]
 # Mini) and rollback-reset (then empty d05's copy) take no value and no ARG.
 switch_env = { "leaf-issue" = ["LDAP_PROVISIONER_PASSWORD"], "leaf-renew" = [], "leaf-schedule-install" = [], "leaf-schedule-status" = [], "leaf-schedule-remove" = [], "fetch-bundle" = ["THEORG_REGISTRY_PULL_TOKEN"], "unpack-bundle" = ["IDP_CUTOVER_BUNDLE_IDENTITY"], "reset-cutover" = [], "cutover-clean" = [], "restore-keycloak" = ["IDP_KEYCLOAK_DB_PASSWORD"], "restore-openldap" = [], "start-openldap" = ["IDP_LDAP_ADMIN_PASSWORD"], "start-keycloak" = ["IDP_KEYCLOAK_DB_PASSWORD"], "configure" = ["IDP_LDAP_ADMIN_PASSWORD", "IDP_DEPLOY_DEX_CLIENT_SECRET"], "check-reset-off" = ["IDP_DEPLOY_DEX_CLIENT_SECRET"], "check-mail-off" = ["IDP_DEPLOY_DEX_CLIENT_SECRET"], "count-check" = [], "cutover-done" = [], "restore-mirror" = [], "restore-mirror-accept-age" = [], "reset-mirror" = [], "mirror-check" = [], "rollback-stop" = [], "rollback-reset" = [] }
 switch_args = { "fetch-bundle" = ['^m5-[0-9a-f]{12}$'], "unpack-bundle" = ['^[0-9a-f]{64}$', '^[0-9a-f]{64}$', '^[0-9a-f]{64}$'] }
+
+# theOrg's SPIRE, the server's side (d05/apps/workload-identity; asyla #1745): the issuer of the hosts'
+# certificates, SPIRE's server, its OIDC provider and the controller. Before the agent's app, whose
+# certificate comes from here, and before internal-access: `up` makes the network workload-identity-edge,
+# which d05's Caddy joins. No value but the theorg-registry pull token, for the hostid image
+# (WORKLOAD_IDENTITY_REGISTRY_PULL_TOKEN). Nothing to restore, on purpose: an old record of hosts would
+# bring back what was retired (its README.md, Never backed up). `up` refuses, starting nothing, without a
+# TPM or with an incomplete ca/ek-ca.crt.
+# switch_env (scripts/app_switch.sh): the read-only switches. Not `up`: app_switch.sh cannot hand it the pull
+# token, so a deploy is `build --only apps --app workload-identity --apply`.
+# A replica (test01 as [replica] of = "d05") starts none of it: name both apps in its [replica] app_verify,
+# or leave them out with `apps`. The real rehearsal is scripts/tests/test_workload_identity_test01.sh.
+[[app]]
+name = "workload-identity"
+start = ["up"]
+verify = ["verify"]
+restore = false
+pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
+switch_env = { "verify" = [], "status" = [] }
+
+# SPIRE's agent on this host and the host's own certificate (the same app as on d06; the token arrives as
+# WORKLOAD_IDENTITY_AGENT_REGISTRY_PULL_TOKEN). On a host with no certificate `up` starts no agent and
+# `verify` says "not enrolled", exit 0: a build ends there. It never enrols, and it never installs
+# host-certificate.timer: only `host-certificate.sh install` does, on the host, once the operator has
+# approved the schedule. Nothing to restore: a lost certificate is asked for again.
+[[app]]
+name = "workload-identity-agent"
+start = ["up"]
+verify = ["verify"]
+restore = false
+pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
+switch_env = { "verify" = [], "status" = [], "firewall-status" = [] }
