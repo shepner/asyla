@@ -14,6 +14,23 @@ Applies the iSCSI boot fix (open-iscsi override, mount-docker-iscsi.service, nod
 
 Requires: `ssh`/`scp` to d01, d02, d03 (e.g. Host d01 in `~/.ssh/config`, or it will try `docker@10.0.0.60` etc.). After running, each host will auto-login iSCSI and mount `/mnt/docker` at boot.
 
+## add_vm_tpm.py
+
+Gives a running VM the virtual TPM its `host.toml` names (`[vm].tpm_storage`), by virtual hardware
+alone: one stop and start, nothing done in the guest (asyla hub `standards/hosts.md`, "Virtual hardware
+and ASY-HST-7"; asyla #1723, #1745). Dry by default; `--apply` needs the operator's approval for that
+host. It compares the host with its state before, and prints the way back.
+
+```bash
+python3 scripts/add_vm_tpm.py d06                  # checks, state and plan; reads only
+python3 scripts/add_vm_tpm.py d06 --apply --record FILE
+python3 scripts/add_vm_tpm.py d06 --compare FILE   # the comparison again, later; reads only
+```
+
+After a restart d06's services with a wrapped token stay unhealthy until a deploy
+(`d06/apps/observability/README.md`, Restart behaviour; `d06/apps/communications/README.md`, Mail
+relay): the tool reports them and exits 1. Offline test: `scripts/tests/test_add_vm_tpm.py`.
+
 ## migrate-app.sh
 
 Simple script to migrate Docker applications between hosts. Uses rsync to copy data from the source host's iSCSI drive to the destination host's iSCSI drive.
