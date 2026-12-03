@@ -374,7 +374,12 @@ services:
     # asyla's own rules and scrape jobs (asyla #610 step 5: the asyla-hw job and its alerts), on
     # theOrg's deployer hooks (DEPLOY.md at 04f3170: /etc/prometheus/rules and /etc/prometheus/scrape,
     # read-only, read beside the stack's own). Only *.yml rule files go in prometheus/rules; their
-    # promtool tests are in prometheus/tests (README.md, "Hardware alerts").
+    # promtool tests are in prometheus/tests (README.md, "Hardware alerts"). The label is the sha256 of
+    # both directories' files (observability.sh, prometheus_files_sha): compose does not look inside
+    # a mounted directory, so this is what makes `up` recreate prometheus when one changes. The first
+    # `up` with the label recreates it once.
+    labels:
+      org.asyla.prometheus-files-sha256: "${PROMETHEUS_FILES_SHA256:?}"
     volumes:
       - prometheus-data:/prometheus
       - ./prometheus/rules:/etc/prometheus/rules:ro

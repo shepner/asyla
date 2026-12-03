@@ -277,9 +277,12 @@ docker run --rm -v "$PWD/d06/apps/observability/prometheus:/r:ro" -w /r/tests --
 
 theOrg's `scripts/check_deployer_rules.sh <image> d06/apps/observability/prometheus/rules
 d06/apps/observability/prometheus/tests` also checks every rule has a `runbook_url`, with the image
-d06 runs. A changed rule or scrape file reaches Prometheus at its next restart. A deploy restarts it
-only when its image or its `compose.yml` settings changed (compose does not look inside a mounted
-directory); otherwise `docker restart prometheus-1` on d06, then `verify`.
+d06 runs. A changed, added, renamed or removed rule or scrape file reaches Prometheus at the next
+`up`, so a deploy loads it; no restart by hand. compose does not look inside a mounted directory, so
+`observability.sh` puts a sha256 of both directories' files in a label on `prometheus`, and `up`
+recreates that container, and no other, when it changes. The first `up` with the label recreates
+`prometheus` once, whatever changed. Until an `up`, a file that only reached d06's scripts tree is
+not loaded.
 
 ## Workload identity (asyla #1745)
 

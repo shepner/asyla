@@ -2,8 +2,9 @@
 """Offline test of d06/apps/observability/deploy_role.py: the plan it builds, and what each step
 sends where. No SSH, no vault, no git, no registry: subprocess.run, build_host.ssh and http_get
 are replaced so that any contact fails the test (run_start's own cases run a local python child,
-and alert_test_cases a local bash child with docker and the relay stubbed, nothing else; the
-registry cases answer from a stand-in registry in this file).
+and alert_test_cases a local bash child with docker and the relay stubbed, as prometheus_files_cases
+does with docker and curl, nothing else; the registry cases answer from a stand-in registry in this
+file).
 
     python3 scripts/tests/test_d06_deploy_role.py
 
@@ -1582,6 +1583,111 @@ def stack_targets_cases() -> list[bool]:
     return out
 
 
+# prometheus_files_cases' docker: each compose call's label value and arguments on one line; every
+# other call succeeds, and a network is internal.
+FILES_DOCKER = r'''#!/bin/sh
+case "$*" in
+  compose*) echo "${PROMETHEUS_FILES_SHA256-unset} $*" >> "$STUB/compose" ;;
+  "network inspect -f"*) echo true ;;
+esac
+case "$*" in
+  *"config --images") echo "gitea.asyla.org/theorg/observability-prometheus:latest" ;;
+  *"config --services") echo prometheus ;;
+esac
+'''
+
+
+def prometheus_files_cases() -> list[bool]:
+    """The label that makes `up` recreate prometheus when a file it mounts changes (asyla #1745):
+    prometheus_files_sha over a copy of the two directories, compose.yml's label on prometheus alone,
+    and every switch that runs compose, on d06 and on a replica, run whole with docker, hostname,
+    curl and sleep fakes on PATH."""
+    import re
+    import shutil
+    compose = (dr.HERE / "compose.yml").read_text()
+    script = dr.HERE / "observability.sh"
+    sh = script.read_text()
+    label = 'org.asyla.prometheus-files-sha256: "${PROMETHEUS_FILES_SHA256:?}"'
+    services = re.findall(r"^  ([a-z-]+):$", compose.split("\nvolumes:\n")[0], re.M)
+    mounts = [s for s in services if any(ln.startswith("- ./prometheus/") for ln in service_block(compose, s))]
+    out = [
+        check("files: the label is on the one service that mounts prometheus/rules and scrape",
+              mounts == ["prometheus"] == [s for s in services if label in service_block(compose, s)]
+              and compose.count("${PROMETHEUS_FILES_SHA256") == 1, repr(mounts)),
+    ]
+    if "prometheus_files_sha() {" not in sh:
+        return [*out, check("files: observability.sh has prometheus_files_sha", False)]
+    func = shell_function(sh, "prometheus_files_sha")
+
+    def value(home: Path) -> tuple[int, str]:
+        p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{func}\nprometheus_files_sha"],
+                     env={"PATH": os.environ["PATH"], "SCRIPT_DIR": str(home)}, capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout.strip()
+
+    with tempfile.TemporaryDirectory() as d:
+        def changed(name: str, change) -> tuple[int, str]:
+            home = Path(d) / name
+            for sub in ("rules", "scrape"):
+                shutil.copytree(dr.HERE / "prometheus" / sub, home / "prometheus" / sub, copy_function=shutil.copyfile)
+            change(home / "prometheus")
+            return value(home)
+
+        def rewritten(p: Path) -> None:   # the same files written again, the last one first, other times and mode
+            for f in sorted((f for f in p.rglob("*.yml")), reverse=True):
+                body = f.read_bytes()
+                f.unlink()
+                f.write_bytes(body)
+                f.chmod(0o600)
+                os.utime(f, (1, 1))
+
+        real = value(dr.HERE)
+        job = "scrape/workload-identity.yml"
+        out += [
+            check("files: the value is one sha256", real[0] == 0 and bool(re.fullmatch(r"[0-9a-f]{64}", real[1])), repr(real)),
+            check("files: the same files in another directory, rewritten, give the same value",
+                  changed("same", rewritten) == real),
+        ]
+        for name, change in {
+            "a changed scrape file": lambda p: (p / job).write_text((p / job).read_text() + "#\n"),
+            "a changed rule file": lambda p: (p / "rules/asyla-hw.yml").write_text("groups: []\n"),
+            "an added file": lambda p: (p / "scrape/new.yml").write_text(""),
+            "a renamed file": lambda p: (p / job).rename(p / "scrape/workload.yml"),
+            "a file moved to the other directory": lambda p: (p / job).rename(p / "rules/workload-identity.yml"),
+            "a removed file": lambda p: (p / job).unlink(),
+        }.items():
+            got = changed(name.replace(" ", "-"), change)
+            out.append(check(f"files: {name} changes the value", got[0] == 0 and len(got[1]) == 64 and got[1] != real[1],
+                             repr(got)))
+        got = changed("gone", lambda p: shutil.rmtree(p / "scrape"))
+        out.append(check("files: a directory that is not there fails, never a value", got[0] != 0, repr(got)))
+
+        fakes = Path(d) / "bin"
+        fakes.mkdir()
+        for name, body in {"docker": FILES_DOCKER, "hostname": '#!/bin/sh\necho "$STUB_HOST"\n',
+                           "curl": "#!/bin/sh\nexit 7\n", "sleep": "#!/bin/sh\n"}.items():
+            (fakes / name).write_text(body)
+            (fakes / name).chmod(0o755)
+        for host in ("d06", "test01"):
+            for switch in ("images", "digests", "pull", "update", "up", "verify", "status", "logs", "down",
+                           *(["restart"] if host != "d06" else [])):   # on d06 it needs every wrapped token
+                stub = Path(d) / f"{host}-{switch}"
+                stub.mkdir()
+                p = REAL_RUN(["bash", str(script), switch], capture_output=True, text=True, timeout=120,
+                             stdin=subprocess.DEVNULL,
+                             env={"PATH": f"{fakes}:{os.environ['PATH']}", "HOME": str(stub), "STUB": str(stub),
+                                  "STUB_HOST": host, "DOCKER_DL": str(stub / "dl"),
+                                  "OBSERVABILITY_REGISTRY_PULL_TOKEN": PULL,
+                                  **{f"OBSERVABILITY_{w}_S": "0" for w in (
+                                      "VERIFY_WAIT", "SCRAPE_GRACE", "WATCHDOG_WAIT", "DELIVERY_WAIT")}})
+                calls = (stub / "compose").read_text().splitlines() if (stub / "compose").exists() else []
+                # verify fails here (nothing answers); a replica's takes its services from a list, no compose.
+                out.append(check(f"files: {host} {switch}: every compose call has the value",
+                                 all(c.startswith(f"{real[1]} compose ") for c in calls)
+                                 and (bool(calls) or (host, switch) == ("test01", "verify"))
+                                 and (p.returncode == 0 or switch == "verify"), repr((p.returncode, calls, p.stderr[-400:]))))
+    return out
+
+
 with tempfile.TemporaryDirectory() as d:
     sh = Path(d) / "observability.sh"
     sh.write_text(f'x=1\nOBSERVABILITY_TAG="${{OBSERVABILITY_TAG_OVERRIDE:-{TAG}}}"\n')
@@ -1633,6 +1739,7 @@ results = [
     *gateway_check_cases(),
     *service_state_cases(),
     *stack_targets_cases(),
+    *prometheus_files_cases(),
     check("start: --only apps, or late for an after_external app",
           dr.start_argv(SPEC)[4:6] == ["--only", "apps"]
           and dr.start_argv({**SPEC, "app": [{**SPEC["app"][0], "after_external": True}]})[4:6] == ["--only", "late"]),

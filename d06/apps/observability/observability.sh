@@ -205,6 +205,21 @@ is_replica() {
   [ "$(hostname -s)" != "$SERVING_HOST" ]
 }
 
+# One sha256 over the sorted names and the contents of prometheus/rules and prometheus/scrape.
+# compose compares a service's settings, not what is inside a mounted directory, so a deploy that
+# changed only a file there left it unloaded (asyla #1745). compose.yml puts this in a label on
+# prometheus alone, so `up` recreates that container when a file is changed, added, renamed or
+# removed, and not otherwise (no file time or mode counts). The first `up` with the label recreates
+# it once. Set here for every switch, and required by compose.yml: a compose run without it stops
+# instead of recreating prometheus.
+prometheus_files_sha() {
+  ( cd "$SCRIPT_DIR/prometheus" \
+    && find rules scrape -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1 )
+}
+PROMETHEUS_FILES_SHA256="$(prometheus_files_sha)" \
+  || die "cannot read $SCRIPT_DIR/prometheus/rules and scrape"
+export PROMETHEUS_FILES_SHA256
+
 run_compose() {
   docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" "$@"
 }
