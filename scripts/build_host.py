@@ -143,8 +143,9 @@ values: deploy, mcp, and the SSO one (TICKETING_SSO_DEX_CLIENT_SECRET, for svc-t
 
 Replica: a spec with [replica] of = "dNN" (test01 as a d03 replica) takes the source spec's
 [[secret]] and [[app]] lists (minus exclude_secrets) and runs the apps from ~/scripts/dNN/ (its
-updater installs that tree too). Its own [vm] and [setup] apply, and the source's [[external]]
-do not: a replica must not answer for the source's hostnames, and a replica's own [[external]]
+updater installs that tree too). Its own [vm] and [setup] apply, except [vm].cpu, which is the
+source's (absent there, absent here: an image the source cannot start must fail on the replica
+too, asyla #1286). The source's [[external]] do not apply: a replica must not answer for the source's hostnames, and a replica's own [[external]]
 is refused. The one exception is a source entry marked replica = true, which ships code and
 answers for no name (d01's where-to-stream source, asyla #1247): it runs on the replica too, with
 {host} the replica, and verify runs its check there. With start_apps = false the apps
@@ -470,6 +471,11 @@ def step(msg: str) -> None:
 
 # ---------------------------------------------------------------- spec
 
+def check_cpu(path: Path, vm: dict) -> None:
+    if "cpu" in vm and not (isinstance(vm["cpu"], str) and CPU_TYPE.fullmatch(vm["cpu"])):
+        raise Fail(f"{path}: [vm].cpu must be a Proxmox CPU type's name (x86-64-v2-AES), not {vm['cpu']!r}")
+
+
 def load_spec(host: str, node: str | None = None) -> dict:
     path = REPO / host / "host.toml"
     if not path.is_file():
@@ -497,11 +503,10 @@ def load_spec(host: str, node: str | None = None) -> dict:
         raise Fail(f"{path}: [vm].vlan must be a VLAN tag 1-4094, or 0 for untagged, not {vlan!r}")
     if "startup" in vm and not (isinstance(vm["startup"], str) and STARTUP_FORM.fullmatch(vm["startup"])):
         raise Fail(f"{path}: [vm].startup must be order=N[,up=S][,down=S], not {vm['startup']!r}")
-    if "cpu" in vm and not (isinstance(vm["cpu"], str) and CPU_TYPE.fullmatch(vm["cpu"])):
-        raise Fail(f"{path}: [vm].cpu must be a Proxmox CPU type's name (x86-64-v2-AES), not {vm['cpu']!r}")
+    check_cpu(path, vm)
     if "tpm_storage" in vm and not (isinstance(vm["tpm_storage"], str) and STORAGE_NAME.fullmatch(vm["tpm_storage"])):
         raise Fail(f"{path}: [vm].tpm_storage must be a Proxmox storage's name (local-data2), not {vm['tpm_storage']!r}")
-    labels =spec.get("runner", {}).get("labels", [])
+    labels = spec.get("runner", {}).get("labels", [])
     if not isinstance(labels, list) or not all(isinstance(l, str) and l for l in labels):
         raise Fail(f"{path}: [runner].labels must be a list of names")
     check_gitlab_runner_spec(path, spec)
@@ -530,6 +535,11 @@ def load_spec(host: str, node: str | None = None) -> dict:
         spec["app"] = replica_apps(path, rep, src, src_spec.get("app", []))
         check_replica_config(path, rep, spec["app"])
         spec["apps_tree"] = src
+        # The source's CPU type, absent included: an image that cannot start there must fail here too.
+        vm.pop("cpu", None)
+        if "cpu" in src_spec.get("vm", {}):
+            vm["cpu"] = src_spec["vm"]["cpu"]
+            check_cpu(src_path, vm)
         if spec.get("external"):
             raise Fail(f"{path}: a replica has no [[external]] (it must not answer for {src}'s names)")
         # Only the source's entries marked replica = true (they answer for no name; docstring, Replica).

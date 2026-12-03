@@ -837,10 +837,14 @@ def cpu_tpm_cases() -> list[bool]:
         check("test01, d05 and d06 carry the fields (d06 no cpu)",
               [(v.get("cpu"), v.get("tpm_storage")) for v in (build_host.load_spec(h)["vm"] for h in ("test01", "d05", "d06"))]
               == [("x86-64-v2-AES", "local-data2"), ("x86-64-v2-AES", "local-data2"), (None, "local-data2")]),
-        check("a replica keeps its own [vm]'s cpu and TPM, not the source's",
-              [temp_specs({"d07": VM + APPS, "x": VM + 'cpu = "host"\ntpm_storage = "local-data2"\n[replica]\nof = "d07"\n'})
-               ("x")["vm"][k] for k in ("cpu", "tpm_storage")] == ["host", "local-data2"]),
     ]
+    replica = VM + 'cpu = "host"\ntpm_storage = "local-data2"\n[replica]\nof = "d07"\n'
+    for name, src, want in (("has none", VM, None), ("has one", VM + 'cpu = "x86-64-v2-AES"\n', "x86-64-v2-AES")):
+        got = temp_specs({"d07": src + APPS, "x": replica})("x")["vm"]
+        out.append(check(f"a replica has the source's cpu (the source {name}) and its own TPM",
+                         (got.get("cpu"), got.get("tpm_storage")) == (want, "local-data2"), repr(got)))
+    out.append(fails("a replica's source with a bad cpu is refused", "[vm].cpu must be",
+                     lambda: temp_specs({"d07": VM + 'cpu = "host; reboot"\n' + APPS, "x": replica})("x")))
     for key, bad in (("cpu", '"host; reboot"'), ("cpu", '"host,flags=+aes"'), ("cpu", '"$(id)"'), ("cpu", '"-x"'),
                      ("cpu", '""'), ("cpu", '"host\\n"'), ("cpu", "2"), ("cpu", "true"),
                      ("tpm_storage", '"local-data2;x"'), ("tpm_storage", '"local-data2:1"'), ("tpm_storage", '"a b"'),
@@ -866,7 +870,7 @@ def cpu_tpm_cases() -> list[bool]:
 
 
 def image_sync_case() -> bool:
-    cmds =build_host.image_sync_cmds("vmh03", "/tmp/x.qcow2")
+    cmds = build_host.image_sync_cmds("vmh03", "/tmp/x.qcow2")
     labels = [label for label, _ in cmds]
     argv = dict(cmds)
     part = f"{VMH03_IMG}.part"
