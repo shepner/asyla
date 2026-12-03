@@ -1,0 +1,135 @@
+{
+  "_comment": "Rendered from policies/spiffe.toml by scripts/hub_vault.py render. Do not edit by hand.",
+  "apply": false,
+  "trust_domain": "theorg.asyla.org",
+  "mounts": {
+    "spiffe": {
+      "description": "SPIFFE JWT-SVIDs (SPIRE, trust domain theorg.asyla.org)",
+      "config": {
+        "oidc_discovery_url": "https://spiffe.asyla.org",
+        "bound_issuer": "https://spiffe.asyla.org"
+      }
+    }
+  },
+  "roles": {
+    "spiffe": {
+      "spiffe-communications-mail-relay": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d06/communications/mail-relay",
+        "token_policies": [
+          "communications-d06-mail-relay"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
+      },
+      "spiffe-observability-alert-relay": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d06/observability/alert-relay",
+        "token_policies": [
+          "observability-d06-alert-relay"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
+      },
+      "spiffe-observability-emporia-collector": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d06/observability/emporia-collector",
+        "token_policies": [
+          "observability-d06-emporia-collector"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
+      },
+      "spiffe-observability-loki-gateway": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d06/observability/loki-gateway",
+        "token_policies": [
+          "observability-d06-loki-gateway"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
+      },
+      "spiffe-observability-scrape-proxy": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d06/observability/scrape-proxy",
+        "token_policies": [
+          "observability-d06-scrape-proxy"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
+      }
+    }
+  },
+  "holders": [
+    {
+      "host": "d06",
+      "stack": "communications",
+      "service": "mail-relay",
+      "spiffe_id": "spiffe://theorg.asyla.org/d06/communications/mail-relay",
+      "role": "spiffe-communications-mail-relay",
+      "policy": "communications-d06-mail-relay"
+    },
+    {
+      "host": "d06",
+      "stack": "observability",
+      "service": "alert-relay",
+      "spiffe_id": "spiffe://theorg.asyla.org/d06/observability/alert-relay",
+      "role": "spiffe-observability-alert-relay",
+      "policy": "observability-d06-alert-relay"
+    },
+    {
+      "host": "d06",
+      "stack": "observability",
+      "service": "emporia-collector",
+      "spiffe_id": "spiffe://theorg.asyla.org/d06/observability/emporia-collector",
+      "role": "spiffe-observability-emporia-collector",
+      "policy": "observability-d06-emporia-collector"
+    },
+    {
+      "host": "d06",
+      "stack": "observability",
+      "service": "loki-gateway",
+      "spiffe_id": "spiffe://theorg.asyla.org/d06/observability/loki-gateway",
+      "role": "spiffe-observability-loki-gateway",
+      "policy": "observability-d06-loki-gateway"
+    },
+    {
+      "host": "d06",
+      "stack": "observability",
+      "service": "scrape-proxy",
+      "spiffe_id": "spiffe://theorg.asyla.org/d06/observability/scrape-proxy",
+      "role": "spiffe-observability-scrape-proxy",
+      "policy": "observability-d06-scrape-proxy"
+    }
+  ]
+}

@@ -1,0 +1,164 @@
+# SPIRE's server side on d05: the example asyla's d05/apps/workload-identity/compose.yml is written
+# from. The agent is in ../host/compose.example.yml, on d05 too. No secret in this stack: no service
+# takes one, and SPIRE's private keys are in its memory only (../../spire/server.conf).
+#
+# From the environment, for this file:
+#   HOSTID_IMAGE   the hostid image, by digest; the same as in ../host/host-certificate.env
+#   TPM_GROUP_ID   the group that may open the TPM: `stat -c %g /dev/tpmrm0`
+#   WORKLOAD_IDENTITY_METRICS_ADDRESS   where the metrics ports listen, 127.0.0.1 without it: DEPLOY.md, Ports
+#   WORKLOAD_IDENTITY_ROOT, which holds:
+#     spire/server.conf, spire/oidc.conf   from this repo
+#     ca/ek-ca.pem                 each hypervisor's swtpm issuing certificate (public). Has to be there
+#                                  before the first start, and ca/ has to belong to uid 1000
+#     ca/devid-ca.pem              the host-certificate CA's certificate (public), written by the issuer
+#     hostid/spiffe-roles.json     the holder table, from theOrg/secrets-vault policies/hubs/
+#     hostid/image-digests.json    {"spiffe://...": ["sha256:..."]}: what `docker image inspect -f '{{.Id}}'`
+#                                  gives for the holder's image ON ITS HOST. `{}` when there is none yet
+#
+# START ORDER. The SPIRE server cannot start without ca/devid-ca.pem, and on a new host the issuer has yet
+# to write it. `up` waits for the issuer (depends_on). Docker itself, at a boot, does not: then the server
+# ends and Docker starts it again, ever later up to once a minute, until the file is there.
+#
+# Networks (asyla owns the addresses):
+#   workload-identity-net    a bridge, only so that three ports can be published: the server and the issuer.
+#                            Docker cannot publish a port from an internal network, so these two could also
+#                            open connections to the outside. They never do: a firewall rule may forbid it.
+#   workload-identity-edge   10.213.5.8/29, internal: true (no egress). Only d05's Caddy (.10, fixed in
+#                            asyla's internal-access compose) and what it proxies to: the server's
+#                            bundle endpoint (.11), the OIDC provider (.12), the issuer (.13).
+name: workload-identity
+
+services:
+  spire-server:
+    image: ghcr.io/spiffe/spire-server:1.15.5@sha256:584a9c5cc95b9457f5033e7e4488d603fffe5ec48a80c4dba14b05c5e1c2c384
+    command: ["-config", "/etc/spire/server.conf"]
+    user: "1000:1000"   # the image's own, said here so that it cannot change unseen
+    depends_on:
+      hostid-issuer:
+        condition: service_healthy   # then ca/devid-ca.pem is there
+    ports:
+      - "8081:8081"   # the agents on the other hosts: mutual TLS, and an attestation for the first call
+      - "${WORKLOAD_IDENTITY_METRICS_ADDRESS:-127.0.0.1}:9988:9988"   # metrics: DEPLOY.md, Ports
+    volumes:
+      - ${WORKLOAD_IDENTITY_ROOT:?}/spire/server.conf:/etc/spire/server.conf:ro
+      # The directory, not the files: they are replaced by rename.
+      - ${WORKLOAD_IDENTITY_ROOT:?}/ca:/etc/spire/ca:ro
+      - server-data:/var/lib/spire/server
+      - server-admin:/run/spire/server/private
+    healthcheck:
+      test: ["CMD", "/opt/spire/bin/spire-server", "healthcheck", "-socketPath", "/run/spire/server/private/api.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 256m
+    restart: unless-stopped
+    networks:
+      workload-identity-net: {}
+      workload-identity-edge:
+        ipv4_address: 10.213.5.11
+
+  # No healthcheck: the image has one program and no client. Watch
+  # https://spiffe.asyla.org/.well-known/openid-configuration from outside instead.
+  spire-oidc:
+    image: ghcr.io/spiffe/oidc-discovery-provider:1.15.5@sha256:8889641f0eaec84bb42ea1445dff71c0a6a2cfd2a3cfbbee63d17578aaaec7fc
+    command: ["-config", "/etc/spire/oidc.conf"]
+    user: "1000:1000"   # the image's own
+    volumes:
+      - ${WORKLOAD_IDENTITY_ROOT:?}/spire/oidc.conf:/etc/spire/oidc.conf:ro
+      # Only public keys, from hostid-controller. No socket of SPIRE's: this program answers the LAN.
+      - oidc-keys:/oidc-keys:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5
+    mem_limit: 64m
+    restart: unless-stopped
+    networks:
+      workload-identity-edge:
+        ipv4_address: 10.213.5.12
+
+  # The host-certificate CA. Its key is in d05's TPM, which d05's own agent uses too.
+  hostid-issuer:
+    image: ${HOSTID_IMAGE:?}
+    # ek-ca.pem is the same file that the SPIRE server reads, so that there is one.
+    command: ["issuer", "-ek-ca", "/devid-ca/ek-ca.pem"]
+    user: "1000:1000"
+    group_add: ["${TPM_GROUP_ID:?}"]
+    devices:
+      - /dev/tpmrm0:/dev/tpmrm0
+    ports:
+      - "${WORKLOAD_IDENTITY_METRICS_ADDRESS:-127.0.0.1}:9987:9100"   # metrics. The hosts come through Caddy, to 8080
+    volumes:
+      # The directory, not the file: it is replaced by rename, and each change restarts the SPIRE server.
+      - ${WORKLOAD_IDENTITY_ROOT:?}/ca:/devid-ca
+      # Which hosts there are, their TPMs and certificates, and the CA key, which only this TPM can load.
+      # Lost: every host is enrolled again (DEPLOY.md). No SPIRE socket here.
+      - hostid-state:/state
+      - hostid-admin:/run/hostid
+      - controller-metrics:/controller-metrics:ro
+    healthcheck:
+      # It answers on its administration socket, which is after it wrote devid-ca.pem.
+      test: ["CMD", "/hostid", "pending", "-ids"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5
+    mem_limit: 128m
+    restart: unless-stopped
+    networks:
+      workload-identity-net: {}
+      workload-identity-edge:
+        ipv4_address: 10.213.5.13
+
+  # Makes SPIRE's entries match the issuer's hosts and the holder table, every minute, and gives spire-oidc
+  # the public keys, every 2 s. While it is down, logins go on until SPIRE has a new key. No healthcheck: its
+  # last good run is the metric hostid_controller_last_success_seconds, which the issuer serves.
+  # The operator's commands run in here: `docker exec ... /hostid pending`.
+  hostid-controller:
+    image: ${HOSTID_IMAGE:?}
+    command: ["controller", "-digests", "/etc/hostid/image-digests.json"]
+    user: "1000:1000"
+    network_mode: none
+    volumes:
+      - ${WORKLOAD_IDENTITY_ROOT:?}/hostid:/etc/hostid:ro
+      # With these two sockets it can give any workload any identity.
+      - server-admin:/run/spire/server/private:ro
+      - hostid-admin:/run/hostid:ro
+      - controller-metrics:/controller-metrics
+      - oidc-keys:/oidc-keys
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5
+    mem_limit: 128m
+    restart: unless-stopped
+
+volumes:
+  server-data:
+  server-admin:
+  hostid-state:
+  hostid-admin:
+  controller-metrics:
+  oidc-keys:
+
+networks:
+  workload-identity-net:
+    name: workload-identity-net
+  workload-identity-edge:
+    name: workload-identity-edge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.5.8/29
+          gateway: 10.213.5.9
