@@ -28,6 +28,9 @@ os_disk = { storage = "local-data2", size = "64G" }
 data_disk = { storage = "local-data2", size = "64G" }   # /mnt/docker: theOrg's stacks' data
 cloudinit_storage = "local-data2"
 startup = "order=20"                                    # set at create, checked by verify
+# A virtual TPM for theOrg's SPIRE (asyla #1724). The running VM gets it only with the operator's
+# approval of that change (asyla #1723); until then `plan` says DIFFERS for it.
+tpm_storage = "local-data2"
 
 [setup]
 steps = ["systemConfig.sh", "nfs.sh", "docker.sh", "container_dns.sh", "bashrc.sh", "node_exporter.sh"]   # build/setup/, sent by the build

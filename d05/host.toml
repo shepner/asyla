@@ -33,6 +33,10 @@ os_disk = { storage = "local-data2", size = "32G" }
 data_disk = { storage = "local-data2", size = "16G" }   # /mnt/docker: theOrg's stacks' data (0.2 GB on the Mini)
 cloudinit_storage = "local-data2"
 startup = "order=22"                                    # set at create, checked by verify
+cpu = "x86-64-v2-AES"                                   # Keycloak's image needs x86-64-v2; live since 2026-11-23 (asyla #1286)
+# A virtual TPM for theOrg's SPIRE (asyla #1724). The running VM gets it only with the operator's
+# approval of that change (asyla #1723); until then `plan` says DIFFERS for it.
+tpm_storage = "local-data2"
 
 [setup]
 steps = ["systemConfig.sh", "nfs.sh", "docker.sh", "container_dns.sh", "bashrc.sh", "node_exporter.sh"]   # build/setup/, sent by the build

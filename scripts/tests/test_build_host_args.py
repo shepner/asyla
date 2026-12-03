@@ -789,8 +789,84 @@ def node_image_cases() -> list[bool]:
     return out
 
 
+def created(spec: dict) -> list[str]:
+    """The node commands a dry phase_vm lists, in order."""
+    err, _, printed = phase_vm_dry(spec, {})
+    if err:
+        raise AssertionError(err)
+    return [l[2:] for l in printed.splitlines() if l.startswith("  ")]
+
+
+def plan_diffs(spec: dict, config: str) -> tuple[str, list[str]]:
+    """plan() against a live VM of SPEC's size whose `qm config` is CONFIG: its "spec vs live" line
+    and the ssh commands it asked."""
+    vm, asked = spec["vm"], []
+
+    def fake(t, c):
+        asked.append(f"{t}: {c}")
+        return Done(0, config)
+
+    real, build_host.find_vm = build_host.find_vm, lambda vmid: {
+        "name": spec["host"], "node": "vmh02", "status": "running", "maxmem": vm["memory_mb"] * 2**20,
+        "maxcpu": vm["sockets"] * vm["cores"]}
+    try:
+        _, out = with_ssh(fake, lambda: build_host.plan(spec))
+    finally:
+        build_host.find_vm = real
+    return next(l.strip() for l in out.splitlines() if "spec vs live" in l), asked
+
+
+def cpu_tpm_cases() -> list[bool]:
+    """[vm].cpu and [vm].tpm_storage (asyla #1286, #1724): the create commands, the values refused
+    (both go into root's command line on the node), and plan's three reports."""
+    on_vmh02 = VM.replace('node = "vmh01"', 'node = "vmh02"')
+    plain, both = temp_specs({"x": on_vmh02})("x"), temp_specs(
+        {"x": on_vmh02 + 'cpu = "x86-64-v2-AES"\ntpm_storage = "local-data2"\n'})("x")
+    tpm_cmd = "qm set 999 --tpmstate0 local-data2:1,version=v2.0"
+    was, now = created(plain), created(both)
+    out = [
+        check("no cpu, no tpm_storage: qm create is the command it was, and no TPM",
+              was[0] == "qm create 999 --name x --sockets 1 --cores 1 --memory 1024 --ostype l26 "
+                        "--scsihw virtio-scsi-pci --vga std --serial0 socket --rng0 source=/dev/urandom "
+                        "--net0 virtio,bridge=vmbr1,firewall=1,tag=100 --onboot 1 --agent 1,fstrim_cloned_disks=1"
+              and not any("tpm" in c for c in was), repr(was)),
+        check("cpu and tpm_storage: --cpu at create, the TPM before qm start, nothing else changes",
+              now[0] == was[0] + " --cpu x86-64-v2-AES" and tpm_cmd in now
+              and now.index(tpm_cmd) < now.index("qm start 999")
+              and [c for c in now[1:] if c != tpm_cmd] == was[1:], repr(now)),
+        check("test01, d05 and d06 carry the fields (d06 no cpu)",
+              [(v.get("cpu"), v.get("tpm_storage")) for v in (build_host.load_spec(h)["vm"] for h in ("test01", "d05", "d06"))]
+              == [("x86-64-v2-AES", "local-data2"), ("x86-64-v2-AES", "local-data2"), (None, "local-data2")]),
+        check("a replica keeps its own [vm]'s cpu and TPM, not the source's",
+              [temp_specs({"d07": VM + APPS, "x": VM + 'cpu = "host"\ntpm_storage = "local-data2"\n[replica]\nof = "d07"\n'})
+               ("x")["vm"][k] for k in ("cpu", "tpm_storage")] == ["host", "local-data2"]),
+    ]
+    for key, bad in (("cpu", '"host; reboot"'), ("cpu", '"host,flags=+aes"'), ("cpu", '"$(id)"'), ("cpu", '"-x"'),
+                     ("cpu", '""'), ("cpu", '"host\\n"'), ("cpu", "2"), ("cpu", "true"),
+                     ("tpm_storage", '"local-data2;x"'), ("tpm_storage", '"local-data2:1"'), ("tpm_storage", '"a b"'),
+                     ("tpm_storage", '"-x"'), ("tpm_storage", '""'), ("tpm_storage", '"local-data2\\n"'),
+                     ("tpm_storage", "true"), ("tpm_storage", '{ storage = "local-data2" }')):
+        out.append(fails(f"{key} = {bad} is refused", f"[vm].{key} must be",
+                         lambda key=key, bad=bad: temp_specs({"x": VM + f"{key} = {bad}\n"})("x")))
+    tpm = "tpmstate0: local-data2:vm-999-disk-3,size=4M,version=v2.0\n"
+    for name, spec, config, want in (
+            ("neither in the spec nor live", plain, "cores: 1\n", "matches"),
+            ("no cpu in the spec: a live type is not judged", plain, "cpu: host\n", "matches"),
+            ("both in the spec and live", both, "cpu: x86-64-v2-AES\n" + tpm, "matches"),
+            ("the live type has flags", both, "cpu: x86-64-v2-AES,flags=+pcid\n" + tpm, "matches"),
+            ("the live type as cputype=", both, "cpu: cputype=x86-64-v2-AES\n" + tpm, "matches"),
+            ("another live type", both, "cpu: host\n" + tpm, "DIFFERS: cpu type host != x86-64-v2-AES"),
+            ("no live cpu line", both, "cores: 1\n" + tpm, "DIFFERS: cpu type Proxmox's default != x86-64-v2-AES"),
+            ("TPM in the spec only", both, "cpu: x86-64-v2-AES\n", "DIFFERS: TPM in the spec, not on the VM"),
+            ("TPM live only", plain, tpm, "DIFFERS: TPM on the VM, not in the spec")):
+        line, asked = plan_diffs(spec, config)
+        out.append(check(f"plan: {name}", line == f"spec vs live: {want}"
+                         and asked == ["root@vmh02: qm config 999 --current 1"], repr((line, asked))))
+    return out
+
+
 def image_sync_case() -> bool:
-    cmds = build_host.image_sync_cmds("vmh03", "/tmp/x.qcow2")
+    cmds =build_host.image_sync_cmds("vmh03", "/tmp/x.qcow2")
     labels = [label for label, _ in cmds]
     argv = dict(cmds)
     part = f"{VMH03_IMG}.part"
@@ -987,6 +1063,7 @@ results = [
           and build_host.vm_image("vmh01") == build_host.IMAGE and build_host.vm_image("vmh02") == build_host.IMAGE),
     image_sync_case(),
     *node_image_cases(),
+    *cpu_tpm_cases(),
     # The test role is test01's alone: no other spec may be recreated or destroyed without --confirm.
     check("only test01 is disposable",
           sorted(p.parent.name for p in build_host.REPO.glob("*/host.toml")

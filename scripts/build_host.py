@@ -85,6 +85,15 @@ before the name moves or forgotten after it, stops there.
 Start order: an optional [vm].startup (Proxmox's form, "order=N[,up=S][,down=S]") is set when the
 VM is created and checked by verify.
 
+CPU type: an optional [vm].cpu (a Proxmox CPU type's name, e.g. "x86-64-v2-AES"; no flags) is set
+when the VM is created. Absent, Proxmox's default, which lacks x86-64-v2: Keycloak's image will not
+start on it (asyla #1286).
+
+Virtual TPM: an optional [vm].tpm_storage = "STORAGE" gives the VM a TPM 2.0 (Proxmox's tpmstate0)
+on that storage before its first start: /dev/tpm0 and /dev/tpmrm0 in the guest (asyla #1724).
+Absent, none. plan compares both fields with the running VM; verify does not, because a spec may
+carry a field before the operator approves the change on the running host (asyla #1723).
+
 Node: [vm].node (NODES: vmh01, vmh02, vmh03) is where the VM is created. --node NODE overrides it
 for a spec with disposable = true only, and only to DISPOSABLE_NODES (vmh01, vmh02: the test host's
 storage is local-data2); a production host's node is its spec's. Hold: a spec with a top-level
@@ -270,6 +279,9 @@ DEPLOY_ENV = "/etc/asyla/asyla-hosts.env"
 DATA_ROOT = "/mnt/docker/"
 PHASES = ("vm", "bootstrap", "disk", "secrets", "setup", "restore", "apps", "external", "late", "runner", "verify")
 STARTUP_FORM = re.compile(r"order=\d+(,up=\d+)?(,down=\d+)?")
+# [vm].cpu and [vm].tpm_storage go into root's qm command line on the node: plain names only.
+CPU_TYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+STORAGE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]")
 REPLICA_KEYS = ("of", "start_apps", "exclude_secrets", "apps", "gitea_config", "verify", "app_verify")
 REPLICA_EGRESS = "replica_egress.sh"   # build/setup/, run by the apps phase of a replica
 REPLICA_EGRESS_UNIT = "asyla-replica-egress.service"
@@ -485,7 +497,11 @@ def load_spec(host: str, node: str | None = None) -> dict:
         raise Fail(f"{path}: [vm].vlan must be a VLAN tag 1-4094, or 0 for untagged, not {vlan!r}")
     if "startup" in vm and not (isinstance(vm["startup"], str) and STARTUP_FORM.fullmatch(vm["startup"])):
         raise Fail(f"{path}: [vm].startup must be order=N[,up=S][,down=S], not {vm['startup']!r}")
-    labels = spec.get("runner", {}).get("labels", [])
+    if "cpu" in vm and not (isinstance(vm["cpu"], str) and CPU_TYPE.fullmatch(vm["cpu"])):
+        raise Fail(f"{path}: [vm].cpu must be a Proxmox CPU type's name (x86-64-v2-AES), not {vm['cpu']!r}")
+    if "tpm_storage" in vm and not (isinstance(vm["tpm_storage"], str) and STORAGE_NAME.fullmatch(vm["tpm_storage"])):
+        raise Fail(f"{path}: [vm].tpm_storage must be a Proxmox storage's name (local-data2), not {vm['tpm_storage']!r}")
+    labels =spec.get("runner", {}).get("labels", [])
     if not isinstance(labels, list) or not all(isinstance(l, str) and l for l in labels):
         raise Fail(f"{path}: [runner].labels must be a list of names")
     check_gitlab_runner_spec(path, spec)
@@ -870,6 +886,25 @@ def net0_matches(line: str, vm: dict) -> bool:
     return kv.get("bridge") == vm["bridge"] and kv.get("tag") == (str(vm["vlan"]) if vm["vlan"] else None)
 
 
+def hardware_diffs(vm: dict, conf: dict[str, str]) -> list[str]:
+    """How the running VM's CPU type and TPM differ from the spec's. CONF is `qm config --current`'s
+    lines. No [vm].cpu: the live type is not judged (Proxmox's default, or one set by hand).
+    d05 and d06 differ by their TPM until the operator approves adding it to the running VM
+    (asyla #1724; hub standards/hosts.md, "Virtual hardware and ASY-HST-7"): that is expected."""
+    diffs = []
+    if vm.get("cpu"):
+        # "TYPE", "TYPE,flags=..." or "cputype=TYPE,..."; no cpu line at all is Proxmox's default.
+        have = next((p.removeprefix("cputype=") for p in conf.get("cpu", "").split(",")
+                     if p.startswith("cputype=") or (p and "=" not in p)), "Proxmox's default")
+        if have != vm["cpu"]:
+            diffs.append(f"cpu type {have} != {vm['cpu']}")
+    if vm.get("tpm_storage") and "tpmstate0" not in conf:
+        diffs.append("TPM in the spec, not on the VM")
+    if "tpmstate0" in conf and not vm.get("tpm_storage"):
+        diffs.append("TPM on the VM, not in the spec")
+    return diffs
+
+
 def vm_image(node: str) -> str:
     """The image path qm and qemu-img read on NODE: IMAGE, or the node's local copy (NODE_IMAGE)."""
     return NODE_IMAGE.get(node, IMAGE)
@@ -948,7 +983,8 @@ def phase_vm(spec: dict, apply: bool, recreate: bool, confirm: str | None) -> No
         f"--memory {vm['memory_mb']} --ostype l26 --scsihw virtio-scsi-pci --vga std "
         f"--serial0 socket --rng0 source=/dev/urandom "
         f"--net0 {net0_arg(vm)} --onboot 1 "
-        f"--agent 1,fstrim_cloned_disks=1" + (f" --startup {vm['startup']}" if vm.get("startup") else ""),
+        f"--agent 1,fstrim_cloned_disks=1" + (f" --startup {vm['startup']}" if vm.get("startup") else "")
+        + (f" --cpu {vm['cpu']}" if vm.get("cpu") else ""),
         f"{q} --scsi0 {d['storage']}:0,import-from={img},discard=on,ssd=1",
         # import-from skips the image's zero blocks (qemu zeroinit: lvmthin claims sparseinit), but the
         # nodes' thin pools do not zero new chunks, so those blocks keep a deleted volume's bytes; on
@@ -963,6 +999,8 @@ def phase_vm(spec: dict, apply: bool, recreate: bool, confirm: str | None) -> No
     if vm.get("data_disk"):
         dd = vm["data_disk"]
         cmds.append(f"{q} --scsi2 {dd['storage']}:{dd['size'].rstrip('G')},discard=on,ssd=1")
+    if vm.get("tpm_storage"):
+        cmds.append(f"{q} --tpmstate0 {vm['tpm_storage']}:1,version=v2.0")   # the size is Proxmox's own (4M)
     cmds += [
         f"{q} --ciuser docker --sshkeys /tmp/{host}-docker_rsa.pub",
         f"{q} --ipconfig0 ip={vm['ip']},gw={GATEWAY} --nameserver '{NAMESERVERS}' --searchdomain {SEARCHDOMAIN}",
@@ -2184,7 +2222,9 @@ def plan(spec: dict) -> int:
     host, vm = spec["host"], spec["vm"]
     print(f"{host}: VMID {vm['vmid']} on {vm['node']}, {vm['sockets']}x{vm['cores']} cores, "
           f"{vm['memory_mb']} MB, {vm['ip']}, os {vm['os_disk']}, data {vm.get('data_disk', 'none')}, "
-          f"net {net0_arg(vm)}, image {vm_image(vm['node'])}")
+          f"net {net0_arg(vm)}, image {vm_image(vm['node'])}"
+          + (f", cpu type {vm['cpu']}" if vm.get("cpu") else "")
+          + (f", TPM on {vm['tpm_storage']}" if vm.get("tpm_storage") else ""))
     live = find_vm(vm["vmid"])
     if not live:
         print("  live: no such VM")
@@ -2198,6 +2238,9 @@ def plan(spec: dict) -> int:
             diffs.append("memory")
         if live.get("maxcpu") != vm["sockets"] * vm["cores"]:
             diffs.append("cpu")
+        # --current: what the VM runs with, not a `qm set` still waiting for its stop and start.
+        r = ssh(root(live["node"]), f"qm config {vm['vmid']} --current 1")
+        diffs += hardware_diffs(vm, dict(l.split(": ", 1) for l in r.stdout.splitlines() if ": " in l))
         print(f"  spec vs live: {'matches' if not diffs else 'DIFFERS: ' + ', '.join(diffs)}")
     if spec.get("replica"):
         print(f"  replica of {spec['apps_tree']}: apps from ~/scripts/{spec['apps_tree']}/, "

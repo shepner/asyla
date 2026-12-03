@@ -17,6 +17,8 @@ ip = "10.0.0.69/24"
 os_disk = { storage = "local-data2", size = "32G" }     # local-data2 exists on both nodes
 data_disk = { storage = "local-data2", size = "16G" }   # /mnt/docker
 cloudinit_storage = "local-data2"
+cpu = "x86-64-v2-AES"      # with tpm_storage: set here so that every proof covers both fields (asyla #1286, #1724)
+tpm_storage = "local-data2"
 disposable = true          # build_host.py may destroy and recreate it without --confirm
 startup = "order=90"       # after every production VM when a node boots; set at create, checked by verify
 
