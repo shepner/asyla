@@ -277,7 +277,43 @@ docker run --rm -v "$PWD/d06/apps/observability/prometheus:/r:ro" -w /r/tests --
 
 theOrg's `scripts/check_deployer_rules.sh <image> d06/apps/observability/prometheus/rules
 d06/apps/observability/prometheus/tests` also checks every rule has a `runbook_url`, with the image
-d06 runs. A changed rule or scrape file reaches Prometheus at its next restart (a deploy).
+d06 runs. A changed rule or scrape file reaches Prometheus at its next restart. A deploy restarts it
+only when its image or its `compose.yml` settings changed (compose does not look inside a mounted
+directory); otherwise `docker restart prometheus-1` on d06, then `verify`.
+
+## Workload identity (asyla #1745)
+
+`prometheus/scrape/workload-identity.yml` watches theOrg's workload-identity stack (SPIRE and the
+host certificate issuer on d05, an agent on d05 and d06), from theOrg's
+`examples/workload-identity/scrape/workload-identity.yml` at 5abcf143 with asyla's names. The rules
+are theOrg's `alerts/theorg/workload-identity.yml`, in the prometheus image from 5abcf143 on
+(`MONITOR_THEORG`), and depend on the job names, the `host` labels, `honor_labels` on the issuer's
+job and the last job's four addresses and relabelling.
+
+| Job | Target | verify |
+| --- | --- | --- |
+| `workload-identity-issuer` | `d05.asyla.org:9987` | `OTHER_STACK_JOBS`: there, health not judged |
+| `workload-identity-server` | `d05.asyla.org:9988` | the same |
+| `workload-identity-agent` | `d05.asyla.org:9989`, `d06.asyla.org:9989` | the same, both and no other |
+| `workload-identity-endpoints` | `blackbox-exporter`, for four addresses at `https://spiffe.asyla.org` | `STACK_JOBS`: up |
+
+- The first three are another stack's, so they do not fail a deploy here, nor a replica's (the ports
+  admit only d06). A new host's agent goes into the scrape file and `OTHER_STACK_JOBS` together.
+- `workload-identity-endpoints` is this stack's own `blackbox-exporter`, which answers 200 also when
+  the probe fails, so it reads up with d05 stopped, on a replica too. It reads down when
+  `blackbox-exporter` lacks a module (`http_oidc_discovery`, `http_jwks`, `http_spiffe_bundle`,
+  `http_pem_certificate`: images from 5abcf143 on).
+- Deploy it only when the stack answers on both hosts: a target that does not answer is an alert.
+  Then use a deploy that pulls (not `--installed`), so both images are at 5abcf143 or later. What
+  `latest` was built from, read-only, from the workstation (the same for `observability-blackbox-exporter`,
+  and for what d06 runs with `@sha256:...` from `observability.sh digests`):
+
+  ```sh
+  docker buildx imagetools inspect gitea.asyla.org/theorg/observability-prometheus:latest --format '{{json .Provenance}}' | grep -F vcs:revision
+  ```
+
+Check the scrape files before a deploy: `bash scripts/tests/test_d06_scrape_files.sh` (promtool, in
+Docker); the two lists against them: `python3 scripts/tests/test_d06_deploy_role.py`.
 
 ## cAdvisor (asyla #1694)
 
@@ -588,8 +624,8 @@ and needs each to read health `up` at a scrape (`lastScrape`) after S, S the lat
 running revision (R) runs here: theOrg's `prometheus/scrape-stack/*.yml` (alert-relay, alertmanager,
 loki, prometheus-trends, pushgateway, scrape-proxy, vector), the three optional pieces'
 (`scrape-optional/blackbox-exporter.yml`: also blackbox-selftest; `docker-state-exporter.yml`;
-`cadvisor.yml`) and
-`base_config.py`'s `prometheus`. A job whose service is not expected here (a replica's, or a tokened
+`cadvisor.yml`), `base_config.py`'s `prometheus`, and asyla's own `workload-identity-endpoints`
+(Workload identity, above). A job whose service is not expected here (a replica's, or a tokened
 service never deployed) is left out. This is theOrg's deploy step "Verify this stack's own scrape
 targets are up" (#327), which reads the jobs from its checkout; d06 has only the images, so an
 deploy to a new R checks `STACK_JOBS` against theOrg's `prometheus/` at R (a "no target" failure

@@ -141,19 +141,33 @@ SELF_PROBES_WANT="http_2xx=1 icmp=1 tcp_connect=1"
 # ingest-federate is the entrypoint's federate job of prometheus-ingest (FEDERATE_INGEST=true,
 # compose.yml; theOrg compose.ingest.yml at 04f31709). cadvisor is the cAdvisor piece's job
 # (SCRAPE_CADVISOR=true, compose.yml; theOrg scrape-optional/cadvisor.yml at 7c200a7, asyla #1694).
+# workload-identity-endpoints is asyla's own file's job (prometheus/scrape/workload-identity.yml,
+# asyla #1745) and is listed because its target is this stack's blackbox-exporter, which answers 200
+# when the probe of d05 fails too: a stopped d05 does not fail it. Listed, verify fails when the job
+# is not loaded and when blackbox-exporter lacks one of its modules (it answers 400). Not in
+# OTHER_STACK_JOBS, which would hide both. A failed probe is theOrg's
+# WorkloadIdentityEndpointFailing's.
 STACK_JOBS="prometheus:prometheus alert-relay:alert-relay alertmanager:alertmanager loki:loki
   prometheus-trends:prometheus-trends pushgateway:pushgateway scrape-proxy:scrape-proxy vector:vector
   blackbox-exporter:blackbox-exporter blackbox-selftest:blackbox-exporter
-  docker-state-exporter:docker-state-exporter ingest-federate:prometheus-ingest cadvisor:cadvisor"
-# Jobs MONITOR_THEORG adds whose service is another stack's (compose.yml: communications' remote
-# set at theOrg 04f31709, prometheus/scrape-communications/remote/chat-api.yml, d06's chat-api by
-# theorg.asyla.org:443). Each must have a target, so verify fails if the switch stops taking
-# effect, but its health is not judged here: it needs communications and internal-access, which
-# d06's build starts after this stack (host.toml), and a replica has neither. theOrg's
-# ChatApiUnavailable alerts on it. Each entry is job:instance, the instance remote/ scrapes: a
-# target at any other instance (local/'s host.docker.internal:9098 if COMMUNICATIONS_REMOTE were
-# lost) fails, as theOrg's deploy.yml checks chat-api's scheme at 04f31709.
-OTHER_STACK_JOBS="chat-api:theorg.asyla.org:443"
+  docker-state-exporter:docker-state-exporter ingest-federate:prometheus-ingest cadvisor:cadvisor
+  workload-identity-endpoints:blackbox-exporter"
+# Jobs whose service is another stack's, as job:instance, one entry for each instance (a job with
+# several has several entries). Each listed instance must be a target, and a listed job must have no
+# target at any other instance, but their health is not judged here; theOrg's rules alert on it.
+# - chat-api, which MONITOR_THEORG adds (compose.yml: communications' remote set at theOrg 04f31709,
+#   prometheus/scrape-communications/remote/chat-api.yml, d06's chat-api by theorg.asyla.org:443):
+#   verify fails if the switch stops taking effect, or at local/'s host.docker.internal:9098 if
+#   COMMUNICATIONS_REMOTE were lost, as theOrg's deploy.yml checks chat-api's scheme at 04f31709. It
+#   needs communications and internal-access, which d06's build starts after this stack
+#   (host.toml), and a replica has neither (ChatApiUnavailable).
+# - the three workload-identity jobs of prometheus/scrape/workload-identity.yml (asyla #1745), the
+#   same instances as there (test_d06_deploy_role.py checks): d05's services and the agents on d05
+#   and d06, whose ports admit only d06, so a replica reads them down
+#   (WorkloadIdentityIssuerDown, SpireServerDown, SpireAgentDown).
+OTHER_STACK_JOBS="chat-api:theorg.asyla.org:443
+  workload-identity-issuer:d05.asyla.org:9987 workload-identity-server:d05.asyla.org:9988
+  workload-identity-agent:d05.asyla.org:9989 workload-identity-agent:d06.asyla.org:9989"
 # A rule group from theOrg's alerts/theorg/ (MONITOR_THEORG), which theOrg's deploy.yml also
 # requires at 04f31709: loaded from /etc/prometheus/alerts-enabled/ (check_theorg_rules).
 THEORG_RULE_GROUP="chat-api"
@@ -570,9 +584,9 @@ check_self_probes() {
 # exit 1. health is that scrape's outcome, which Prometheus also writes as up (1 when up). S: the
 # later .State.StartedAt of prometheus-1 and the job's service (STACK_JOBS; prometheus-1 alone for
 # a job not listed there). A listed job whose service is not expected here (a replica's, or a
-# tokened service never deployed: expected_services) is left out: its target cannot be up. Each job
-# of OTHER_STACK_JOBS must have a target too, each at its entry's instance, but its health is
-# another stack's: not judged.
+# tokened service never deployed: expected_services) is left out: its target cannot be up. The jobs
+# of OTHER_STACK_JOBS must have a target at each instance listed for them and at no other, but
+# their health is another stack's: not judged.
 stack_targets() {
   local entry job svc since base expected
   local -a args=()
@@ -601,15 +615,16 @@ for a in sys.argv[2:]:
     if s == "-":
         skip.add(job)
     elif s.startswith("~"):
-        other[job] = s[1:]
+        other.setdefault(job, []).append(s[1:])
     else:
         since[job] = float(s)
 targets = [t for t in json.load(sys.stdin)["data"]["activeTargets"] if t["labels"].get("job") not in skip]
 jobs = {t["labels"].get("job") for t in targets}
 bad = ["%s: no target" % j for j in sorted((set(since) | set(other)) - jobs)]
-bad += ["%s %s: not at %s" % (t["labels"]["job"], t["labels"].get("instance", "?"), other[t["labels"]["job"]])
-        for t in targets if t["labels"].get("job") in other
-        and t["labels"].get("instance") != other[t["labels"]["job"]]]
+at = {(t["labels"].get("job"), t["labels"].get("instance")) for t in targets}
+bad += ["%s: no target at %s" % (j, i) for j in sorted(set(other) & jobs) for i in other[j] if (j, i) not in at]
+bad += ["%s %s: not at %s" % (j, i or "?", " or ".join(other[j]))
+        for j, i in sorted(at, key=str) if j in other and i not in other[j]]
 judged = [t for t in targets if t["labels"].get("job") not in other]
 for t in judged:
     job = t["labels"].get("job")
@@ -622,14 +637,15 @@ if bad:
     print("not up: " + "; ".join(bad))
     sys.exit(1)
 print("%d targets up in %d jobs, each scraped after it started%s" % (len(judged), len({t["labels"].get("job") for t in judged}),
-      "".join("; %s has a target at %s (another stack, health not judged)" % (j, other[j]) for j in sorted(other))))' "$base" "${args[@]}"
+      "".join("; %s has a target at %s (another stack, health not judged)" % (j, " and ".join(other[j])) for j in sorted(other))))' "$base" "${args[@]}"
 }
 
 # Every target of the operations Prometheus up after the restart (stack_targets). Not the trends
 # Prometheus: from d06 its asyla-d03-node, asyla-d07-node and asyla-switch-snmp jobs read 0 by the
 # allow lists of those ports (README.md, Known limits). It runs after the self-probes, which waited
 # for the first scrapes after prometheus-1 started; every job here is scraped each 15 s
-# (base_config.py) but blackbox-selftest (60 s), so it waits SCRAPE_GRACE_S of its own.
+# (base_config.py) but blackbox-selftest, asyla-hw and workload-identity-endpoints (60 s; a probe of
+# the last takes up to 10 s more), so it waits SCRAPE_GRACE_S of its own.
 check_stack_targets() {
   local deadline got=""
   deadline=$(( $(date +%s) + SCRAPE_GRACE_S ))
@@ -642,7 +658,7 @@ check_stack_targets() {
     sleep 5
   done
   echo "[ERROR] prometheus targets: ${got:-no reading (a start time, or 127.0.0.1:9090/api/v1/targets)}" >&2
-  echo "[ERROR] a job that reads \"no target\": compare STACK_JOBS and OTHER_STACK_JOBS in $0 with theOrg observability prometheus/ (scrape-stack/, scrape-optional/, base_config.py, scrape-communications/) at revision ${OBSERVABILITY_REVISION:-R (not given: deploy_role.py prints it)}" >&2
+  echo "[ERROR] a job that reads \"no target\": compare STACK_JOBS and OTHER_STACK_JOBS in $0 with theOrg observability prometheus/ (scrape-stack/, scrape-optional/, base_config.py, scrape-communications/) at revision ${OBSERVABILITY_REVISION:-R (not given: deploy_role.py prints it)}, and the workload-identity jobs with $SCRIPT_DIR/prometheus/scrape/" >&2
   return 1
 }
 

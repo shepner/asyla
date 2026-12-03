@@ -1497,6 +1497,91 @@ def service_state_cases() -> list[bool]:
     return out
 
 
+# stack_targets' contacts, stubbed: every container started at epoch 1000; curl answers $TARGETS.
+TARGETS_STUBS = r'''
+expected_services() { echo "$EXPECTED"; }
+started_at() { echo 1000.000; }
+curl() { printf '%s' "$TARGETS"; }
+'''
+
+
+def stack_targets_cases() -> list[bool]:
+    """verify's target check, run offline: observability.sh's own stack_targets, STACK_JOBS and
+    OTHER_STACK_JOBS in a local bash, Prometheus's answer a stand-in (asyla #1745). A job of
+    OTHER_STACK_JOBS may have several instances: each must be a target, no other may, and their
+    health is not judged; workload-identity-endpoints is judged. The instances are those of
+    prometheus/scrape/workload-identity.yml."""
+    import re
+    sh = (dr.HERE / "observability.sh").read_text()
+    lists = "\n".join(re.search(rf'^{v}="[^"]*"$', sh, re.M).group(0) for v in ("STACK_JOBS", "OTHER_STACK_JOBS"))
+    other = [tuple(e.split(":", 1)) for e in shell_words(sh, "OTHER_STACK_JOBS")]
+    own = [tuple(e.split(":", 1)) for e in shell_words(sh, "STACK_JOBS")]
+    replica = " ".join(shell_words(sh, "REPLICA_SERVICES"))
+    everything = " ".join(sorted({s for _, s in own}))
+
+    def target(job: str, instance: str, health: str = "up", error: str = "") -> dict:
+        return {"labels": {"job": job, "instance": instance}, "health": health, "lastError": error,
+                "lastScrape": "2026-12-03T00:00:00.5Z"}
+
+    def run(targets: list[dict], expected: str = everything) -> tuple[int, str]:
+        p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{lists}\n{shell_function(sh, 'stack_targets')}\n"
+                                    f"{TARGETS_STUBS}\nstack_targets"],
+                     env={"PATH": os.environ["PATH"], "EXPECTED": expected,
+                          "TARGETS": json.dumps({"data": {"activeTargets": targets}})},
+                     capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout + p.stderr
+
+    agent, ends = "workload-identity-agent", "workload-identity-endpoints"
+    d05, d06 = "d05.asyla.org:9989", "d06.asyla.org:9989"
+    mine = [target(j, "x") for j, _ in own]
+    others = [target(j, i, "down", "refused") for j, i in other]   # d05 stopped, chat-api too
+    without = [t for t in others if t["labels"] != {"job": agent, "instance": d06}]
+    out = []
+
+    def case(name: str, got: tuple[int, str], code: int, *needles: str) -> None:
+        out.append(check(f"targets: {name}", got[0] == code and all(n in got[1] for n in needles), repr(got)))
+
+    case("every listed target there passes, the other stacks' down", run(mine + others), 0,
+         f"{agent} has a target at {d05} and {d06} (another stack, health not judged)",
+         "chat-api has a target at theorg.asyla.org:443 (")
+    case("one of the agent's two instances missing fails, naming it", run(mine + without), 1,
+         f"{agent}: no target at {d06}")
+    case("an agent instance that is not listed fails", run(mine + others + [target(agent, "d09.asyla.org:9989")]), 1,
+         f"{agent} d09.asyla.org:9989: not at {d05} or {d06}")
+    case("the agent's job gone fails", run(mine + [t for t in others if t["labels"]["job"] != agent]), 1,
+         f"{agent}: no target")
+    case("chat-api at local/'s address fails",
+         run(mine + [target("chat-api", "host.docker.internal:9098") if t["labels"]["job"] == "chat-api" else t
+                     for t in others]), 1, "chat-api host.docker.internal:9098: not at theorg.asyla.org:443")
+    case(f"{ends} gone fails (its file is not loaded)",
+         run([t for t in mine if t["labels"]["job"] != ends] + others), 1, f"{ends}: no target")
+    case(f"{ends} down fails (blackbox-exporter without its module answers 400)",
+         run([t for t in mine if t["labels"]["job"] != ends] + others + [target(ends, "u", "down", "HTTP 400")]), 1,
+         f"{ends} u: down HTTP 400")
+    off = {j for j, s in own if s not in replica.split()}
+    case("a replica passes with its own services up and the other stacks' down",
+         run([t for t in mine if t["labels"]["job"] not in off] + others, replica), 0, agent)
+    case(f"a replica without {ends} fails (it runs blackbox-exporter)",
+         run([t for t in mine if t["labels"]["job"] not in off | {ends}] + others, replica), 1, f"{ends}: no target")
+
+    # The scrape file's host:port targets by job (its one-line lists), against the script's entries.
+    found, job = [], ""
+    for ln in (dr.HERE / "prometheus/scrape/workload-identity.yml").read_text().splitlines():
+        if m := re.match(r"  - job_name: (\S+)$", ln):
+            job = m[1]
+        elif m := re.match(r"      - targets: \[(.+)\]$", ln):
+            found += [(job, t.strip(' "')) for t in m[1].split(",")]
+    out += [
+        check("targets: OTHER_STACK_JOBS has the issuer's, server's and agents' instances of workload-identity.yml",
+              [e for e in other if e[0] != "chat-api"] == [f for f in found if f[0] != ends], repr((other, found))),
+        check(f"targets: {ends} is the four https addresses, judged as blackbox-exporter's",
+              [i for j, i in found if j == ends] == [f"https://spiffe.asyla.org/{p}" for p in (
+                  ".well-known/openid-configuration", "keys", "bundle", "host-certificates/v1/ca")]
+              and (ends, "blackbox-exporter") in own and ends not in dict(other), repr(found)),
+    ]
+    return out
+
+
 with tempfile.TemporaryDirectory() as d:
     sh = Path(d) / "observability.sh"
     sh.write_text(f'x=1\nOBSERVABILITY_TAG="${{OBSERVABILITY_TAG_OVERRIDE:-{TAG}}}"\n')
@@ -1547,6 +1632,7 @@ results = [
     *data_dirs_cases(),
     *gateway_check_cases(),
     *service_state_cases(),
+    *stack_targets_cases(),
     check("start: --only apps, or late for an after_external app",
           dr.start_argv(SPEC)[4:6] == ["--only", "apps"]
           and dr.start_argv({**SPEC, "app": [{**SPEC["app"][0], "after_external": True}]})[4:6] == ["--only", "late"]),

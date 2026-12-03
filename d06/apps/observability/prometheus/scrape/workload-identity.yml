@@ -1,0 +1,60 @@
+# theOrg's workload-identity stack (SPIRE and the host certificate issuer; asyla #1745, theOrg #1123)
+# for d06's operations Prometheus: this directory is mounted over /etc/prometheus/scrape, as for
+# asyla-hw.yml. From theOrg observability 5abcf143, examples/workload-identity/scrape/workload-identity.yml;
+# only the names are asyla's. Rules: the image's own alerts/theorg/workload-identity.yml (MONITOR_THEORG).
+# They depend on the four job names, the host labels, honor_labels on the issuer's job, and the last
+# job's four addresses and relabelling: keep them (theOrg workload-identity DEPLOY.md, "Monitoring").
+# Targets, plain HTTP without authentication, open to d06 alone (theOrg DEPLOY.md, "Ports"):
+#   d05:9987    the issuer's metrics and the controller's
+#   d05:9988    SPIRE's server
+#   d05, d06:9989   SPIRE's agent: one target for every host with an agent
+# A new host's agent is added here and in OTHER_STACK_JOBS (../../observability.sh): verify refuses a
+# target that is not listed there, and a listed one that is not here.
+scrape_configs:
+  # honor_labels: most of its series name a host, and that label must win over the target's.
+  - job_name: workload-identity-issuer
+    honor_labels: true
+    static_configs:
+      - targets: [d05.asyla.org:9987]
+        labels: {host: d05}
+
+  - job_name: workload-identity-server
+    static_configs:
+      - targets: [d05.asyla.org:9988]
+        labels: {host: d05}
+
+  # host is the name the issuer knows the host by.
+  - job_name: workload-identity-agent
+    static_configs:
+      - targets: [d05.asyla.org:9989]
+        labels: {host: d05}
+      - targets: [d06.asyla.org:9989]
+        labels: {host: d06}
+
+  # What OpenBao, the agents and the hosts ask for through d05's Caddy, at the address they use, with
+  # its certificate verified and the body read, by this stack's blackbox-exporter. All four: each has
+  # another program behind it or another reader. Keep the paths: the rule tells the issuer's address
+  # by /host-certificates/. host is the proxy's host. The modules are in the blackbox-exporter image
+  # from 5abcf143 on; an older one answers 400 and the targets read down.
+  - job_name: workload-identity-endpoints
+    scrape_interval: 60s
+    scrape_timeout: 15s
+    metrics_path: /probe
+    static_configs:
+      - targets: ["https://spiffe.asyla.org/.well-known/openid-configuration"]
+        labels: {host: d05, __param_module: http_oidc_discovery}
+      - targets: ["https://spiffe.asyla.org/keys"]
+        labels: {host: d05, __param_module: http_jwks}
+      - targets: ["https://spiffe.asyla.org/bundle"]
+        labels: {host: d05, __param_module: http_spiffe_bundle}
+      - targets: ["https://spiffe.asyla.org/host-certificates/v1/ca"]
+        labels: {host: d05, __param_module: http_pem_certificate}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - source_labels: [__param_module]
+        target_label: module
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
