@@ -550,7 +550,10 @@ ensure_volume() {
 }
 
 # Each holder (SPIFFE_HOLDERS) by itself, after the rest of the stack: not waited for, and whatever
-# fails is a warning (`verify` fails for it, except in a heal).
+# fails is a warning (`verify` fails for it, except in a heal: check_holder_images finds a container
+# that was not recreated). A start that hangs ends after HOLDER_START_LIMIT_S; `timeout` runs a program,
+# not a shell function, so this is run_compose's command written out.
+HOLDER_START_LIMIT_S=120
 start_holders() {
   local svc ref
   for svc in $SPIFFE_HOLDERS; do
@@ -560,7 +563,9 @@ start_holders() {
       warn "$svc: no image $ref on this host; left as it is, running or not. A deploy without --installed pulls it (README.md, Deploy)"
     else
       info "starting: $svc"
-      run_compose up -d --no-deps "$svc" || warn "$svc: docker compose up failed; the rest of the stack does not need it"
+      timeout -k 10 "$HOLDER_START_LIMIT_S" \
+        docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" up -d --no-deps "$svc" \
+        || warn "$svc: docker compose up failed or took more than $HOLDER_START_LIMIT_S s; the rest of the stack does not need it"
     fi
   done
 }
@@ -995,6 +1000,30 @@ check_tokened() {
   return "$rc"
 }
 
+# That each holder's container (SPIFFE_HOLDERS) was made from the image compose.yml names. When
+# start_holders could not recreate one, the old container still runs and passes every other check, and
+# deploy_role.py would then take the running image off d05's list. The reference has the digest, so
+# equal means the pin. Settings are not compared: a container from before the SPIFFE sign-in shows in
+# check_emporia (no login in that mode). In a heal a warning.
+check_holder_images() {
+  local svc want got rc=0
+  if is_replica; then return 0; fi
+  for svc in $SPIFFE_HOLDERS; do
+    if [ "$(service_state "$svc")" = missing ]; then continue; fi   # do_verify says so
+    want="$(service_image "$svc")" || want=""
+    got="$(docker inspect -f '{{.Config.Image}}' "$svc-1" 2>/dev/null)" || got=""
+    if [ -n "$want" ] && [ "$got" = "$want" ]; then
+      info "$svc: runs the image compose.yml names, $want"
+    elif is_heal; then
+      warn "$svc: runs the image '${got:-unknown}', not compose.yml's '${want:-unknown}' (a heal does not fail for it)"
+    else
+      echo "[ERROR] $svc: runs the image '${got:-unknown}', not compose.yml's '${want:-unknown}': up did not recreate it (its [WARN] says why)" >&2
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
 # That emporia-collector, when its container exists (a replica has none), signed in to OpenBao by its
 # SPIFFE identity, has no OpenBao failure and has the channel names (emporia_held). do_verify runs it
 # last, so a collector that waits for its login keeps no other reading waiting; it has what is left
@@ -1188,9 +1217,9 @@ check_gateway() {
 # Vector), the secrets read from OpenBao (check_tokened), each gateway's open /ready and its
 # refusal of a request with no account (check_gateway), the
 # Watchdog's ping (check_watchdog), alert-relay's Vikunja self-test and delivery ping
-# (check_delivery) and emporia-collector's login (check_emporia). In a heal (OBSERVABILITY_HEAL=1) a
-# holder that does not work is only a warning (SPIFFE_HOLDERS). The pieces that are off (compose.yml's
-# header) have nothing to check.
+# (check_delivery), emporia-collector's image (check_holder_images) and its login (check_emporia). In a
+# heal (OBSERVABILITY_HEAL=1) a holder that does not work is only a warning (SPIFFE_HOLDERS). The pieces
+# that are off (compose.yml's header) have nothing to check.
 do_verify() {
   local rc=0 svc state n body off good=""
   if [[ "${OBSERVABILITY_REVISION:-}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -1253,6 +1282,7 @@ do_verify() {
   check_gateway || rc=1
   check_watchdog || rc=1
   check_delivery || rc=1
+  check_holder_images || rc=1
   check_emporia || rc=1
 
   if [ "$rc" -eq 0 ]; then info "verify OK"; else echo "[ERROR] verify failed" >&2; fi
@@ -1518,7 +1548,7 @@ usage() {
   echo "             self-probes, every operations Prometheus target up (ingest-federate too; chat-api" >&2
   echo "             only present), theOrg's chat-api rule group loaded," >&2
   echo "             Vector's container logs in Loki, the secrets read from OpenBao (by" >&2
-  echo "             emporia-collector with its SPIFFE identity), each" >&2
+  echo "             emporia-collector with its SPIFFE identity, on the image compose.yml names), each" >&2
   echo "             gateway's /ready 200 and its 401 with no account, the Watchdog's" >&2
   echo "             healthchecks.io ping, and" >&2
   echo "             alert-relay's Vikunja self-test and delivery check ping. With OBSERVABILITY_HEAL=1" >&2

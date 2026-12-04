@@ -79,6 +79,7 @@ D05 = "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/workl
 ADD, ONLY = f"{D05} add {HOLDER} {IMAGE_ID}", f"{D05} only {HOLDER} {IMAGE_ID}"
 BEFORE = [f"d06 {GET_ID}", f"d05 {ADD}"]   # the holder's part of a run before the mint
 AFTER = ["verify", f"d05 {ONLY}"]          # and after the start
+HEAL_AFTER = ["verify", *BEFORE]           # a heal after the start: d05 last, no `only`
 
 
 def quiet(call):
@@ -360,8 +361,9 @@ def given_token_main_cases(seen: dict) -> list[bool]:
 
 def holder_main_cases(seen: dict, first: list[str]) -> list[bool]:
     """main's two d05 steps when something fails, under main_cases' stand-ins (FIRST: the order up to
-    the tool). Without --installed a failed add mints nothing and a failed only exits 1; with it both
-    are a WARNING. After a failed mint, start or verify d05 keeps both images."""
+    the tool). Without --installed a failed add mints nothing and a failed only exits 1. With it the add
+    comes after the verify, a failed one is a WARNING, and there is no only. After a failed mint, start
+    or verify d05 is not asked again."""
     out = []
 
     def run(*args: str, **answers) -> tuple[int, str, list[str]]:
@@ -392,13 +394,12 @@ def holder_main_cases(seen: dict, first: list[str]) -> list[bool]:
                              and "nothing minted, nothing started" in printed.strip().splitlines()[-1]
                              and "Traceback" not in printed, repr((rc, order, printed))))
             rc, printed, order = run("--installed", **{which: answer})
-            out.append(check(f"holder: --installed: {what} {name}: a WARNING, then mint, start and verify; only is skipped "
-                             "and says why; exit 0",
-                             rc == 0 and order == ["installed gitea.asyla.org", *first[1:], *reached, "mint", "verify"]
+            out.append(check(f"holder: --installed: {what} {name}: only after the mint, start and verify; a WARNING, no only; "
+                             "exit 0",
+                             rc == 0 and order == ["installed gitea.asyla.org", *first[1:], "mint", "verify", *reached]
                              and "  WARNING: emporia-collector: " in printed and needle in printed
-                             and "emporia-collector: skipped, because the `add` before the start did not run or succeed" in printed
                              and "if d05 lists none, any image with its compose labels gets it" in printed
-                             and "and verifies" in printed, repr((rc, order, printed))))
+                             and "and verifies" in printed.strip().splitlines()[-1], repr((rc, order, printed))))
     for name, (answer, needle) in failures.items():
         rc, printed, order = run(only=answer)
         last = printed.strip().splitlines()[-1]
@@ -408,17 +409,14 @@ def holder_main_cases(seen: dict, first: list[str]) -> list[bool]:
                          and "observability runs on d06 and verifies, but emporia-collector: " in last and needle in last
                          and "d05 may still accept its old image id too" in last
                          and f"workload-identity.sh holder-image only {HOLDER} {IMAGE_ID}" in last, repr((rc, order, printed))))
-        rc, printed, order = run("--installed", only=answer)
-        out.append(check(f"holder: --installed: only: d05 {name}: a WARNING, exit 0",
-                         rc == 0 and order[-2:] == AFTER and "  WARNING: emporia-collector: " in printed and needle in printed
-                         and "and verifies" in printed.strip().splitlines()[-1], repr((rc, order, printed))))
     for name, answers, tail in (("mint", {"rc": 1, "started": False}, ["mint"]),
                                 ("start", {"rc": 1, "started": True}, ["mint"]),
                                 ("verify", {"verify_rc": 1}, ["mint", "verify"])):
         for args in ((), ("--installed",)):
             rc, _, order = run(*args, **answers)
-            out.append(check(f"holder: {' '.join(args) or 'run'}: a failed {name} exits 1, with no only: d05 keeps both images",
-                             rc == 1 and order[3:] == [*BEFORE, *tail], repr((rc, order))))
+            out.append(check(f"holder: {' '.join(args) or 'run'}: a failed {name} exits 1, and d05 is not asked after it: it "
+                             "keeps both images",
+                             rc == 1 and order[3:] == [*([] if args else BEFORE), *tail], repr((rc, order))))
     return out
 
 
@@ -617,13 +615,14 @@ def main_cases() -> list[bool]:
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--installed"])))
         argv = seen.get("argv", [])
         out.append(check("installed: the installed images instead of the pull, then the revision, tool, mint, "
-                         "start and verify as in a run; exit 0",
-                         rc == 0 and seen.get("order") == ["installed gitea.asyla.org", "revision", f"tool {REV}", *BEFORE,
-                                                           "mint", *AFTER]
+                         "start and verify as in a run, and only then d05's add, with no only; exit 0",
+                         rc == 0 and seen.get("order") == ["installed gitea.asyla.org", "revision", f"tool {REV}",
+                                                           "mint", *HEAL_AFTER]
                          and argv[3:5] == ["--token-role", "observability-d06"]
                          and seen.get("revision_installed") is True   # a pin that cannot be read: a WARNING
                          and seen.get("verify") == ("d06", f"OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION={REV} {SCRIPT} verify")
-                         and printed.strip().splitlines()[-1].endswith("and verifies (a heal: emporia-collector only warns)"),
+                         and printed.strip().splitlines()[-1].endswith(
+                             "and verifies (a heal: emporia-collector only warns, and d05 keeps every image id it has)"),
                          repr((rc, seen, printed))))
         seen.clear()
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--installed", "--revision-only"])))
@@ -638,8 +637,13 @@ def main_cases() -> list[bool]:
                          rc == 0 and not seen and "as installed (no pull)" in printed
                          and f"1. d06: {SCRIPT} digests (no token, no pull)" in printed
                          and f"7. d06: OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION=R {SCRIPT} verify" in printed
-                         and "else a WARNING, and the run goes on without it" in printed
+                         and "else a WARNING, and the run goes on without it: no steps 3 and 4 for it" in printed
                          and f"{SCRIPT} images" not in printed, printed))
+        out.append(check("installed with dry run: the plan has the add after the verify, a WARNING at most, and no only",
+                         [ln[0] for ln in printed.splitlines() if ln[1:3] == ". "] == list("12356748")
+                         and f"   d05: {D05} add {HOLDER} I (no token; at most 285 s); a failure: a WARNING\n" in printed
+                         and "\n8. not in a heal: d05 keeps every image id it has\n" in printed
+                         and "holder-image only" not in printed, printed))
         seen.clear()
         out += given_token_main_cases(seen)
         seen.clear()
@@ -1270,10 +1274,14 @@ def heal_cases() -> list[bool]:
                      and g["verify"] == f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify" and not g["warnings"]
                      and ("merge-base", "--is-ancestor", PIN_REV, dr.MAIN) in g["git"] and "heal" not in g["last"], repr(g)))
     g = run("--installed")
-    out.append(check("heal: with everything right: every step too, without the pull",
-                     g["rc"] == 0 and g["order"] == ["digests", "digests", *holder, "mint", "verify", "holder-image only"]
+    out.append(check("heal: with everything right: no pull, the add after the verify, no only",
+                     g["rc"] == 0 and g["order"] == ["digests", "digests", "mint", "verify", *holder]
                      and g["verify"] == f"OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION={REV} {SCRIPT} verify"
                      and not g["warnings"] and ("merge-base", "--is-ancestor", PIN_REV, dr.MAIN) in g["git"], repr(g)))
+    g = run("--installed", "--revision-only")
+    out.append(check("heal: with everything right: --revision-only --installed checks the pin's commit against origin/main",
+                     g["rc"] == 0 and g["order"] == ["digests", "digests"] and f"R = {REV}" in g["printed"]
+                     and ("merge-base", "--is-ancestor", PIN_REV, dr.MAIN) in g["git"], repr(g)))
 
     old = f"{repo}:{'d' * 40}@{digest('old')}"   # another pin
     states = {
@@ -1296,15 +1304,17 @@ def heal_cases() -> list[bool]:
                          len(g["warnings"]) == 1 and f"WARNING: observability-{COLLECTOR}: {needle}" in g["warnings"][0]
                          and f"pins observability-{COLLECTOR}:{PIN_REV}" in g["warnings"][0]
                          and "needs a deploy without --installed" in g["warnings"][0], repr(g["warnings"])))
-        out.append(check(f"heal: the collector {name}: both holder steps are skipped and say so; the last line too",
-                         g["printed"].count(f"  {COLLECTOR}: skipped, because ") == 2
+        out.append(check(f"heal: the collector {name}: the add is skipped and says so; the last line too",
+                         g["printed"].count(f"  {COLLECTOR}: skipped, because ") == 1
                          and f"observability-{COLLECTOR} not at its pin: the WARNING above" in g["last"], g["printed"]))
         out.append(check(f"heal: the collector {name}: R is the others' (9 images), the pin's commit is not asked for",
                          f"theOrg observability revision {REV} (the provenance of the 9 pulled" in g["printed"]
                          and not any(PIN_REV in a for a in g["git"]), repr((g["git"], g["printed"]))))
         g = run("--installed", "--revision-only", listed=listed)
-        out.append(check(f"heal: the collector {name}: --revision-only --installed prints R, exit 0",
-                         g["rc"] == 0 and g["order"] == ["digests", "digests"] and f"R = {REV}" in g["printed"], repr(g)))
+        out.append(check(f"heal: the collector {name}: --revision-only --installed prints R, exit 0; the pin's commit, which "
+                         "d06 does not hold, is not asked for, R and TOOL_REV are",
+                         g["rc"] == 0 and g["order"] == ["digests", "digests"] and f"R = {REV}" in g["printed"]
+                         and {a[2] for a in g["git"] if a[0] == "merge-base"} == {REV, dr.TOOL_REV}, repr(g)))
         g = run(listed=listed)
         out.append(check(f"heal: the collector {name}: a deploy stops, nothing minted, d05 not asked",
                          g["rc"] == 1 and set(g["order"]) <= {"images", "digests"} and g["last"].startswith("stopped: ")
@@ -1511,8 +1521,9 @@ def gateways_cases() -> list[bool]:
         check("networks: do_up calls ensure_networks before anything else, so before every up "
               "(restart's too), replica or not, token or not",
               bool(up_body) and up_body[0] == "ensure_networks"
-              and up_fn.count("run_compose up ") == 2 and sh.count("run_compose up ") == 3
-              and shell_function(sh, "start_holders").count("run_compose up ") == 1
+              and up_fn.count("run_compose up ") == 2 and sh.count("run_compose up ") == 2
+              and [f.count('docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" ')
+                   for f in (sh, shell_function(sh, "run_compose"), shell_function(sh, "start_holders"))] == [2, 1, 1]
               and up_fn.count("\n  start_holders\n") == 1 and sh.count("\n  start_holders\n") == 1
               and "&& do_up" in restart_arm, repr(up_body[:3])),
         check("networks: restart calls ensure_networks before it takes the stack down",
@@ -2089,7 +2100,7 @@ def prometheus_files_cases() -> list[bool]:
         fakes = Path(d) / "bin"
         fakes.mkdir()
         for name, body in {"docker": FILES_DOCKER, "hostname": '#!/bin/sh\necho "$STUB_HOST"\n',
-                           "curl": "#!/bin/sh\nexit 7\n", "sleep": "#!/bin/sh\n"}.items():
+                           "curl": "#!/bin/sh\nexit 7\n", "sleep": "#!/bin/sh\n", "timeout": TIMEOUT}.items():
             (fakes / name).write_text(body)
             (fakes / name).chmod(0o755)
         for host in ("d06", "test01"):
@@ -2113,7 +2124,11 @@ def prometheus_files_cases() -> list[bool]:
     return out
 
 
-# spiffe_cases' docker: every call on one line of $STUB/calls, in order. $STUB/config is the resolved
+# `timeout -k KILL LIMIT COMMAND...` (macOS has none): runs the command, which sees its limit in $LIMIT.
+TIMEOUT = '#!/bin/sh\nexport LIMIT="$1 $2 $3"\nshift 3\nexec "$@"\n'
+
+# spiffe_cases' docker: every call on one line of $STUB/calls, in order, after "timeout ...: " when it
+# runs under one. $STUB/config is the resolved
 # compose file as JSON; $STUB/images is {reference: {"id": ..., "repo_digests": [...]}}, the images
 # on the host (`docker pull` adds one with PULL_ADDS set, else none); $STUB/volume is there when the
 # socket volume is. What is absent answers as Docker does: an empty line, then exit 1. FAIL_CALLS is
@@ -2123,7 +2138,7 @@ import json, os, sys
 from pathlib import Path
 stub, a = Path(os.environ["STUB"]), sys.argv[1:]
 with open(stub / "calls", "a") as f:
-    f.write(" ".join(a) + "\n")
+    f.write((f"timeout {os.environ['LIMIT']}: " if "LIMIT" in os.environ else "") + " ".join(a) + "\n")
 for part, code in json.loads(os.environ.get("FAIL_CALLS", "{}")).items():
     if part in " ".join(a):
         sys.exit(code)
@@ -2159,7 +2174,13 @@ elif a[:2] == ["volume", "create"]:
 # each started at epoch 1000. The checks of other services pass and, like each query, are recorded in
 # $STUB/queries; alert-relay reads $RELAY. curl answers the collector's queries with $LOGIN, $FAILURE
 # or $CHANNELS (empty: no series); with LATE set there is no login until a sleep (recorded too).
+# compose.yml names the image $PIN for the collector, and its container was made from $RUNS (empty:
+# neither can be read).
 VERIFY_STUBS = r'''
+service_image() { if [ "$1" = emporia-collector ] && [ -n "$PIN" ]; then echo "$PIN"; else return 1; fi; }
+docker() {
+  if [ "$*" = "inspect -f {{.Config.Image}} emporia-collector-1" ] && [ -n "$RUNS" ]; then echo "$RUNS"; else echo; return 1; fi
+}
 VERIFY_WAIT_S="${WAIT:-0}" SCRAPE_GRACE_S="${GRACE:-0}" ALERT_EMAIL_TO="" ALERT_WATCHDOG_PING="" OBSERVABILITY_TAG=latest
 info() { echo "[INFO] $*"; }
 warn() { echo "[WARN] $*" >&2; }
@@ -2256,7 +2277,7 @@ def spiffe_cases() -> list[bool]:
         with tempfile.TemporaryDirectory() as d:
             stub = Path(d)
             (stub / "bin").mkdir()
-            for name, body in {"docker": SPIFFE_DOCKER, "hostname": f"#!/bin/sh\necho {host}\n"}.items():
+            for name, body in {"docker": SPIFFE_DOCKER, "hostname": f"#!/bin/sh\necho {host}\n", "timeout": TIMEOUT}.items():
                 (stub / "bin" / name).write_text(body)
                 (stub / "bin" / name).chmod(0o755)
             (stub / "config").write_text(json.dumps(conf))
@@ -2355,9 +2376,18 @@ def spiffe_cases() -> list[bool]:
     out.append(check("spiffe up: with a token and another image missing too it refuses, and names only that one",
                      rc == 1 and starts(calls) == [] and pulls(calls) == [] and se.rstrip().endswith(f"Missing: {real['loki']}"),
                      repr((rc, starts(calls), se))))
-    rc, so, se, calls, _ = run("up", FAIL_CALLS=json.dumps({" up -d --no-deps ": 17}), **token)
-    out.append(check("spiffe up: the collector's start failing is a warning, exit 0",
-                     rc == 0 and starts(calls) == both and f"[WARN] {svc}: docker compose up failed" in se, repr((rc, starts(calls), se))))
+    rc, so, se, calls, _ = run("up", **token)
+    out.append(check("spiffe up: the collector's start alone has a time limit, 120 s, and is run_compose's command",
+                     [c for c in calls if c.startswith("timeout ")]
+                     == [f"timeout -k 10 120: compose -f {dr.HERE}/compose.yml --project-directory {dr.HERE} {holder_up}"],
+                     repr(calls)))
+    for name, code in (("failing", 17), ("ended by the time limit", 124)):
+        for heal in ({}, {"OBSERVABILITY_HEAL": "1"}):
+            rc, so, se, calls, _ = run("up", FAIL_CALLS=json.dumps({" up -d --no-deps ": code}), **token, **heal)
+            out.append(check(f"spiffe up: the collector's start {name} is a warning, exit 0{' (heal)' if heal else ''}",
+                             rc == 0 and starts(calls) == both
+                             and f"[WARN] {svc}: docker compose up failed or took more than 120 s" in se,
+                             repr((rc, starts(calls), se))))
     rc, so, se, calls, _ = run("up", FAIL_CALLS=json.dumps({" up -d --wait ": 17}), **token)
     out.append(check("spiffe up: the first start failing keeps its exit code, and the collector is started all the same",
                      rc == 17 and starts(calls) == both, repr((rc, starts(calls), se))))
@@ -2378,6 +2408,11 @@ def spiffe_cases() -> list[bool]:
     rc, so, se, calls, _ = run("up", images={r: i for r, i in gone.items() if r != real["loki"]}, **up_env)
     out.append(check("spiffe up: no wrapped token and another image missing: the whole pull, as before",
                      rc == 0 and [c.split()[-1] for c in pulls(calls)] == ["pull"], repr((rc, pulls(calls), se))))
+    rc, so, se, calls, _ = run("up", images=gone, FAIL_CALLS=json.dumps({"config --format json": 1}), **up_env)
+    out.append(check("spiffe up: an image missing, and which one is the collector's cannot be read: stops, pulls and starts "
+                     "nothing (not the whole pull, which moves every latest)",
+                     rc == 1 and pulls(calls) == [] and starts(calls) == [] and "[ERROR] docker compose config failed" in se,
+                     repr((rc, pulls(calls), starts(calls), se))))
 
     # restart: `down` would remove a running collector that `up` cannot start again.
     rc, so, se, calls, _ = run("restart", images=gone, **every)
@@ -2404,7 +2439,7 @@ def spiffe_cases() -> list[bool]:
     # verify: signed in by SPIFFE, no failure and the channels, all from samples after the start.
     funcs = "\n".join(shell_function(sh, n) for n in (
         "is_holder", "is_heal", "prom_values", "fresh", "emporia_held", "wait_ready", "wait_reading", "check_tokened",
-        "check_emporia", "do_verify"))
+        "check_holder_images", "check_emporia", "do_verify"))
     consts = "\n".join(re.findall(r"^(?:EMPORIA_WANT|SPIFFE_HOLDERS)=.*$", sh, re.M))
     good_relay = "delivery_ping_url=1 loki_password=1 vikunja_token=1"
 
@@ -2413,7 +2448,7 @@ def spiffe_cases() -> list[bool]:
         with tempfile.TemporaryDirectory() as stub:
             p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{consts}\n{VERIFY_STUBS}\n{funcs}\ndo_verify"],
                          env={"PATH": os.environ["PATH"], "STUB": stub, "LOGIN": login, "FAILURE": failure,
-                              "CHANNELS": channels, "EXPECTED": expected, "RELAY": good_relay,
+                              "CHANNELS": channels, "EXPECTED": expected, "RELAY": good_relay, "PIN": pin, "RUNS": pin,
                               **({"OBSERVABILITY_HEAL": "1"} if heal else {}), **env},
                          capture_output=True, text=True, timeout=60)
             return p.returncode, p.stdout, p.stderr, Path(stub, "queries").read_text().splitlines()
@@ -2424,6 +2459,7 @@ def spiffe_cases() -> list[bool]:
         out.append(check("spiffe verify: login 1, no failure and channels pass; each reading is from after the start, and "
                          f"after every other check{' (heal)' if heal else ''}",
                          rc == 0 and se == "" and "openbao_login=1 openbao_failure=0 channel_info=17" in so
+                         and f"[INFO] {svc}: runs the image compose.yml names, {pin}\n" in so
                          and f"services running and healthy: alert-relay {svc} loki\n" in so
                          and queries[:-3] == ["check_self_probes", "check_stack_targets", "check_theorg_rules",
                                               "check_vector_logs", "check_gateway", "check_watchdog", "check_delivery"]
@@ -2442,6 +2478,25 @@ def spiffe_cases() -> list[bool]:
         rc, so, se, _ = verify(*vals, heal=True)
         out.append(check(f"spiffe verify: {name} is a warning in a heal", rc == 0 and got in se and "verify OK" in so
                          and "[WARN] emporia-collector" in se and "[ERROR]" not in se, repr((rc, so, se))))
+
+    # A collector that `up` could not recreate: the old container runs, signed in, with every reading good.
+    tagged, now = pin.split("@")[0], f"compose.yml's '{pin}'"
+    for name, env, got in (
+            ("latest", {"RUNS": f"{repo}:latest"}, f"'{repo}:latest', not {now}"),
+            ("another pin", {"RUNS": f"{repo}:{'d' * 40}@{digest('old')}"}, f"'{repo}:{'d' * 40}@{digest('old')}', not {now}"),
+            ("the pin's tag at another digest", {"RUNS": f"{tagged}@{digest('old')}"}, f"'{tagged}@{digest('old')}', not {now}"),
+            ("the pin's tag with no digest", {"RUNS": tagged}, f"'{tagged}', not {now}"),
+            ("an image that cannot be read", {"RUNS": ""}, f"'unknown', not {now}"),
+            ("the pin, but compose.yml cannot be read", {"PIN": "", "RUNS": pin}, f"'{pin}', not compose.yml's 'unknown'"),
+            ("an image that cannot be read, nor compose.yml", {"PIN": "", "RUNS": ""}, "'unknown', not compose.yml's 'unknown'")):
+        rc, so, se, _ = verify(**env)
+        out.append(check(f"spiffe verify: the collector running {name} fails, with every reading good",
+                         rc == 1 and f"[ERROR] {svc}: runs the image {got}" in se and "openbao_login=1" in so
+                         and "verify failed" in se, repr((rc, so, se))))
+        rc, so, se, _ = verify(heal=True, **env)
+        out.append(check(f"spiffe verify: the collector running {name} is a warning in a heal",
+                         rc == 0 and f"[WARN] {svc}: runs the image {got}" in se and "[ERROR]" not in se and "verify OK" in so,
+                         repr((rc, so, se))))
 
     # The collector's state: a heal neither waits for it nor fails; without the variable both, as any service.
     for state in ("missing", "running unhealthy", "running starting", "restarting unhealthy"):
@@ -2466,15 +2521,16 @@ def spiffe_cases() -> list[bool]:
                      rc == 0 and "sleep" not in queries and "openbao_login=none" in se and "[WARN]" in se
                      and len([q for q in queries if q.startswith("query=")]) == 3, repr((rc, so, se, queries))))
 
-    # Any other service fails verify, in a heal too.
+    # Any other service is waited for and fails verify, in a heal too.
     for heal in (False, True):
         for name, env, needle in (("loki unhealthy", {"BAD": "loki", "STATE": "running unhealthy"}, "[ERROR] loki: running unhealthy"),
                                   ("alert-relay missing", {"BAD": "alert-relay", "STATE": "missing"}, "[ERROR] alert-relay: missing"),
                                   ("alert-relay without a secret", {"RELAY": good_relay.replace("token=1", "token=0")},
                                    "[ERROR] alert-relay: alert_relay_secret_present")):
             rc, so, se, queries = verify(heal=heal, WAIT="1", **env)
-            out.append(check(f"spiffe verify: {name} fails{' in a heal' if heal else ''}",
-                             rc == 1 and needle in se and "verify failed" in se, repr((rc, so, se))))
+            out.append(check(f"spiffe verify: {name} {'is waited for and ' if 'BAD' in env else ''}fails{' in a heal' if heal else ''}",
+                             rc == 1 and needle in se and "verify failed" in se
+                             and (queries[0] == "sleep") == ("BAD" in env), repr((rc, so, se, queries))))
         rc, so, se, queries = verify(heal=heal, expected="loki", REPLICA="1")
         out.append(check(f"spiffe verify: a replica has no collector and reads nothing of it{' (heal)' if heal else ''}",
                          rc == 0 and se == "" and not any(q.startswith("query=") for q in queries), repr((rc, so, se, queries))))

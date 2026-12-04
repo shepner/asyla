@@ -60,8 +60,10 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    scrapes. A verify that fails makes this script exit 1.
 8. holder images, only: `workload-identity.sh holder-image only` on d05 with the same id: the
    holder may have no other image from here on. Not after a failed mint, start or verify: d05 then
-   accepts both images, the old one and the new one, so either can run. A failure here exits 1 and
-   says that the stack runs and verifies, and that d05 may still accept the old image.
+   accepts both images, the old one and the new one, so either can run. Step 7 fails when the
+   holder's container does not run the image compose.yml names, so the image that runs is never
+   taken off the list here. A failure here exits 1 and says that the stack runs and verifies, and
+   that d05 may still accept the old image.
 
 Never prints, logs or writes a token or a value; no file holds one. --dry-run prints the plan from
 local files only: it mints nothing and contacts nothing (no SSH, no vault, no fetch, no registry).
@@ -71,7 +73,8 @@ minted, nothing started, d05 not contacted.
 
 --installed (with a run or --revision-only) replaces step 1's pull with the images d06 already has:
 `observability.sh digests` alone, each theOrg image of the tag this repo's script names and each with
-a registry digest (one never pulled has none: stop, nothing minted). Steps 3, 5 and 6 are unchanged,
+a registry digest (one never pulled has none: stop, nothing minted). The order is 1, 2, 3, 5, 6, 7,
+4 and there is no 8 (below). Steps 3, 5 and 6 are unchanged,
 and `up` never pulls while a wrapped token is in its environment, so the stack starts again on
 exactly the images it ran: new tokens, no update. host-maintenance's heal uses it after a reboot
 leaves the tokened services on spent tokens (README, Restart behaviour); an update stays a run
@@ -79,19 +82,22 @@ without it. The heal brings the alerts back, which must not wait for a SPIFFE ho
 image or d05. It starts the holder if it can, and never waits for it or fails because of it:
 - step 1: a pinned image that d06 does not hold (not listed, at `latest`, at another pin, or not
   pulled: between the merge of a new pin and its deploy) is a WARNING that says which, and the run
-  goes on without it: no part in steps 2 and 3, and steps 4 and 8 are skipped for its holder. It
-  needs a deploy without --installed.
+  goes on without it: no part in steps 2 and 3, and step 4 is skipped for its holder. It needs a
+  deploy without --installed.
 - step 2: a pinned image whose provenance cannot be read (gone from the registry, not reachable, an
   answer that is not understood) is a WARNING that names it, and the run goes on. Nothing new is
   trusted: its digest is in this repo's compose.yml, and d06 has the image by it. A provenance that
   is read and does not name the commit in the pin's tag stops here too, and so does step 3 when that
   commit is not on origin/main. The images that follow the tag are read as ever.
-- steps 4 and 8: every failure is a WARNING and the run goes on. A holder whose `add` failed gets no
-  `only`.
 - step 7: `verify` gets OBSERVABILITY_HEAL=1: it warns about a holder and fails for everything else.
   With a scripts tree on d06 older than that, a heal brings the tokens back but may be reported as
   failed: the old `up` leaves the collector alone without its token, and the old `verify` fails while
   it loops.
+- step 4 comes last, after a verify that passed, so the alerts never wait for d05 (`image-id` and
+  `add` can take minutes). Every failure is a WARNING. The id is normally on d05's list already, from
+  the deploy that brought the image; a holder that was refused for it tries again by itself.
+- step 8 never runs: a heal has not shown that the holder works with this image, so d05 keeps every
+  id it has.
 
 Off the workstation (host-maintenance's redeploy job, in its runner container), from this
 script's environment; unset, everything is as above:
@@ -200,7 +206,7 @@ HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # 13 s later: a 3 s sleep and a 10 s docker exec). So `add` takes 60 + 193 = 253 s at most and `only`
 # 60 s, each and some 30 s for SSH (its connect timeout is 10 s) and the writing: the script's own
 # [ERROR] line always comes before this end. Both together are at most 375 s of the 1500 s
-# host-maintenance gives a whole deploy.
+# host-maintenance gives a whole deploy (a heal has `add` alone, last).
 HOLDER_LOCK_WAIT = 60
 HOLDER_TIMEOUT = {"add": 285, "only": 90}   # s
 
@@ -841,9 +847,9 @@ def holders_not_held(images: dict[str, str], pins: list[str], held: list[str]) -
 
 def add_holder_images(spec: dict, installed: bool, not_held: set[str]) -> dict[str, str]:
     """Step 4: {SPIFFE id: image id} of each holder whose image on the host is on d05's list and known
-    to SPIRE. A failure is a Stop, nothing minted; with INSTALLED a WARNING, and the holder is not in
-    the answer. A service in NOT_HELD is skipped: its image is not the pinned one, so no id of it goes
-    to d05."""
+    to SPIRE. Before the mint a failure is a Stop, nothing minted; with INSTALLED this runs after the
+    verify, a failure is a WARNING, and the holder is not in the answer. A service in NOT_HELD is
+    skipped: its image is not the pinned one, so no id of it goes to d05."""
     added = {}
     for service, spiffe_id in HOLDERS:
         if service in not_held:
@@ -856,7 +862,7 @@ def add_holder_images(spec: dict, installed: bool, not_held: set[str]) -> dict[s
         except Stop as e:
             if not installed:
                 raise Stop(f"{e}; nothing minted, nothing started")
-            print(f"  WARNING: {service}: {e}. The run goes on: the alerts do not wait for {HOLDER_HOST}. If "
+            print(f"  WARNING: {service}: {e}. The heal does not fail for it: the rest runs and verifies. If "
                   f"{HOLDER_HOST} lists images for {service}, it gets its identity only when this one is among them; "
                   f"if {HOLDER_HOST} lists none, any image with its compose labels gets it")
             continue
@@ -864,25 +870,17 @@ def add_holder_images(spec: dict, installed: bool, not_held: set[str]) -> dict[s
     return added
 
 
-def only_holder_images(spec: dict, added: dict[str, str], installed: bool) -> None:
-    """Step 8, after a verify that passed: each holder in ADDED may have no other image. A failure is
-    a Stop that says what runs and what d05 still accepts; with INSTALLED a WARNING. A holder not in
-    ADDED is left as it is."""
+def only_holder_images(spec: dict, added: dict[str, str]) -> None:
+    """Step 8, after a verify that passed (so each holder runs the image of its id in ADDED and works),
+    never in a heal: each holder may have no other image. A failure is a Stop that says what runs and
+    what d05 still accepts."""
     failed = []
     for service, spiffe_id in HOLDERS:
-        if spiffe_id not in added:
-            print(f"  {service}: skipped, because the `add` before the start did not run or succeed (the WARNING above): "
-                  f"{HOLDER_HOST}'s list stays as it is")
-            continue
         try:
             holder_image("only", spiffe_id, added[spiffe_id])
         except Stop as e:
-            why = (f"{service}: {e}: {HOLDER_HOST} may still accept its old image id too. Run this again, or on "
-                   f"{HOLDER_HOST}: {holder_script()} holder-image only {spiffe_id} {added[spiffe_id]}")
-            if installed:
-                print(f"  WARNING: {why}")
-            else:
-                failed.append(why)
+            failed.append(f"{service}: {e}: {HOLDER_HOST} may still accept its old image id too. Run this again, or on "
+                          f"{HOLDER_HOST}: {holder_script()} holder-image only {spiffe_id} {added[spiffe_id]}")
     if failed:
         raise Stop(f"{APP} runs on {spec['host']} and verifies, but {'; '.join(failed)}")
 
@@ -984,7 +982,7 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
     for p in pins:
         print(f"   pinned in compose.yml, so not of that tag and not part of R: {p}: d06 must list exactly this, have "
               f"it by this digest"
-              + (" (else a WARNING, and the run goes on without it: no steps 3, 4 and 8 for it)" if installed else "")
+              + (" (else a WARNING, and the run goes on without it: no steps 3 and 4 for it)" if installed else "")
               + ", and its provenance must name the commit in the tag"
               + (" (one that cannot be read: a WARNING, the run goes on)" if installed else ""))
     print(f"3. git fetch origin in {THEORG_CLONE}; R and TOOL_REV {TOOL_REV[:12]} on its origin/main"
@@ -992,12 +990,17 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
           f"scripts/{{{','.join(TOOL_FILES)}}} the same at R as at TOOL_REV; git show "
           f"TOOL_REV:scripts/{{{','.join(TOOL_FILES)}}} into a private temp dir (removed after)")
     lock = f"WORKLOAD_IDENTITY_LOCK_WAIT={HOLDER_LOCK_WAIT} {holder_script()} holder-image"
-    failure = "a WARNING, the run goes on" if installed else "exit 1"
-    for service, spiffe_id in HOLDERS:
-        print(f"4. {spec['host']}: {script} image-id {service}: the image id I of the SPIFFE holder {service}")
-        print(f"   {HOLDER_HOST}: {lock} add {spiffe_id} I (no token; at most {HOLDER_TIMEOUT['add']} s); a failure: "
-              f"{failure}{'' if installed else ', nothing minted'}")
-    who = (f"the vault token {VAULT_TOKEN_ENV} gave (set)" if given_token
+
+    def show_add() -> None:
+        for service, spiffe_id in HOLDERS:
+            print(f"4. {spec['host']}: {script} image-id {service}: the image id I of the SPIFFE holder {service}"
+                  + (" (a heal: only now, after a verify that passed)" if installed else ""))
+            print(f"   {HOLDER_HOST}: {lock} add {spiffe_id} I (no token; at most {HOLDER_TIMEOUT['add']} s); a failure: "
+                  + ("a WARNING" if installed else "exit 1, nothing minted"))
+
+    if not installed:
+        show_add()
+    who =(f"the vault token {VAULT_TOKEN_ENV} gave (set)" if given_token
            else "asyla's hub token (openbao_client.token(), cwd hub)")
     print(f"5. {who} as BAO_TOKEN in the minting tool's environment only; {', '.join(CALLER_TOKENS)} removed")
     print(f"6. vault_identity.py --token-role {VAULT_ROLE}:")
@@ -1009,9 +1012,13 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
     print(f"7. {spec['host']}: {'OBSERVABILITY_HEAL=1 ' if installed else ''}OBSERVABILITY_REVISION=R {script} "
           f"{' '.join(app_of(spec).get('verify', []))} (no token); a failure exits 1"
           + (f" ({', '.join(s for s, _ in HOLDERS)}: a WARNING)" if installed and HOLDERS else ""))
+    if installed:
+        show_add()
+        print(f"8. not in a heal: {HOLDER_HOST} keeps every image id it has")
+        return
     for _, spiffe_id in HOLDERS:
         print(f"8. {HOLDER_HOST}: {lock} only {spiffe_id} I (no token; at most {HOLDER_TIMEOUT['only']} s), after "
-              f"a verify that passed{' and an `add` that did' if installed else ''}; a failure: {failure}")
+              f"a verify that passed; a failure: exit 1")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1059,8 +1066,10 @@ def main(argv: list[str] | None = None) -> int:
             rev, held = stack_revision(spec, tag, registry, pulled, pins, args.installed)
             build_host.step("tool")
             unpack_tool(rev, held, tool_dir)
-            build_host.step("holder images: add")
-            added = add_holder_images(spec, args.installed, holders_not_held(images_of, pins, held))
+            not_held = holders_not_held(images_of, pins, held)   # none without --installed
+            if not args.installed:
+                build_host.step("holder images: add")
+                added = add_holder_images(spec, False, not_held)
             build_host.step("mint and start")
             env = child_env(os.environ, given if given is not None else hub_sign_in(), spec)
             try:
@@ -1080,13 +1089,18 @@ def main(argv: list[str] | None = None) -> int:
             return rc
         build_host.step("verify")
         verify_app(spec, rev, args.installed)
-        build_host.step("holder images: only")
-        only_holder_images(spec, added, args.installed)
+        if args.installed:   # the alerts are back: now d05, and no `only` (the docstring, --installed)
+            build_host.step("holder images: add")
+            add_holder_images(spec, True, not_held)
+        else:
+            build_host.step("holder images: only")
+            only_holder_images(spec, added)
         print(f"{APP} started on {host} with {len(IDENTITIES)} vault identities and {len(HOLDERS)} SPIFFE "
               f"holder(s) at theOrg observability {rev}"
               + "".join(f" ({image_repo(p)} pinned at {pin_commit(p)[:12]})" if p in held else
                         f" ({image_repo(p)} not at its pin: the WARNING above)" for p in pins) + ", and verifies"
-              + (f" (a heal: {', '.join(s for s, _ in HOLDERS)} only warns)" if args.installed and HOLDERS else ""))
+              + (f" (a heal: {', '.join(s for s, _ in HOLDERS)} only warns, and {HOLDER_HOST} keeps every image id it has)"
+                 if args.installed and HOLDERS else ""))
         return 0
     except (Stop, build_host.Fail) as e:
         print(f"stopped: {e}")

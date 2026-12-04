@@ -248,8 +248,12 @@ without the tokens, starts the rest
 and never fails on a component it cannot start. `restart` on d06 refuses unless all five tokens
 are set, because `down` removes the tokened containers. After `down`, they come back only with a
 deploy. emporia-collector has no token, so a restart of it needs no deploy. Every `up` on d06 starts it when its image is
-there: last, by itself, and without waiting for it. Without the image `up` leaves it as it is, with a warning. `restart` refuses
-then, because `down` would remove it. A replica never starts it.
+there: last, by itself, and without waiting for it (after 120 s Compose is stopped, with a warning). Without the image `up`
+leaves it as it is, with a warning. `restart` refuses then, because `down` would remove it. A replica never starts it.
+
+The first `up` leaves the collector out. So it does not apply a change of the network `observability-net` in `compose.yml` while
+the collector is attached to it. Such a change needs `restart`, which removes every container first. On d06 `restart` wants all
+five tokens, so there it is `observability.sh down` and then a deploy.
 
 ### A merge is the decision to deploy
 
@@ -272,22 +276,31 @@ If d06's scripts are from before asyla #1811, the heal may also be reported as f
 ### What d05 gets
 
 d05 gets the collector's image id and no secret, with
-[`holder-image`](../../../d05/apps/workload-identity/README.md#switches). Both steps are part of the deploy:
+[`holder-image`](../../../d05/apps/workload-identity/README.md#switches). Both steps are part of a deploy without `--installed`:
 
 - **Step 4, before the mint: `add`.** d05 accepts the new image next to the old one. It waits until SPIRE has it. When it
   fails, the deploy stops with nothing minted and nothing started. The added id stays on the list, which does no harm.
 - **Step 8, after a `verify` that passed: `only`.** d05 accepts that one image and no other. When it fails, the deploy exits 1,
   but the stack runs and verifies. Run the deploy again, or the command that it prints.
 - When the mint, the start or `verify` fails, step 8 does not run. d05 then accepts both images, so either can run.
+- `verify` also fails when the collector still runs another image than `compose.yml` names, because `up` could not recreate it.
+  So step 8 never takes the running image off the list.
 
 Without `--installed`, d05 has to answer: no deploy while it is down.
 
 With `--installed` (the hourly heal) the alerts come first. The heal starts the collector if it can. It never waits for it, and
-never fails because it does not work. Each of these is only a WARNING:
+never fails because it does not work. d05 comes last:
 
-- d05 does not answer, or a step there fails. If d05 lists images for the collector, it gets its identity only when its
+- Step 4 (`add`) runs after a `verify` that passed, not before the mint. Until then a collector whose image is not on d05's list
+  has no login; it tries again by itself.
+- Step 8 (`only`) never runs, because a heal has not shown that the collector works. d05 keeps every image id it has.
+
+Each of these is only a WARNING:
+
+- d05 does not answer, or the step there fails. If d05 lists images for the collector, it gets its identity only when its
   image is among them. If d05 lists none, any image with its compose labels gets the identity.
-- d06 does not have the pinned image. Both steps are then skipped.
+- d06 does not have the pinned image. Step 4 is then skipped.
+- The collector runs another image than the pinned one.
 - The registry cannot give the pinned image's provenance. d06 has the image already, by the digest in `compose.yml`.
 
 One thing about the collector still stops a heal: the provenance names another commit than the pin, or the pin's commit is
@@ -670,8 +683,9 @@ whole life, so once one failure is counted, every later standalone verify fails 
 is recreated. A deploy always recreates it, since it passes a new wrapped token; so once the cause
 is fixed, redeploy (`deploy_role.py`) to clear it.
 
-Last, when its container exists, verify checks emporia-collector (`check_emporia`), so a collector that waits for its login
-keeps no other check waiting. The trends Prometheus has to read
+Last, when its container exists, verify checks emporia-collector, so a collector that waits for its login
+keeps no other check waiting. First its image (`check_holder_images`): the container's `.Config.Image` has to be the reference
+in `compose.yml`, digest included. Then its login (`check_emporia`). The trends Prometheus has to read
 `emporia_collector_openbao_login_current{mode="spiffe"}` 1, `sum(emporia_collector_openbao_failure)`
 0 and `count(emporia_channel_info)` 1 or more (job `emporia`, theOrg `trends/scrape/emporia.yml`).
 Its `up` alone proves nothing: the collector serves its metrics before it reads OpenBao and retries
@@ -681,7 +695,7 @@ a renewal that worked; the channel names appear only once Emporia took the login
 read the channels. It has what is left of the wait that scrape-proxy and alert-relay share, and at least `SCRAPE_GRACE_S`.
 
 In a heal (`OBSERVABILITY_HEAL=1`, which `deploy_role.py --installed` sets) verify does not wait for the collector. It reads it
-once, and a collector that does not work is a warning. Everything else fails as ever.
+once, and a collector that does not work, or runs another image, is a warning. Everything else fails as ever.
 
 `observability.sh alert-test` proves the write and the log lines, on d06 by hand: it pushes one
 test line under `{job="asyla-alert-test"}` into Loki (`loki-1`'s own wget to `127.0.0.1:3100`),
