@@ -2,7 +2,8 @@
 # d05's workload-identity.sh and d05's and d06's workload-identity-agent.sh against stubs (docker, sudo, systemctl,
 # iptables, flock, stat, hostname, id, ...): what they refuse and that nothing has started by then, the lock, the
 # timer that they never touch, the restarts, the files on the host that are not theirs, replica and rehearsal,
-# the copy of the settings for host-certificate.sh, and the pull token. Docker, iptables and a TPM are not here: the rules were measured with Docker 29.10.1.
+# the copy of the settings for host-certificate.sh, the pull token, and holder-image: the file that it writes and
+# the entry in SPIRE that it waits for. Docker, iptables and a TPM are not here: the rules were measured with Docker 29.10.1.
 # Run: bash scripts/tests/test_workload_identity_sh.sh [REPO]   (REPO: another tree, to see it fail)
 set -uo pipefail
 REPO="$(cd "${1:-$(dirname "${BASH_SOURCE[0]}")/../..}" && pwd)" || exit 2
@@ -88,6 +89,9 @@ X
 stub curl <<'X'
 exit 0
 X
+stub timeout <<'X'
+shift; exec "$@"
+X
 stub sleep <<'X'
 echo "sleep $*" >>"$LOG"
 X
@@ -133,6 +137,16 @@ case "$*" in
   *" ps -aq "*) if [ -e "$T/c/$last" ]; then echo "id-$last"; fi ;;
   *" ps -q") ls "$T/c" ;;
   "inspect --format"*) cat "$T/c/${last#id-}" ;;
+  # The file `entries`: the ids that SPIRE's server has. With the file `controller` it makes those of
+  # image-digests.json once it has been asked that many times.
+  "exec workload-identity-spire-server-1 /opt/spire/bin/spire-server entry show -socketPath /run/spire/server/private/api.sock -entryID "*)
+    if [ -e "$T/controller" ] && [ "$(grep -c 'entry show' "$LOG")" -gt "$(cat "$T/controller")" ]; then
+      python3 -I -c 'import json, sys
+for holder, images in json.load(open(sys.argv[1])).items():
+    for i in images:
+        print("hostid.holder." + i[7:] + "." + ".".join(holder.split("/")[3:]))' "$T/root/hostid/image-digests.json" >"$T/entries"
+    fi
+    grep -qxF -e "$last" "$T/entries" 2>/dev/null || { echo "rpc error: code = NotFound desc = entry not found" >&2; exit 1; } ;;
   *" rm --stop --force") rm -f "${T:?}"/c/* ;;
   *" rm --stop --force "*) rm -f "${T:?}/c/$last" ;;
 esac
@@ -170,9 +184,10 @@ host() {
   echo "-A FORWARD -j DOCKER-USER" >"$T/chains/FORWARD"; : >"$T/chains/DOCKER-USER"
 }
 setting() { sed "s#^$1=.*#$1=$2#" "$ENV" >"$T/env" && cat "$T/env" >"$ENV"; }
-run() {   # run SCRIPT SWITCH [NAME=VALUE...]
+run() {   # run SCRIPT "SWITCH [ARG...]" [NAME=VALUE...]
   local s="$1" w="$2"; shift 2
-  env PATH="$B/bin:$PATH" TMPDIR="$T/tmp" WORKLOAD_IDENTITY_TEST_SYSROOT="$T" "$@" "$APPS/$s/$s.sh" "$w" >"$T/out" 2>"$T/err"
+  # shellcheck disable=SC2086   # $w: one word per argument
+  env PATH="$B/bin:$PATH" TMPDIR="$T/tmp" WORKLOAD_IDENTITY_TEST_SYSROOT="$T" "$@" "$APPS/$s/$s.sh" $w >"$T/out" 2>"$T/err"
   local rc=$?
   cp "$T/out" "$T/stdout"; cat "$T/err" >>"$T/out"
   return "$rc"
@@ -250,6 +265,87 @@ echo "exited 2020-01-02T03:04:05Z none" >"$T/c/spire-oidc"; : >"$LOG"; run $S ve
 run $S up; has "STARTED spire-oidc" && ! has "docker restart"; verdict $? "server: up starts it once, with no restart after it"
 run $S down; [ $? = 0 ] && [ -z "$(ls "$T/c")" ] && ! grep -qE 'docker .*( down| -v|volume|network)' "$LOG"
 verdict $? "server: down removes the containers, no volume and no network"
+
+# --- holder-image ----------------------------------------------------------------------------------------
+TD=spiffe://theorg.asyla.org/d06/observability
+I1="sha256:$(printf '%064d' 1)" I2="sha256:$(printf '%064d' 2)"
+D=root/hostid/image-digests.json   # under $T
+CW=WORKLOAD_IDENTITY_CONTROLLER_WAIT
+# holders TEXT [N]: d05 with this image-digests.json, and a controller that has read it once SPIRE was asked N times.
+holders() {
+  host d05; mkdir -p "$T/root/hostid"; cp "$APPS/$S/hostid/spiffe-roles.json" "$T/root/hostid/"
+  printf '%s' "$1" >"$T/$D"; touch -t 202001010000 "$T/$D"
+  echo "${2:-0}" >"$T/controller"; kept="$T/kept"; cp -p "$T/$D" "$kept"; before="$(ls -li "$T/$D")"
+}
+same() { cmp -s "$kept" "$T/$D" && [ "$before" = "$(ls -li "$T/$D")" ] && [ ! -e "$T/$D.new" ]; }   # the same file, not a new one with that text
+table_is() { python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])) != json.loads(sys.argv[2]))' "$T/$D" "$1"; }
+asked() { [ "$(grep -c 'entry show' "$LOG")" = "$1" ]; }
+other="\"$TD/alert-relay\": [\"$I2\"]"
+
+holders "{$other}" 3; run $S "holder-image add $TD/emporia-collector $I1"
+[ $? = 0 ] && table_is "{$other, \"$TD/emporia-collector\": [\"$I1\"]}" && [[ "$(ls -l "$T/$D")" = -rw-r--r--* ]] && [ ! -e "$T/$D.new" ]
+verdict $? "holder-image add: the image is there beside another holder's, mode 0644"
+asked 4 && has "-entryID hostid.holder.${I1#*:}.d06.observability.emporia-collector" && says "SPIRE's server knows the image"
+verdict $? "holder-image add: ends when SPIRE has the entry of this image"
+[ "$(head -n 1 "$LOG")" = "flock -w 900 9" ] && has "UNLOCKED docker exec" && ! grep -q '^locked docker' "$LOG"; verdict $? "holder-image add: takes the lock, and waits for the controller without it"
+! grep -v 'entry show' "$LOG" | grep -qE 'docker|sudo|systemctl'; verdict $? "holder-image add: touches no container and nothing of root's"
+
+# The holder's entry for any image, for another image and another holder's for this one are no proof.
+holders "{\"$TD/emporia-collector\": [\"$I2\"]}"; rm "$T/controller"
+printf 'hostid.holder.%s.d06.observability.%s\n' any-image emporia-collector "${I2#*:}" emporia-collector "${I1#*:}" alert-relay >"$T/entries"
+run $S "holder-image add $TD/emporia-collector $I1" $CW=1
+[ $? = 1 ] && says "do not start it" && says "NotFound" && table_is "{\"$TD/emporia-collector\": [\"$I2\", \"$I1\"]}"; verdict $? "holder-image add: the controller never runs: 1, and the image stays in the file"
+kept="$T/kept2"; cp "$T/$D" "$kept"; before="$(ls -li "$T/$D")"; run $S "holder-image add $TD/emporia-collector $I1" $CW=1
+[ $? = 1 ] && says "no change needed" && says "do not start it" && same; verdict $? "holder-image add: once more, and still no entry: 1 again, the file is untouched"
+echo 0 >"$T/controller"; run $S "holder-image add $TD/emporia-collector $I1"
+[ $? = 0 ] && same; verdict $? "holder-image add: and 0 when the controller has run"
+
+holders "{\"$TD/emporia-collector\": [\"$I2\"], $other}";run $S "holder-image add $TD/emporia-collector $I1"
+[ $? = 0 ] && table_is "{\"$TD/emporia-collector\": [\"$I2\", \"$I1\"], $other}"; verdict $? "holder-image add: a second image, and the first one stays"
+run $S "holder-image only $TD/emporia-collector $I1"
+[ $? = 0 ] && table_is "{\"$TD/emporia-collector\": [\"$I1\"], $other}"; verdict $? "holder-image only: leaves this one, and the other holder's"
+for how in add only; do
+  holders "{\"$TD/emporia-collector\":[\"$I1\"]}"; run $S "holder-image $how $TD/emporia-collector $I1"
+  [ $? = 0 ] && same && ! has sleep && says "no change needed"; verdict $? "holder-image $how: no change needed: 0, and the file is untouched"
+done
+
+# refused TEXT SAYS ARGUMENTS WHAT [NAME=VALUE...]: 1, and the same file is there.
+refused() {
+  local text="$1" why="$2" arguments="$3" what="$4"; shift 4
+  holders "$text";run $S "holder-image $arguments" "$@"
+  [ $? = 1 ] && says "$why" && says "is not changed" && ! says Traceback && same && asked 0; verdict $? "holder-image: $what: refuses, the file is untouched"
+}
+refused "{\"$TD/emporia-collector\": [\"$I2\"]}" "add it first" "only $TD/emporia-collector $I1" "only, with an image that is not listed"
+refused "{$other}" "add it first" "only $TD/emporia-collector $I1" "only, with a holder that has no image yet"
+for id in "$TD/emporia" "$TD/emporia-collector/" d06/observability/emporia-collector; do refused "{}" "is not a holder" "add $id $I1" "the identity $id"; done
+for id in latest "${I1#sha256:}" "${I1}0" "${I1%1}" "${I1%1}A" "sha512:${I1#*:}" "gitea.asyla.org/x@$I1"; do
+  refused "{}" "is not an image id" "add $TD/emporia-collector $id" "the image $id"
+done
+refused "" "cannot read" "add $TD/emporia-collector $I1" "an empty file"
+refused "{\"$TD/emporia-collector\": [\"$I2\"" "cannot read" "add $TD/emporia-collector $I1" "half a file"
+for text in null "[]" "{\"$TD/alert-relay\": []}" "{\"$TD/alert-relay\": \"$I2\"}" "{\"$TD/alert-relay\": [\"latest\"]}" "{\"$TD/alert-relay\": [1]}" "{\"$TD/alert-relay\": null}"; do
+  refused "$text" "is not a table" "add $TD/emporia-collector $I1" "the file $text"
+done
+holders "{}";echo '{"holders": [1]}' >"$T/root/hostid/spiffe-roles.json"; run $S "holder-image add $TD/emporia-collector $I1"
+[ $? = 1 ] && says "is not a holder table" && same; verdict $? "holder-image: a broken holder table: refuses"
+holders "{}";rm "$T/$D"; run $S "holder-image add $TD/emporia-collector $I1"
+[ $? = 1 ] && says "is not changed" && [ ! -e "$T/$D" ]; verdict $? "holder-image: no file yet: refuses and makes none, that is up's"
+for how in add only; do
+  holders "{\"$TD/emporia-collector\": [\"$I1\", \"$I2\"]}";touch "$T/busy"; run $S "holder-image $how $TD/emporia-collector $I1" WORKLOAD_IDENTITY_LOCK_WAIT=5
+  [ $? = 1 ] && says "nothing is changed" && same && [ "$(cat "$LOG")" = "flock -w 5 9" ]; verdict $? "holder-image $how: the lock is busy: refuses and has changed nothing"
+  holders "{\"$TD/emporia-collector\": [\"$I1\", \"$I2\"]}";echo test01 >"$T/hostname"; run $S "holder-image $how $TD/emporia-collector $I1"
+  [ $? = 1 ] && says replica && same && untouched; verdict $? "holder-image $how: refuses on a replica"
+done
+holders "{}";echo root >"$T/user"; run $S "holder-image add $TD/emporia-collector $I1"
+[ $? = 1 ] && says "as the user docker" && same && untouched; verdict $? "holder-image: not the user docker: refuses"
+for arguments in "" "up now" holder-image "holder-image add" "holder-image add $TD/emporia-collector" "holder-image add $TD/emporia-collector $I1 $I2" \
+  "holder-image drop $TD/emporia-collector $I1" "holder-images add $TD/emporia-collector $I1"; do
+  holders "{}";run $S "$arguments"
+  [ $? = 2 ] && says "usage: " && same && untouched; verdict $? "usage, 2: '$arguments'"
+done
+host d05; run $S up "$PULL_S"; echo 0 >"$T/controller";run $S "holder-image add $TD/emporia-collector $I1"
+run $S verify && run $S status && says "the holders' deploys write it" && run $S up && table_is "{\"$TD/emporia-collector\": [\"$I1\"]}"
+verdict $? "holder-image: verify and status are content with the filled file, and up leaves it"
 
 # --- the agent -----------------------------------------------------------------------------------------
 host d06; run $A up "$PULL_A"
@@ -376,6 +472,8 @@ host d05; echo test01 >"$T/hostname"; run $S up "$PULL_S" $R
 setting WORKLOAD_IDENTITY_HOST test01; cat "$B/other.pem" >"$APPS/$S/ca/ek-ca.crt"
 run $S up "$PULL_S" $R $R1 WORKLOAD_IDENTITY_REHEARSAL_PROMETHEUS=192.0.2.7
 [ $? = 0 ] && has "STARTED spire-server" && grep -qF 192.0.2.7/32 "$T/chains/WI-METRICS"; verdict $? "rehearsal: on test01 the server's side starts"
+echo 0 >"$T/controller";run $S "holder-image add $TD/emporia-collector $I1" $R $R1
+[ $? = 0 ] && table_is "{\"$TD/emporia-collector\": [\"$I1\"]}"; verdict $? "rehearsal: holder-image works on test01"
 echo 192.0.2.64 >"$T/resolves"; run $A enrol "$PULL_A" $R; [ $? = 1 ] && says "has to be this machine"; verdict $? "rehearsal: enrol refuses when the issuer's name is another machine"
 run $S up; [ $? = 0 ] && says replica; verdict $? "test01 without the rehearsal's name is a replica, also with its own settings"
 exit "$fail"

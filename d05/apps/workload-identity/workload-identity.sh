@@ -12,6 +12,9 @@
 #   down      remove the containers. The volumes stay (hostid-state is the record of hosts), and the networks:
 #             Caddy is in workload-identity-edge
 #   images    for build_host.py on a replica: fetch what is missing, under the lock
+#   holder-image add SPIFFE_ID IMAGE_ID    for the script that updates a holder, before it starts the new image: the
+#             holder may have this image too. Waits until SPIRE knows it
+#   holder-image only SPIFFE_ID IMAGE_ID   and afterwards: no other image than this one
 #
 # Replica and rehearsal: as workload-identity-agent.sh says. The lock of a deploy is one for both apps.
 # /etc/udev/rules.d/60-asyla-tpmrm.rules is this script's: no other switch takes it out.
@@ -138,17 +141,95 @@ do_down() {
   info "the server's side is down until up. Agents keep the identities they have until these end"
 }
 
-usage() { echo "usage: workload-identity.sh up | verify | status | down | images" >&2; exit 2; }
+# --- the images of the holders ---------------------------------------------------------------------
 
-[ "$#" = 1 ] || usage
-case "$1" in
-  up | verify | status | down | images) need_docker_user ;;
+DIGESTS="$ROOT/hostid/image-digests.json"
+CONTROLLER_WAIT="${WORKLOAD_IDENTITY_CONTROLLER_WAIT:-180}"   # seconds: a run starts each minute, and one or two may fail
+
+# new_digests add|only SPIFFE_ID IMAGE_ID: the new text of image-digests.json, or nothing when there is nothing to
+# change. Refuses a file that the controller refuses: with one bad entry it leaves every holder as it is.
+new_digests() {
+  python3 -I -c '
+import json, re, sys
+how, holder, image, table, file = sys.argv[1:]
+def read(name):
+    try:
+        with open(name, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError) as e:
+        sys.exit("cannot read %s: %s" % (name, e))
+def is_image(x):
+    return isinstance(x, str) and re.fullmatch("sha256:[0-9a-f]{64}", x) is not None
+if not is_image(image):
+    sys.exit("%r is not an image id, sha256: and 64 hex digits" % image)
+try:
+    holders = {h["spiffe_id"] for h in read(table)["holders"]}
+except (KeyError, TypeError):
+    sys.exit("%s is not a holder table: run up" % table)
+if holder not in holders:
+    sys.exit("%r is not a holder in %s" % (holder, table))
+digests = read(file)
+if not isinstance(digests, dict) or not all(isinstance(x, list) and x and all(map(is_image, x)) for x in digests.values()):
+    sys.exit("%s is not a table of holders with a list of image ids each" % file)
+have = digests.get(holder, [])
+if how == "only" and image not in have:
+    sys.exit("%s may not have %s yet, so nothing else is taken out: add it first" % (holder, image))
+want = [image] if how == "only" else have if image in have else have + [image]
+if want != have:
+    digests[holder] = want
+    print(json.dumps(digests, indent=2))
+' "$@" "$ROOT/hostid/spiffe-roles.json" "$DIGESTS"
+}
+
+# wait_for_entry SPIFFE_ID IMAGE_ID: until SPIRE's server has the entry of this image. The controller makes it, and
+# chooses its id: hostid.holder.<the 64 digits>.<host>.<stack>.<service> (wantedHolders in hostid/controller.go). Its
+# metric of the last good run would be no such proof: that is the END of a run, which may have read the file before.
+wait_for_entry() {
+  local entry="${1#spiffe://*/}" said until=$((SECONDS + CONTROLLER_WAIT))
+  entry="hostid.holder.${2#sha256:}.${entry//\//.}"
+  until said="$(timeout 10 docker exec workload-identity-spire-server-1 /opt/spire/bin/spire-server entry show \
+    -socketPath /run/spire/server/private/api.sock -entryID "$entry" 2>&1)"; do
+    if [ "$SECONDS" -ge "$until" ]; then echo "[ERROR] $entry: $said" >&2; return 1; fi
+    sleep 3
+  done
+}
+
+do_holder_image() {   # do_holder_image add|only SPIFFE_ID IMAGE_ID
+  local new
+  [ "$MODE" != replica ] || fail "$(hostname -s) is a replica of $HOST's app: the images of the holders are $HOST's"
+  take_lock
+  new="$(new_digests "$@")" || fail "$DIGESTS is not changed"
+  if [ -z "$new" ]; then
+    info "$2: no change needed for '$1 $3'"
+  else
+    echo "$new" >"$DIGESTS.new" && chmod 0644 "$DIGESTS.new" && mv -f "$DIGESTS.new" "$DIGESTS" || fail "cannot write $DIGESTS"
+    info "$2: '$1 $3' is in $DIGESTS. The controller reads it each minute"
+  fi
+  [ "$1" = add ] || return 0
+  # Also when nothing was to change: an add before this one may have waited in vain. Without the lock: the file is
+  # whole and in place, and this only asks. The timer and other deploys leave it alone, but for one of the same holder.
+  exec 9>&-
+  wait_for_entry "$2" "$3" ||
+    fail "SPIRE does not know the image after $CONTROLLER_WAIT s, so do not start it yet. It stays in $DIGESTS: run the same add again. See docker logs workload-identity-hostid-controller-1"
+  info "SPIRE's server knows the image. The holder's host has it some 10 s later"
+}
+
+usage() {
+  echo "usage: workload-identity.sh up | verify | status | down | images | holder-image add|only SPIFFE_ID IMAGE_ID" >&2
+  exit 2
+}
+
+case "$#:${1:-}" in
+  1:up | 1:verify | 1:status | 1:down | 1:images) ;;
+  4:holder-image) [ "$2" = add ] || [ "$2" = only ] || usage ;;
   *) usage ;;
 esac
+need_docker_user
 case "$1" in
   up) do_up ;;
   verify) do_verify ;;
   status) do_status ;;
   down) do_down ;;
   images) { take_lock; pull_missing "${SERVER[@]}"; } >&2 ;;   # nothing on stdout, as workload-identity-agent.sh says
+  holder-image) do_holder_image "$2" "$3" "$4" ;;
 esac

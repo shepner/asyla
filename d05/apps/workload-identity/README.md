@@ -33,6 +33,8 @@ On d05, as the user `docker`, in `~/scripts/d05/apps/workload-identity`. From th
 | `./workload-identity.sh verify` | Read-only: the containers, their files, the metrics ports and the firewall |
 | `./workload-identity.sh status` | The same to read, with no judgement |
 | `./workload-identity.sh down` | Removes the containers. The volumes stay (`hostid-state` is the record of hosts), and so do the networks: Caddy is in one. Agents keep the identities they have until these end |
+| `./workload-identity.sh holder-image add SPIFFE_ID IMAGE_ID` | [Holders](#holders): the holder may have this image too, `sha256:` and 64 digits. Waits until SPIRE has the entry, 3 minutes at most after the lock. 1 when it has not: the image stays in the file, and the same command again goes on waiting |
+| `./workload-identity.sh holder-image only SPIFFE_ID IMAGE_ID` | Takes the holder's other images out. Refuses an image that was not added before. Does not wait: the controller does it within a minute |
 | `./reenrol.sh show`, `approve ID...`, `approve-different-tpm HOST ID`, `approve-still-valid HOST ID` | theOrg's: which hosts wait, and the approvals. When to use which: [A rebuilt host](../workload-identity-agent/README.md#a-rebuilt-host) |
 
 On a host that is not d05 (a replica), `up` places files and fetches images, and starts nothing.
@@ -79,7 +81,14 @@ On a host that is not d05 (a replica), `up` places files and fetches images, and
 5. From 12 minutes after the last one's first request: `./reenrol.sh show`. Every line has to say `same TPM as recorded`. Then `./reenrol.sh approve ID...` with
    the ids of the last line, `approvable:`. The other hosts take their certificate at their next timer run.
 6. `hostid/image-digests.json` on d05 is the repo's empty table again, so no holder's image is checked. Put the
-   holders' images back in ([Holders](#holders)).
+   holders' images back in ([Holders](#holders)). For `emporia-collector` the next deploy with d06's observability `deploy_role.py` does it. By hand:
+   the first command on the holder's host, with the image's name exactly as its compose file has it, and the second on d05 with the id that it prints.
+
+   ```bash
+   docker image inspect -f '{{.Id}}' IMAGE
+   ./workload-identity.sh holder-image add spiffe://theorg.asyla.org/HOST/STACK/SERVICE IMAGE_ID
+   ```
+
 7. On with the timer, the checks and the old TPM's volume: steps 6 to 8 of the list. Only d05's timer is gone, not the others'.
 
 **d05 with a new TPM and its old disk** is less: the issuer makes a new CA by itself, and the other hosts renew with no approval. Only d05 is enrolled,
@@ -128,7 +137,9 @@ A holder is a container that may have an identity. theOrg says which, in secrets
   [a new pin](../workload-identity-agent/README.md#a-new-pin)), and run `up`. No restart: the controller reads it each minute.
 - **The image.** `/mnt/docker/WorkloadIdentity/hostid/image-digests.json` maps an identity to the ids of the images it may have, as
   `docker image inspect -f '{{.Id}}' IMAGE` prints them on the holder's host. **The script that updates a holder changes this file on d05, and nobody
-  else does**: it adds the new image, waits a minute, updates the holder, and takes the old one out. `up` writes the file only if it is
+  else does**: `holder-image add` with the new image, then it updates the holder, then `holder-image only`, which takes the old one out. For
+  `emporia-collector` that is d06's observability `deploy_role.py`. The holder's host has a new entry some 10 s after SPIRE's server.
+  A holder's first image in the file shuts out every other image, the running one too. `up` writes the file only if it is
   missing, because the repo's empty table would take the check off every holder. `status` says when the two differ, which is normal.
   A holder that is not in the file gets its identity by its compose labels alone. One that follows `latest` cannot be in it: pin it by digest first.
 - **The socket.** The holder's compose file mounts the volume `workload-identity-agent-socket` (external) at `/run/spire/agent/public`, read-only.
