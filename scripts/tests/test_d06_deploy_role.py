@@ -380,7 +380,7 @@ def holder_main_cases(seen: dict, first: list[str]) -> list[bool]:
                 "does not know the switch": (Done(2), "build_host.py d05 build --only bootstrap --apply")}
     ids = {"is not there": (Done(1, "", "[ERROR] image-id: no image X on this host"), "no image X on this host"),
            "is asked of an older script": (Done(2), "build_host.py d06 build --only bootstrap --apply"),
-           "does not come in time": (subprocess.TimeoutExpired("ssh", 1), "no end in 120 s"),
+           "does not come in time": (subprocess.TimeoutExpired("ssh", 1), "on d06: no end in "),
            "cannot be asked (build_host.Fail)": (bh.Fail("no address"), "no address"),
            "is not an id": (Done(0, "latest\n"), "is not sha256:<64 hex>"),
            "is two ids": (Done(0, f"{IMAGE_ID}\n{IMAGE_ID}\n"), "is not sha256:<64 hex>"),
@@ -641,7 +641,7 @@ def main_cases() -> list[bool]:
                          and f"{SCRIPT} images" not in printed, printed))
         out.append(check("installed with dry run: the plan has the add after the verify, a WARNING at most, and no only",
                          [ln[0] for ln in printed.splitlines() if ln[1:3] == ". "] == list("12356748")
-                         and f"   d05: {D05} add {HOLDER} I (no token; at most 285 s); a failure: a WARNING\n" in printed
+                         and f"   d05: {D05} add {HOLDER} I (no token; at most 60 s); a failure: a WARNING\n" in printed
                          and "\n8. not in a heal: d05 keeps every image id it has\n" in printed
                          and "holder-image only" not in printed, printed))
         seen.clear()
@@ -1227,12 +1227,13 @@ def heal_cases() -> list[bool]:
         others = [ln for ln in reg.digests_out().splitlines() if not ln.startswith(repo)]
         lines = [ln.replace(*names) if names[0] else ln for ln in others] \
             + ([f"{pin} {own}"] if listed is None else listed(pin, own))
-        got = {"order": [], "git": [], "verify": ""}
+        got = {"order": [], "git": [], "verify": "", "limits": {}}
 
         def ssh(target, cmd, **kw):
             step = next(w for w in ("digests", "images", "image-id", "holder-image add", "holder-image only", "verify")
                         if w in cmd.split("sh ", 1)[1])
             got["order"].append(step)
+            got["limits"][step] = kw.get("timeout")
             if step == "verify":
                 got["verify"] = cmd
             return Done(0, {"digests": "\n".join(lines), "images": "\n".join(ln.split()[0] for ln in lines),
@@ -1274,6 +1275,8 @@ def heal_cases() -> list[bool]:
                      and g["verify"] == f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify" and not g["warnings"]
                      and ("merge-base", "--is-ancestor", PIN_REV, dr.MAIN) in g["git"] and "heal" not in g["last"], repr(g)))
     g = run("--installed")
+    out.append(check("heal: image-id and add, after the alerts are back, have 60 s each, not a deploy's 120 and 285 s",
+                     [g["limits"].get(s) for s in holder] == [60, 60], repr(g["limits"])))
     out.append(check("heal: with everything right: no pull, the add after the verify, no only",
                      g["rc"] == 0 and g["order"] == ["digests", "digests", "mint", "verify", *holder]
                      and g["verify"] == f"OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION={REV} {SCRIPT} verify"

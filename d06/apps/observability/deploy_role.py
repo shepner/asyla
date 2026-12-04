@@ -206,9 +206,12 @@ HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # 13 s later: a 3 s sleep and a 10 s docker exec). So `add` takes 60 + 193 = 253 s at most and `only`
 # 60 s, each and some 30 s for SSH (its connect timeout is 10 s) and the writing: the script's own
 # [ERROR] line always comes before this end. Both together are at most 375 s of the 1500 s
-# host-maintenance gives a whole deploy (a heal has `add` alone, last).
+# host-maintenance gives a whole deploy. A heal has `add` alone, last, and cuts it short (HEAL_TIMEOUT):
+# the alerts are back by then, the id is normally listed already (then `add` takes seconds), and a heal
+# killed by its caller's time limit would count as failed. What is cut on d05 goes on there.
 HOLDER_LOCK_WAIT = 60
 HOLDER_TIMEOUT = {"add": 285, "only": 90}   # s
+HEAL_TIMEOUT = 60   # s: each of image-id and add in a heal
 
 # (component, the variable observability.sh up receives its wrapping token in, KV records): a
 # record is a name under KV, or a full mount-first path when it starts with "secret/" (kv_path).
@@ -796,16 +799,16 @@ def holder_script() -> str:
     return build_host.app_script(HOLDER_HOST, HOLDER_APP)
 
 
-def holder_image_id(spec: dict, service: str) -> str:
+def holder_image_id(spec: dict, service: str, limit: int) -> str:
     """The id of the image the host has for SERVICE, as its compose.yml names it (`observability.sh
-    image-id`, no token, no pull). Any other answer: Stop."""
+    image-id`, no token, no pull), within LIMIT s. Any other answer: Stop."""
     host = spec["host"]
     what = f"`{APP}.sh image-id {service}` on {host}"
     try:
         r = build_host.ssh(host, f"{build_host.app_script(spec['apps_tree'], APP)} image-id {service}",
-                           check=False, timeout=DIGESTS_TIMEOUT)
+                           check=False, timeout=limit)
     except subprocess.TimeoutExpired:
-        raise Stop(f"{what}: no end in {DIGESTS_TIMEOUT} s")
+        raise Stop(f"{what}: no end in {limit} s")
     except (build_host.Fail, OSError) as e:
         raise Stop(f"{what}: {e}")
     if r.returncode == 2:   # its usage: an unknown switch (image-id's own failures are 1)
@@ -819,17 +822,17 @@ def holder_image_id(spec: dict, service: str) -> str:
     return image
 
 
-def holder_image(how: str, spiffe_id: str, image: str) -> None:
+def holder_image(how: str, spiffe_id: str, image: str, limit: int) -> None:
     """`workload-identity.sh holder-image add|only SPIFFE_ID IMAGE_ID` on d05, its lines shown as they
-    come. No token and no stdin. Any failure: Stop."""
+    come, within LIMIT s. No token and no stdin. Any failure: Stop."""
     what = f"`{HOLDER_APP}.sh holder-image {how}` on {HOLDER_HOST}"
     sys.stdout.flush()
     try:
         r = build_host.ssh(HOLDER_HOST, f"WORKLOAD_IDENTITY_LOCK_WAIT={HOLDER_LOCK_WAIT} {holder_script()} "
                                         f"holder-image {how} {spiffe_id} {image}",
-                           check=False, stream=True, timeout=HOLDER_TIMEOUT[how])
+                           check=False, stream=True, timeout=limit)
     except subprocess.TimeoutExpired:
-        raise Stop(f"{what}: no end in {HOLDER_TIMEOUT[how]} s")
+        raise Stop(f"{what}: no end in {limit} s")
     except (build_host.Fail, OSError) as e:
         raise Stop(f"{what}: {e}")
     if r.returncode == 2:   # its usage
@@ -856,9 +859,9 @@ def add_holder_images(spec: dict, installed: bool, not_held: set[str]) -> dict[s
             print(f"  {service}: skipped, because {spec['host']} does not have its pinned image (the WARNING above)")
             continue
         try:
-            image = holder_image_id(spec, service)
+            image = holder_image_id(spec, service, HEAL_TIMEOUT if installed else DIGESTS_TIMEOUT)
             print(f"  {service}: image {image} on {spec['host']}; {HOLDER_HOST} may give it {spiffe_id}")
-            holder_image("add", spiffe_id, image)
+            holder_image("add", spiffe_id, image, HEAL_TIMEOUT if installed else HOLDER_TIMEOUT["add"])
         except Stop as e:
             if not installed:
                 raise Stop(f"{e}; nothing minted, nothing started")
@@ -877,7 +880,7 @@ def only_holder_images(spec: dict, added: dict[str, str]) -> None:
     failed = []
     for service, spiffe_id in HOLDERS:
         try:
-            holder_image("only", spiffe_id, added[spiffe_id])
+            holder_image("only", spiffe_id, added[spiffe_id], HOLDER_TIMEOUT["only"])
         except Stop as e:
             failed.append(f"{service}: {e}: {HOLDER_HOST} may still accept its old image id too. Run this again, or on "
                           f"{HOLDER_HOST}: {holder_script()} holder-image only {spiffe_id} {added[spiffe_id]}")
@@ -995,12 +998,13 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
         for service, spiffe_id in HOLDERS:
             print(f"4. {spec['host']}: {script} image-id {service}: the image id I of the SPIFFE holder {service}"
                   + (" (a heal: only now, after a verify that passed)" if installed else ""))
-            print(f"   {HOLDER_HOST}: {lock} add {spiffe_id} I (no token; at most {HOLDER_TIMEOUT['add']} s); a failure: "
+            limit = HEAL_TIMEOUT if installed else HOLDER_TIMEOUT["add"]
+            print(f"   {HOLDER_HOST}: {lock} add {spiffe_id} I (no token; at most {limit} s); a failure: "
                   + ("a WARNING" if installed else "exit 1, nothing minted"))
 
     if not installed:
         show_add()
-    who =(f"the vault token {VAULT_TOKEN_ENV} gave (set)" if given_token
+    who = (f"the vault token {VAULT_TOKEN_ENV} gave (set)" if given_token
            else "asyla's hub token (openbao_client.token(), cwd hub)")
     print(f"5. {who} as BAO_TOKEN in the minting tool's environment only; {', '.join(CALLER_TOKENS)} removed")
     print(f"6. vault_identity.py --token-role {VAULT_ROLE}:")
