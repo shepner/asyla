@@ -71,12 +71,18 @@ minted, nothing started, d05 not contacted.
 
 --installed (with a run or --revision-only) replaces step 1's pull with the images d06 already has:
 `observability.sh digests` alone, each theOrg image of the tag this repo's script names (or its pin)
-and each with a registry digest (one never pulled has none: stop, nothing minted). Steps 2, 3 and
-5-7 are unchanged, and `up` never pulls while a wrapped token is in its environment, so the stack
+and each with a registry digest (one never pulled has none: stop, nothing minted). Steps 3 and 5-7
+are unchanged, and `up` never pulls while a wrapped token is in its environment, so the stack
 starts again on exactly the images it ran: new tokens, no update. host-maintenance's heal uses it
 after a reboot leaves the tokened services on spent tokens (README, Restart behaviour); an update
-stays a run without it. The heal brings the alerts back, which must not wait for d05: in steps 4 and
-8 every failure is a WARNING and the run goes on. A holder whose `add` failed gets no `only`.
+stays a run without it. The heal brings the alerts back, which must not wait for one image or d05:
+- step 2: a pinned image whose provenance cannot be read (gone from the registry, not reachable, an
+  answer that is not understood) is a WARNING that names it, and the run goes on. Nothing new is
+  trusted: its digest is in this repo's compose.yml, and d06 has the image by it. A provenance that
+  is read and does not name the commit in the pin's tag stops here too, and so does step 3 when that
+  commit is not on origin/main. The images that follow the tag are read as ever.
+- steps 4 and 8: every failure is a WARNING and the run goes on. A holder whose `add` failed gets no
+  `only`.
 
 Off the workstation (host-maintenance's redeploy job, in its runner container), from this
 script's environment; unset, everything is as above:
@@ -638,12 +644,29 @@ def revisions_of(reg: Registry, repo: str, digest: str) -> set[str]:
     return revs
 
 
-def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins: list[str]) -> str:
+def pin_revisions(reg: Registry, ref: str, digest: str, installed: bool) -> tuple[set[str] | None, str]:
+    """(revisions_of the pinned image REF by DIGEST, ""). With INSTALLED, when the registry does not
+    give them or they are not understood: (None, why). Without it that is a Stop, as for any image."""
+    try:
+        return revisions_of(reg, split_ref(ref)[1], digest), ""
+    except Stop as e:
+        if not installed:
+            raise
+        return None, str(e).removesuffix("; nothing minted")
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        if not installed:
+            raise
+        return None, f"the registry's answer was not understood ({type(e).__name__})"
+
+
+def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins: list[str],
+                   installed: bool = False) -> str:
     """The one theOrg observability commit every pulled theOrg image that follows TAG was built from
     (docstring, step 2): `digests` must list the theOrg images `images` pulled (PULLED), all on
     REGISTRY, and each digest's provenance must name exactly one commit, the same for all. A pinned
     TAG must be that commit. An image of PINS is read by its pinned digest only, which the host must
-    have it by, and must be built from the commit in its own tag, whatever the others say."""
+    have it by, and must be built from the commit in its own tag, whatever the others say. With
+    INSTALLED one whose provenance cannot be read is a WARNING (docstring, --installed)."""
     digests = image_digests(spec, registry)
     # As sets: `images` names an image once per service (the three gateways share one image),
     # `digests` once per image.
@@ -651,7 +674,7 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins:
         raise Stop(f"`{APP}.sh digests` on {spec['host']} lists other theOrg images than `images` pulled "
                    f"({len(digests)} vs {len(pulled)}); nothing minted")
     secret = build_host.from_env(app_of(spec)["pull_token_env"], f"[[app]] {APP} pull_token_env")
-    reg, found, bad = Registry(registry, secret), {}, []
+    reg, found, bad, not_read = Registry(registry, secret), {}, [], {}
     try:
         for ref, ds in sorted(digests.items()):
             if not ds:
@@ -662,8 +685,15 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins:
                 bad.append(f"{image_name(ref)}: {spec['host']} has it by {', '.join(d[:19] for d in ds)}, not by "
                            f"the pinned {pin[2][:19]}")
                 continue
-            ds = [pin[2]] if pin else ds
-            per = [revisions_of(reg, split_ref(ref)[1], d) for d in ds]
+            if pin:
+                ds = [pin[2]]
+                revs, why = pin_revisions(reg, ref, pin[2], installed)
+                if revs is None:
+                    not_read[ref] = why
+                    continue
+                per = [revs]
+            else:
+                per = [revisions_of(reg, split_ref(ref)[1], d) for d in ds]
             named = set().union(*per) - {""}
             unread = sum(1 for r in per if not r or "" in r)   # no attestation, or one naming no theOrg commit
             if unread:
@@ -692,8 +722,13 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins:
           f"images, each read by its registry digest)")
     for p in pins:
         c = pin_commit(p)
-        print(f"  {image_repo(p)} is pinned in compose.yml at theOrg observability {c} (its provenance says so "
-              f"too): {'the same commit' if c == rev else 'another commit than the others'}")
+        if p in not_read:
+            print(f"  WARNING: {image_name(p)}: its provenance cannot be read: {not_read[p]}. The run goes on: "
+                  f"compose.yml pins its digest, and {spec['host']} already has the image by it. If the registry lost "
+                  f"it, {spec['host']}'s copy is the only one")
+        print(f"  {image_repo(p)} is pinned in compose.yml at theOrg observability {c} "
+              f"({'not confirmed: the WARNING above' if p in not_read else 'its provenance says so too'}): "
+              f"{'the same commit' if c == rev else 'another commit than the others'}")
     return rev
 
 
@@ -882,7 +917,8 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
           f"{' (= ' + tag[:12] + ')' if tag != 'latest' else ''}, source on {origin('https://' + registry)[0]}")
     for p in pins:
         print(f"   pinned in compose.yml, so not of that tag and not part of R: {p}: d06 must list exactly this, have "
-              f"it by this digest, and its provenance must name the commit in the tag")
+              f"it by this digest, and its provenance must name the commit in the tag"
+              + (" (one that cannot be read: a WARNING, the run goes on)" if installed else ""))
     print(f"3. git fetch origin in {THEORG_CLONE}; R and TOOL_REV {TOOL_REV[:12]} on its origin/main"
           f"{' (each pin too)' if pins else ''}; "
           f"scripts/{{{','.join(TOOL_FILES)}}} the same at R as at TOOL_REV; git show "
@@ -938,7 +974,7 @@ def main(argv: list[str] | None = None) -> int:
             build_host.step("images")
             pulled = images(spec, tag, registry, pins)
             build_host.step("revision")
-            rev = stack_revision(spec, tag, registry, pulled, pins)
+            rev = stack_revision(spec, tag, registry, pulled, pins, args.installed)
             build_host.step("tool check")
             check_tool(rev, pins)
             print(f"R = {rev} (theOrg observability, on origin/main; the minting tool there is the same as "
@@ -950,7 +986,7 @@ def main(argv: list[str] | None = None) -> int:
             build_host.step("images")
             pulled = images(spec, tag, registry, pins)
             build_host.step("revision")
-            rev = stack_revision(spec, tag, registry, pulled, pins)
+            rev = stack_revision(spec, tag, registry, pulled, pins, args.installed)
             build_host.step("tool")
             unpack_tool(rev, pins, tool_dir)
             build_host.step("holder images: add")

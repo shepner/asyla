@@ -463,8 +463,9 @@ def main_cases() -> list[bool]:
             raise answer
         return answer
 
-    def fake_revision(spec, tag, registry, pulled, pins):
+    def fake_revision(spec, tag, registry, pulled, pins, installed):
         seen.setdefault("order", []).append("revision")
+        seen["revision_installed"] = installed
         if seen.get("revision_stop"):
             raise dr.Stop(seen["revision_stop"])
         return REV
@@ -576,6 +577,7 @@ def main_cases() -> list[bool]:
         out.append(check("revision only: images, revision, the tool check; prints R; no hub token, no tool written, "
                          "no mint, no start, no verify; exit 0",
                          rc == 0 and seen.get("order") == ["images gitea.asyla.org", "revision", f"check {REV}"]
+                         and seen.get("revision_installed") is False
                          and seen.get("pins") == pin   # so the pin's commit is checked too; d05 and image-id: not at all
                          and "hub" not in seen and "argv" not in seen and "verify" not in seen
                          and f"R = {REV}" in printed and "nothing minted, nothing started" in printed
@@ -605,12 +607,14 @@ def main_cases() -> list[bool]:
                          rc == 0 and seen.get("order") == ["installed gitea.asyla.org", "revision", f"tool {REV}", *BEFORE,
                                                            "mint", *AFTER]
                          and argv[3:5] == ["--token-role", "observability-d06"]
+                         and seen.get("revision_installed") is True   # a pin that cannot be read: a WARNING
                          and seen.get("verify") == ("d06", f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify"),
                          repr((rc, seen, printed))))
         seen.clear()
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--installed", "--revision-only"])))
         out.append(check("installed with revision only: no pull, then the revision and the tool check; nothing minted",
                          rc == 0 and seen.get("order") == ["installed gitea.asyla.org", "revision", f"check {REV}"]
+                         and seen.get("revision_installed") is True
                          and "argv" not in seen and "hub" not in seen and f"R = {REV}" in printed,
                          repr((rc, seen, printed))))
         seen.clear()
@@ -937,13 +941,13 @@ def registry_cases() -> list[bool]:
     out = []
     good = {n: [(SOURCE, REV)] for n in NAMES}
 
-    def read(reg, tag="latest", missing="", digests_out=None, pulled=None, pins=()):
+    def read(reg, tag="latest", missing="", digests_out=None, pulled=None, pins=(), installed=False):
         dr.http_get = reg
         text = reg.digests_out(missing) if digests_out is None else digests_out
         bh.ssh = lambda target, cmd, **kw: Done(0, text)
         try:
             return quiet(lambda: with_pull_env(lambda: dr.stack_revision(
-                SPEC, tag, REG, reg.pulled() if pulled is None else pulled, list(pins))))
+                SPEC, tag, REG, reg.pulled() if pulled is None else pulled, list(pins), installed)))
         finally:
             dr.http_get, bh.ssh = _no_contact, _no_contact
 
@@ -1085,6 +1089,42 @@ def registry_cases() -> list[bool]:
              with_pin(built, names={**good, "vector": [(SOURCE, "b" * 40)]}))):
         out.append(stopped(f"pin: {name} stops, nothing minted", needle, r, **kw))
         out.append(stopped(f"pin: {name}: and says so", "nothing minted", r, **kw))
+        out.append(stopped(f"pin: {name}: stops with --installed too", needle, r, **kw, installed=True))
+
+    # A pinned image whose provenance cannot be read: a Stop, with --installed a WARNING. Never for an
+    # image that follows the tag.
+    def failing(r, part: str, answer):
+        """R, but a URL with PART in it gets ANSWER (an exception is raised)."""
+        def get(url, headers):
+            if part not in url:
+                return r(url, headers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return get
+
+    r, kw = with_pin(built)
+    page = r._put(b"<html>")   # an index that hashes to its digest and is no index
+    page_kw = {k: v.replace(r.index[COLLECTOR][0], page) if isinstance(v, str)
+               else [x.replace(r.index[COLLECTOR][0], page) for x in v] for k, v in kw.items()}
+    mine, loki = (f"observability-{n}/" for n in (COLLECTOR, "loki"))
+    for name, part, answer, why, kw in (
+            ("the registry no longer has it", "manifests/", (404, {}, b""), "HTTP 404", kw),
+            ("the registry lost its provenance blob", "blobs/", (404, {}, b""), "HTTP 404", kw),
+            ("the registry does not answer for it", "manifests/", dr.Stop(f"{REG}: timed out; nothing minted"), "timed out", kw),
+            ("other bytes than its digest", "manifests/", (200, {}, b"<html>"), "does not hash to its digest", kw),
+            ("an answer that is not understood", "manifests/", (200, {}, b"<html>"), "not understood", page_kw)):
+        reg = failing(r, mine + part, answer)
+        out.append(stopped(f"pin not read: {name}: stops without --installed, nothing minted", why, reg, **kw))
+        rev, printed = read(reg, **kw, installed=True)
+        warnings = [ln for ln in printed.splitlines() if "WARNING" in ln and "its provenance cannot be read" in ln]
+        out.append(check(f"pin not read: {name}: with --installed one WARNING names the image and why, and R is the others'",
+                         rev == REV and len(warnings) == 1 and f"observability-{COLLECTOR}:{PIN_REV}: " in warnings[0]
+                         and why in warnings[0] and "nothing minted" not in printed
+                         and "not confirmed" in printed and "says so too" not in printed, repr((rev, printed))))
+        if kw is not page_kw:   # (an index of the tag that is not understood: above)
+            out.append(stopped(f"pin not read: {name}: an image of the tag stops with --installed too, nothing minted", why,
+                               failing(r, loki + part, answer), **kw, installed=True))
     return out
 
 
