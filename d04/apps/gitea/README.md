@@ -65,15 +65,17 @@ Three package cleanup rules, turned on 2026-11-04 with the operator's approval, 
 theOrg's keep pattern, the whole field:
 
 ```text
-(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|hostid-[0-9]{8}(\.[0-9]+)?)
+(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|hostid-[0-9]{8}(\.[0-9]+)?)
 ```
 
 - **Keep pattern:** `aa1af97a` and `beff7c55...-20261126` (d06) and `d706369c` (d05) are the tags
   pinned on 2026-11-26, when the operator set them (asyla #1508). `10b25f39` is d05's pin since
   2026-12-01, in place of `d706369c`. `hostid-[0-9]{8}(\.[0-9]+)?` is every release of theOrg's
   `workload-identity-hostid` image, which hosts pin by digest and which has no `latest` (asyla
-  #1745; theOrg workload-identity `DEPLOY.md`, "Images"). Until the operator adds the last two to
-  the rule, `gitea.sh verify` warns for theOrg and still passes.
+  #1745; theOrg workload-identity `DEPLOY.md`, "Images"). `19012224` is the theOrg observability
+  commit of the emporia-collector image that d06 pins by digest (asyla #1811). The pattern sees the
+  tag only, so it keeps that commit's other observability images too. Until the operator adds
+  `19012224` to the rule, `gitea.sh verify` warns for theOrg and still passes.
   - Gitea matches it, ignoring case, against the whole version (tag) and not the image's name,
     because "Match full name" is off: turn that on and it matches nothing
     ([cleanup.go](https://github.com/go-gitea/gitea/blob/146cc3eec57174711eac0e0a0c7b38670c6e3922/services/packages/cleanup/cleanup.go#L61-L68)).
@@ -81,8 +83,13 @@ theOrg's keep pattern, the whole field:
     only to the first and last alternative
     ([package_cleanup_rule.go](https://github.com/go-gitea/gitea/blob/146cc3eec57174711eac0e0a0c7b38670c6e3922/models/packages/package_cleanup_rule.go#L46-L52)).
   - A tag that a host pins and that is neither here nor `latest` is deleted once it is 7 days old.
-    On a re-pin, add the new tag to the rule, here and in `gitea.sh` (`GITEA_THEORG_KEEP_PATTERN`),
-    before the old one goes.
+    A pin by digest needs its tag here as well: once no tag has that digest, it goes too (inference
+    from "Always kept" below, not tried). On a re-pin, add the new tag to the rule, here, in `gitea.sh`
+    (`GITEA_THEORG_KEEP_PATTERN`) and in `scripts/tests/test_gitea_verify.sh` (`PINS`), before the
+    old one goes.
+  - In the web page, replace the whole field with the block above: `verify` compares the text, so
+    the same alternatives in another order warn too. First look that the field has no alternative
+    that the block lacks.
 - **Set in the web UI only:** Gitea 1.27.3 has no REST API for cleanup rules (org Settings →
   Packages → Cleanup rules, `/org/<owner>/settings/packages/rules`). Don't open theOrg's Preview
   page: on 2026-11-04 it held the database for 207 s and Gitea's health check failed meanwhile.

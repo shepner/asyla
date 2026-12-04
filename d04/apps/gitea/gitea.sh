@@ -207,7 +207,7 @@ GITEA_CLEANUP_OWNERS="theOrg asyla personal"
 # theOrg's "Keep versions matching" (README, "Keep pattern"): the tags d05 and d06 pin, and every
 # release of theOrg's hostid image. The other owners' is empty. The outer parentheses are needed:
 # Gitea matches \A<pattern>\z. No single quote in it: it goes into a SQL string.
-GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|hostid-[0-9]{8}(\.[0-9]+)?)'
+GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|hostid-[0-9]{8}(\.[0-9]+)?)'
 
 gitea_sql_ro() {
   docker exec -u git gitea sqlite3 -readonly -cmd ".timeout 5000" /data/gitea/gitea.db "$1"
