@@ -1688,6 +1688,222 @@ def prometheus_files_cases() -> list[bool]:
     return out
 
 
+# spiffe_cases' docker: every call on one line of $STUB/calls, in order. $STUB/config is the resolved
+# compose file as JSON; $STUB/images is {reference: {"id": ..., "repo_digests": [...]}}, the images
+# on the host (a pull adds none); $STUB/volume is there when the socket volume is. What is absent
+# answers as Docker does: an empty line, then exit 1.
+SPIFFE_DOCKER = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+stub, a = Path(os.environ["STUB"]), sys.argv[1:]
+with open(stub / "calls", "a") as f:
+    f.write(" ".join(a) + "\n")
+conf, images = json.loads((stub / "config").read_text()), json.loads((stub / "images").read_text())
+volume = stub / "volume"
+if a[0] == "compose":
+    if a[-2:] == ["config", "--images"]:
+        print("\n".join(sorted({s["image"] for s in conf["services"].values()})))
+    elif a[-2:] == ["config", "--services"]:
+        print("\n".join(conf["services"]))
+    elif a[-3:] == ["config", "--format", "json"]:
+        print(json.dumps(conf))
+elif a[:2] == ["image", "inspect"]:
+    if a[-1] not in images:
+        print()
+        sys.exit("Error: No such image: " + a[-1])
+    if "{{.Id}}" in a:
+        print(images[a[-1]]["id"])
+    elif any("RepoDigests" in x for x in a):
+        print("\n".join(images[a[-1]]["repo_digests"]) + "\n")
+elif a[:2] == ["network", "inspect"] and "-f" in a:
+    print("true")
+elif a[:2] == ["volume", "inspect"]:
+    if not volume.exists():
+        sys.exit("Error: no such volume")
+elif a[:2] == ["volume", "create"]:
+    volume.write_text(a[-1])
+'''
+
+# check_tokened's contacts, stubbed: only emporia-collector has a container, started at epoch 1000;
+# curl answers each query with $LOGIN, $FAILURE or $CHANNELS (empty: no series) and records it.
+EMPORIA_STUBS = r'''
+VERIFY_WAIT_S=0 SCRAPE_GRACE_S=0 ALERT_EMAIL_TO="" ALERT_WATCHDOG_PING=""
+info() { echo "[INFO] $*"; }
+service_state() { if [ "$1" = emporia-collector ]; then echo "running healthy"; else echo missing; fi; }
+started_at() { echo 1000.000; }
+curl() {
+  local v=""
+  printf '%s\n' "${*: -1}" >> "$STUB/queries"
+  case "${*: -1}" in
+    *login_current*'mode="spiffe"'*) v="$LOGIN" ;;
+    *openbao_failure*) v="$FAILURE" ;;
+    *emporia_channel_info*) v="$CHANNELS" ;;
+  esac
+  if [ -z "$v" ]; then echo '{"data":{"result":[]}}'; else echo "{\"data\":{\"result\":[{\"value\":[0,\"$v\"]}]}}"; fi
+}
+'''
+
+
+def spiffe_cases() -> list[bool]:
+    """emporia-collector's SPIFFE identity (asyla #1811): its compose block and pin; `images`,
+    `digests`, `image-id` and `up`, each run whole with docker and hostname fakes on PATH; and
+    verify's reading of it, check_tokened run offline."""
+    import json
+    import re
+    compose = (dr.HERE / "compose.yml").read_text()
+    script = dr.HERE / "observability.sh"
+    sh = script.read_text()
+    svc, vol, registry = "emporia-collector", "workload-identity-agent-socket", "gitea.asyla.org"
+    names = re.findall(r"^  ([a-z-]+):$", compose.split("\nvolumes:\n")[0], re.M)
+    blocks = {s: service_block(compose, s) for s in names}
+    block = blocks[svc]
+    ref = {s: next(ln.removeprefix("image: ") for ln in b if ln.startswith("image: ")) for s, b in blocks.items()}
+    pin = ref[svc]
+    m = re.fullmatch(re.escape(f"{registry}/theorg/observability-{svc}") + r":([0-9a-f]{40})@(sha256:[0-9a-f]{64})", pin)
+    spiffe = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())
+    holders = [h for h in spiffe["holders"] if (h["host"], h["stack"], h["service"]) == ("d06", "observability", svc)]
+    readers, replica = shell_words(sh, "VAULT_READERS"), shell_words(sh, "REPLICA_SERVICES")
+    out = [
+        check("spiffe: the image is pinned, repo:<40-hex commit>@sha256:<64 hex>", bool(m), pin),
+        check("spiffe: the pin is written in one place in the app's folder, compose.yml",
+              bool(m) and [(p.name, p.read_text().count(m.group(i))) for i in (1, 2) for p in sorted(dr.HERE.iterdir())
+                           if p.is_file() and m.group(i) in p.read_text()] == [("compose.yml", 1)] * 2),
+        check("spiffe: every other theOrg image follows OBSERVABILITY_TAG",
+              all(r.endswith(":${OBSERVABILITY_TAG:?}") and "@" not in r for s, r in ref.items()
+                  if s != svc and r.startswith(f"{registry}/"))
+              and sum(r.startswith(f"{registry}/theorg/") for r in ref.values()) > 2, repr(ref)),
+        check("spiffe: it signs in by spiffe with its own role in spiffe-roles.json, and has no wrapped token",
+              "OPENBAO_IDENTITY: spiffe" in block and len(holders) == 1
+              and f"OPENBAO_SPIFFE_ROLE: {holders[0]['role']}" in block and holders[0]["role"] in spiffe["roles"]["spiffe"]
+              and not any("WRAPPED_TOKEN" in ln for ln in block), repr((block, holders))),
+        check("spiffe: it alone mounts the agent's socket directory, read-only, from the external volume",
+              [s for s, b in blocks.items() if any(vol in ln for ln in b)] == [svc]
+              and f"- {vol}:/run/spire/agent/public:ro" in block
+              and f"\n  {vol}:\n    external: true\n" in compose.split("\nvolumes:\n")[1].split("\nnetworks:\n")[0]
+              and shell_words(sh, "SOCKET_VOLUME") == [vol], repr(block)),
+        check("spiffe: its health check asks /healthz", any(ln.startswith("test: ") and "/healthz'" in ln for ln in block)
+              and not any("/metrics" in ln for ln in block), repr(block)),
+        check("spiffe: no vault reader and no replica service", bool(readers) and svc not in readers + replica,
+              repr((readers, replica))),
+    ]
+    apps = [a["name"] for a in bh.load_spec("d06")["app"]]
+    out.append(check("spiffe: d06/host.toml has workload-identity-agent before observability",
+                     apps.index("workload-identity-agent") < apps.index("observability"), repr(apps)))
+
+    real = {s: r.replace("${OBSERVABILITY_TAG:?}", "latest") for s, r in ref.items()}
+    conf = {"services": {s: {"image": r} for s, r in real.items()}}
+    here = {r: {"id": digest("id", r), "repo_digests": []} for r in real.values()}
+    up_vol, up_env = ["volume inspect " + vol], {v: "" for v in token_vars(sh).values()}
+
+    def run(*args: str, host: str = "d06", images: dict = here, volume: bool = True,
+            pull: str = PULL, **env: str) -> tuple[int, str, str, list[str], bool]:
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d)
+            (stub / "bin").mkdir()
+            for name, body in {"docker": SPIFFE_DOCKER, "hostname": f"#!/bin/sh\necho {host}\n"}.items():
+                (stub / "bin" / name).write_text(body)
+                (stub / "bin" / name).chmod(0o755)
+            (stub / "config").write_text(json.dumps(conf))
+            (stub / "images").write_text(json.dumps(images))
+            if volume:
+                (stub / "volume").write_text("")
+            p = REAL_RUN(["bash", str(script), *args], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                         env={"PATH": f"{stub / 'bin'}:{os.environ['PATH']}", "HOME": d, "STUB": d,
+                              "DOCKER_DL": str(stub / "dl"), "OBSERVABILITY_REGISTRY_PULL_TOKEN": pull, **env})
+            calls = (stub / "calls").read_text().splitlines() if (stub / "calls").exists() else []
+            return p.returncode, p.stdout, p.stderr, calls, (stub / "volume").exists()
+
+    # images: a pinned one only when it is absent; every `latest` one each time.
+    latest = sorted({r for r in real.values() if r.startswith(f"{registry}/theorg/") and r != pin})
+    for name, images, want in (("is not pulled when it is here", here, latest),
+                               ("is pulled when it is absent", {r: i for r, i in here.items() if r != pin},
+                                sorted([*latest, pin]))):
+        rc, so, se, calls, _ = run("images", images=images)
+        pulled = sorted(c.removeprefix("pull --quiet ") for c in calls if c.startswith("pull "))
+        out.append(check(f"spiffe images: the pinned image {name}; each latest one is; all are listed",
+                         rc == 0 and pulled == want and so.split() == sorted(set(real.values())), repr((rc, pulled, so, se))))
+
+    # digests: REF as compose.yml has it, with the digests of its own repository only.
+    repo, pinned = pin.split("@")[0].rsplit(":", 1)[0], pin.split("@")[1]
+    loki = real["loki"]
+    other, lokis = digest("other"), digest("loki")
+    rc, so, se, calls, _ = run("digests", pull="", images={
+        pin: {"id": digest("id"), "repo_digests": [f"elsewhere.example/theorg/x@{other}", f"{repo}@{pinned}", f"{repo}-two@{other}"]},
+        loki: {"id": digest("id2"), "repo_digests": [f"{loki.rsplit(':', 1)[0]}@{lokis}"]}})
+    lines = so.splitlines()
+    out.append(check("spiffe digests: repo:tag@sha256 gives its repository's digest, not another repository's; a "
+                     "latest one its own; an absent one -; no pull",
+                     rc == 0 and f"{pin} {pinned}" in lines and f"{loki} {lokis}" in lines and f"{real['vector']} -" in lines
+                     and len(lines) == len(set(real.values())) and not any("pull" in c for c in calls), repr((rc, so, se))))
+
+    # image-id: one line, or exit 1 (never 2, an older script's answer) with a line on stderr.
+    rc, so, se, calls, _ = run("image-id", svc, pull="")
+    out.append(check("spiffe image-id: the id of exactly compose's reference, one line, no pull, no token",
+                     rc == 0 and so == here[pin]["id"] + "\n" and se == ""
+                     and [c for c in calls if not c.startswith("compose ")] == [f"image inspect -f {{{{.Id}}}} {pin}"]
+                     and not any(c.endswith(("pull", "up")) for c in calls), repr((rc, so, se, calls))))
+    for name, args, images, needle in (
+            ("an unknown service", ["no-such"], here, "compose.yml has no service no-such"),
+            ("an absent image", [svc], {}, f"no image {pin} on this host"),
+            ("an id of another form", [svc], {pin: {"id": "sha256:12", "repo_digests": []}}, f"no image {pin} on this host"),
+            ("no service", [], here, "takes one service name"),
+            ("two services", [svc, "loki"], here, "takes one service name")):
+        rc, so, se, calls, _ = run("image-id", *args, images=images, pull="")
+        out.append(check(f"spiffe image-id: {name} is exit 1 with one line, nothing on stdout",
+                         rc == 1 and so == "" and needle in se and se.count("\n") == 1
+                         and not any(c.startswith("pull") for c in calls), repr((rc, so, se, calls))))
+    rc, so, se, _, _ = run("no-such-switch")
+    out.append(check("spiffe image-id: an unknown switch is still exit 2 with the usage, which names image-id",
+                     rc == 2 and "image-id <service>" in se, repr((rc, se[:200]))))
+
+    # up: no token at all still starts the collector; the volume first, and only when it is absent.
+    for name, volume, want in (("absent: made before the start", False, [*up_vol, "volume create " + vol]),
+                               ("here: left as it is", True, up_vol)):
+        rc, so, se, calls, there = run("up", volume=volume, **up_env)
+        ups = [i for i, c in enumerate(calls) if " up -d " in c]
+        vols = [i for i, c in enumerate(calls) if c.startswith("volume ")]
+        started = calls[ups[0]].split("--remove-orphans ")[1].split() if ups else []
+        out.append(check(f"spiffe up: the volume {name}", rc == 0 and [calls[i] for i in vols] == want and there
+                         and len(ups) == 1 and max(vols) < ups[0], repr((rc, calls, se))))
+        out.append(check("spiffe up: with no wrapped token it starts emporia-collector and every service but the "
+                         f"vault readers (volume {name.split(':')[0]})",
+                         svc in started and sorted(started) == sorted(set(names) - set(readers)), repr(started)))
+    rc, so, se, calls, there = run("up", host="test01", volume=False, **up_env)
+    out.append(check("spiffe up: a replica makes no volume and starts no collector",
+                     rc == 0 and not there and not any(c.startswith("volume ") for c in calls)
+                     and [c.split("--remove-orphans ")[1].split() for c in calls if " up -d " in c] == [replica],
+                     repr((rc, calls, se))))
+
+    # verify: signed in by SPIFFE, no failure and the channels, all from samples after the start.
+    funcs = "\n".join(shell_function(sh, n) for n in ("prom_values", "fresh", "emporia_held", "wait_reading", "check_tokened"))
+    want_re = re.search(r"^EMPORIA_WANT='.*'$", sh, re.M)
+
+    def held(login: str, failure: str, channels: str) -> tuple[int, str, str, list[str]]:
+        with tempfile.TemporaryDirectory() as stub:
+            p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{want_re and want_re.group(0)}\n{EMPORIA_STUBS}\n{funcs}\ncheck_tokened"],
+                         env={"PATH": os.environ["PATH"], "STUB": stub, "LOGIN": login, "FAILURE": failure,
+                              "CHANNELS": channels}, capture_output=True, text=True, timeout=60)
+            return p.returncode, p.stdout, p.stderr, Path(stub, "queries").read_text().splitlines()
+
+    rc, so, se, queries = held("1", "0", "17")
+    login_q = 'emporia_collector_openbao_login_current{job="emporia",mode="spiffe"}'
+    out.append(check("spiffe verify: login 1, no failure and channels pass; each reading is from after the start",
+                     rc == 0 and "openbao_login=1 openbao_failure=0 channel_info=17" in so and len(queries) == 3
+                     and all("> 1000.000)" in q for q in queries)
+                     and any(q == f"query=sum({login_q} and timestamp({login_q}) > 1000.000)" for q in queries),
+                     repr((rc, so, se, queries))))
+    for name, vals, got in (
+            ("login 0", ("0", "0", "17"), "openbao_login=0 openbao_failure=0 channel_info=17"),
+            ("no login series (a collector that does not sign in by SPIFFE)", ("", "0", "17"), "openbao_login=none"),
+            ("a failure", ("1", "1", "17"), "openbao_failure=1"),
+            ("no failure series", ("1", "", "17"), "openbao_failure=none"),
+            ("no channels", ("1", "0", ""), "channel_info=none")):
+        rc, so, se, _ = held(*vals)
+        out.append(check(f"spiffe verify: {name} fails", rc == 1 and got in se and "[ERROR] emporia-collector" in se,
+                         repr((rc, so, se))))
+    return out
+
+
 with tempfile.TemporaryDirectory() as d:
     sh = Path(d) / "observability.sh"
     sh.write_text(f'x=1\nOBSERVABILITY_TAG="${{OBSERVABILITY_TAG_OVERRIDE:-{TAG}}}"\n')
@@ -1740,6 +1956,7 @@ results = [
     *service_state_cases(),
     *stack_targets_cases(),
     *prometheus_files_cases(),
+    *spiffe_cases(),
     check("start: --only apps, or late for an after_external app",
           dr.start_argv(SPEC)[4:6] == ["--only", "apps"]
           and dr.start_argv({**SPEC, "app": [{**SPEC["app"][0], "after_external": True}]})[4:6] == ["--only", "late"]),
