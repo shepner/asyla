@@ -70,12 +70,17 @@ origin/main and the TOOL_REV check), prints R and exits 0 (1 on any stop): no hu
 minted, nothing started, d05 not contacted.
 
 --installed (with a run or --revision-only) replaces step 1's pull with the images d06 already has:
-`observability.sh digests` alone, each theOrg image of the tag this repo's script names (or its pin)
-and each with a registry digest (one never pulled has none: stop, nothing minted). Steps 3 and 5-7
-are unchanged, and `up` never pulls while a wrapped token is in its environment, so the stack
-starts again on exactly the images it ran: new tokens, no update. host-maintenance's heal uses it
-after a reboot leaves the tokened services on spent tokens (README, Restart behaviour); an update
-stays a run without it. The heal brings the alerts back, which must not wait for one image or d05:
+`observability.sh digests` alone, each theOrg image of the tag this repo's script names and each with
+a registry digest (one never pulled has none: stop, nothing minted). Steps 3, 5 and 6 are unchanged,
+and `up` never pulls while a wrapped token is in its environment, so the stack starts again on
+exactly the images it ran: new tokens, no update. host-maintenance's heal uses it after a reboot
+leaves the tokened services on spent tokens (README, Restart behaviour); an update stays a run
+without it. The heal brings the alerts back, which must not wait for a SPIFFE holder, its pinned
+image or d05. It starts the holder if it can, and never waits for it or fails because of it:
+- step 1: a pinned image that d06 does not hold (not listed, at `latest`, at another pin, or not
+  pulled: between the merge of a new pin and its deploy) is a WARNING that says which, and the run
+  goes on without it: no part in steps 2 and 3, and steps 4 and 8 are skipped for its holder. It
+  needs a deploy without --installed.
 - step 2: a pinned image whose provenance cannot be read (gone from the registry, not reachable, an
   answer that is not understood) is a WARNING that names it, and the run goes on. Nothing new is
   trusted: its digest is in this repo's compose.yml, and d06 has the image by it. A provenance that
@@ -83,6 +88,10 @@ stays a run without it. The heal brings the alerts back, which must not wait for
   commit is not on origin/main. The images that follow the tag are read as ever.
 - steps 4 and 8: every failure is a WARNING and the run goes on. A holder whose `add` failed gets no
   `only`.
+- step 7: `verify` gets OBSERVABILITY_HEAL=1: it warns about a holder and fails for everything else.
+  With a scripts tree on d06 older than that, a heal brings the tokens back but may be reported as
+  failed: the old `up` leaves the collector alone without its token, and the old `verify` fails while
+  it loops.
 
 Off the workstation (host-maintenance's redeploy job, in its runner container), from this
 script's environment; unset, everything is as above:
@@ -162,6 +171,7 @@ TAG_LINE = re.compile(r'^OBSERVABILITY_TAG="\$\{OBSERVABILITY_TAG_OVERRIDE:-([0-
 REGISTRY_LINE = re.compile(r'^REGISTRY="([a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?)"$', re.M)
 THEORG_REF = re.compile(r"(^|/)theorg/", re.I)   # an image reference of theOrg's
 IMAGE_LINE = re.compile(r"^\s+image:\s*[\"']?([^\s\"'#]+)", re.M)   # a service's image in compose.yml
+SERVICE_LINE = re.compile(r"^  ([a-z0-9][a-z0-9_.-]*):\s*(?:#.*)?$")      # a service's name in compose.yml
 PIN_REF = re.compile(r"[^\s@]+:([0-9a-f]{40})@(sha256:[0-9a-f]{64})")   # a pin: the theOrg commit, the index digest
 IMAGES_TIMEOUT = 1800   # s: `images` pulls every theOrg image
 DIGESTS_TIMEOUT = 120   # s: `digests` reads the local images only
@@ -264,6 +274,17 @@ def compose_pins(compose: Path, registry: str) -> list[str]:
         if not PIN_REF.fullmatch(r) or split_ref(r)[0] != registry:
             raise Stop(f"{compose}: {r[:300]} is not {registry}/REPO:<40-hex commit>@sha256:<64 hex>; nothing minted")
     return pins
+
+
+def compose_images(compose: Path) -> dict[str, str]:
+    """{service: its image as this repo's compose.yml writes it}, for each service that has one."""
+    images, service = {}, ""
+    for line in compose.read_text().splitlines():
+        if m := SERVICE_LINE.match(line):
+            service = m[1]
+        elif service and (m := IMAGE_LINE.match(line)):
+            images[service] = m[1]
+    return images
 
 
 def pin_commit(pin: str) -> str:
@@ -450,22 +471,49 @@ def pull_images(spec: dict, tag: str, registry: str, pins: list[str]) -> list[st
 
 def installed_images(spec: dict, tag: str, registry: str, pins: list[str]) -> list[str]:
     """--installed: the theOrg images the host already has, with no pull (`observability.sh digests`,
-    no token). Each must be of TAG, or exactly one of PINS (the installed script is this repo's), and
-    carry a registry digest (one never pulled has none), else Stop before anything is minted. Returns
-    them, as pull_images does."""
+    no token). Each must be of TAG (the installed script is this repo's) and carry a registry digest
+    (one never pulled has none), else Stop before anything is minted. Each of PINS must be the only
+    image the host lists of its repository, and there by its digest; else a WARNING, and every image of
+    that repository is left out (docstring, --installed). Returns the others, as pull_images does."""
     host = spec["host"]
     digests = image_digests(spec, registry)
+    held = []
+    for p in pins:
+        why = pin_not_held(p, digests)
+        if not why:
+            held.append(p)
+            continue
+        print(f"  WARNING: {image_repo(p)}: {host} {why}, and compose.yml pins {image_name(p)}. The run goes on "
+              f"without it: it starts as {host} has it, if it can, and nothing here checks it. It needs a deploy "
+              "without --installed")
+        digests = {r: ds for r, ds in digests.items() if split_ref(r) != split_ref(p)}
     theorg = sorted(digests)
-    why = not_masters(host, theorg, tag, pins)
+    why = not_masters(host, theorg, tag, held)
     if why:
         raise Stop(f"{why}. Install master on {host}: {bootstrap_hint(host)}; then run this again")
     absent = [image_name(i) for i in theorg if not digests[i]]
     if absent:
         raise Stop(f"--installed: {host} has no pulled copy of {', '.join(absent)}; nothing minted. "
                    "Run without --installed (it pulls first)")
-    print(f"  {len(theorg) - len(pins)} theOrg image(s) of {tag[:12]}{pinned_text(pins)} already on {host}, "
+    print(f"  {len(theorg) - len(held)} theOrg image(s) of {tag[:12]}{pinned_text(held)} already on {host}, "
           "each with a registry digest (no pull)")
     return theorg
+
+
+def pin_not_held(pin: str, digests: dict[str, list[str]]) -> str:
+    """Why the host of DIGESTS (image_digests) does not hold PIN: "" when PIN is the only image it lists
+    of that repository and it has it by the pinned digest."""
+    others = sorted(r for r in digests if r != pin and split_ref(r) == split_ref(pin))
+    if others:
+        return "lists " + ", ".join(f"{'another pin, ' if '@' in r else ''}{image_name(r)}" for r in others)
+    if pin not in digests:
+        return "does not list it"
+    if not digests[pin]:
+        return "has no pulled copy of it"
+    digest = PIN_REF.fullmatch(pin)[2]
+    if digest not in digests[pin]:
+        return f"has it by {', '.join(d[:19] for d in digests[pin])}, not by the pinned {digest[:19]}"
+    return ""
 
 
 def image_name(ref: str) -> str:
@@ -660,14 +708,20 @@ def pin_revisions(reg: Registry, ref: str, digest: str, installed: bool) -> tupl
 
 
 def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins: list[str],
-                   installed: bool = False) -> str:
-    """The one theOrg observability commit every pulled theOrg image that follows TAG was built from
-    (docstring, step 2): `digests` must list the theOrg images `images` pulled (PULLED), all on
-    REGISTRY, and each digest's provenance must name exactly one commit, the same for all. A pinned
-    TAG must be that commit. An image of PINS is read by its pinned digest only, which the host must
-    have it by, and must be built from the commit in its own tag, whatever the others say. With
-    INSTALLED one whose provenance cannot be read is a WARNING (docstring, --installed)."""
+                   installed: bool = False) -> tuple[str, list[str]]:
+    """(R, the pins that hold). R is the one theOrg observability commit every pulled theOrg image that
+    follows TAG was built from (docstring, step 2): `digests` must list the theOrg images `images`
+    pulled (PULLED), all on REGISTRY, and each digest's provenance must name exactly one commit, the
+    same for all. A pinned TAG must be that commit. An image of PINS is read by its pinned digest only,
+    which the host must have it by, and must be built from the commit in its own tag, whatever the
+    others say. With INSTALLED one whose provenance cannot be read is a WARNING, and a pin that
+    installed_images left out of PULLED has no part here and is not in the answer (docstring,
+    --installed)."""
     digests = image_digests(spec, registry)
+    if installed:
+        repos = {split_ref(p) for p in pins}
+        digests = {r: ds for r, ds in digests.items() if r in pulled or split_ref(r) not in repos}
+        pins = [p for p in pins if p in pulled]
     # As sets: `images` names an image once per service (the three gateways share one image),
     # `digests` once per image.
     if sorted(digests) != sorted(set(pulled)):
@@ -729,7 +783,7 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins:
         print(f"  {image_repo(p)} is pinned in compose.yml at theOrg observability {c} "
               f"({'not confirmed: the WARNING above' if p in not_read else 'its provenance says so too'}): "
               f"{'the same commit' if c == rev else 'another commit than the others'}")
-    return rev
+    return rev, pins
 
 
 def holder_script() -> str:
@@ -779,12 +833,22 @@ def holder_image(how: str, spiffe_id: str, image: str) -> None:
         raise Stop(f"{what}: exit {r.returncode} (its lines are above)")
 
 
-def add_holder_images(spec: dict, installed: bool) -> dict[str, str]:
+def holders_not_held(images: dict[str, str], pins: list[str], held: list[str]) -> set[str]:
+    """The HOLDERS services whose image in compose.yml (IMAGES, compose_images) is one of PINS that is
+    not in HELD: the host does not have the image this repo pins."""
+    return {service for service, _ in HOLDERS if images.get(service) in set(pins) - set(held)}
+
+
+def add_holder_images(spec: dict, installed: bool, not_held: set[str]) -> dict[str, str]:
     """Step 4: {SPIFFE id: image id} of each holder whose image on the host is on d05's list and known
     to SPIRE. A failure is a Stop, nothing minted; with INSTALLED a WARNING, and the holder is not in
-    the answer."""
+    the answer. A service in NOT_HELD is skipped: its image is not the pinned one, so no id of it goes
+    to d05."""
     added = {}
     for service, spiffe_id in HOLDERS:
+        if service in not_held:
+            print(f"  {service}: skipped, because {spec['host']} does not have its pinned image (the WARNING above)")
+            continue
         try:
             image = holder_image_id(spec, service)
             print(f"  {service}: image {image} on {spec['host']}; {HOLDER_HOST} may give it {spiffe_id}")
@@ -792,8 +856,9 @@ def add_holder_images(spec: dict, installed: bool) -> dict[str, str]:
         except Stop as e:
             if not installed:
                 raise Stop(f"{e}; nothing minted, nothing started")
-            print(f"  WARNING: {service}: {e}. The run goes on: the alerts do not wait for {HOLDER_HOST}. {service} "
-                  f"gets its identity only if {HOLDER_HOST} already accepts its image")
+            print(f"  WARNING: {service}: {e}. The run goes on: the alerts do not wait for {HOLDER_HOST}. If "
+                  f"{HOLDER_HOST} lists images for {service}, it gets its identity only when this one is among them; "
+                  f"if {HOLDER_HOST} lists none, any image with its compose labels gets it")
             continue
         added[spiffe_id] = image
     return added
@@ -806,7 +871,7 @@ def only_holder_images(spec: dict, added: dict[str, str], installed: bool) -> No
     failed = []
     for service, spiffe_id in HOLDERS:
         if spiffe_id not in added:
-            print(f"  {service}: skipped, because the `add` before the start did not succeed (the WARNING above): "
+            print(f"  {service}: skipped, because the `add` before the start did not run or succeed (the WARNING above): "
                   f"{HOLDER_HOST}'s list stays as it is")
             continue
         try:
@@ -845,15 +910,16 @@ def run_start(argv: list[str], env: dict) -> tuple[int, bool]:
     return p.returncode, not said_error
 
 
-def verify_app(spec: dict, rev: str = "") -> None:
+def verify_app(spec: dict, rev: str = "", installed: bool = False) -> None:
     """The app's own verify on the host, as build_host.py's verify phase runs it (no token, its
     output shown as it comes), with OBSERVABILITY_REVISION=REV (a sha, not a secret) when given.
-    observability.sh verify waits for the services and the first scrapes, up to its VERIFY_WAIT_S
-    per wait."""
+    With INSTALLED also OBSERVABILITY_HEAL=1: it warns about a SPIFFE holder and fails for everything
+    else. observability.sh verify waits for the services and the first scrapes, up to its
+    VERIFY_WAIT_S per wait."""
     a, host = app_of(spec), spec["host"]
     if rev and not REVISION.fullmatch(rev):
         raise Stop(f"revision {rev[:12]!r} is not a 40-hex sha")
-    what = (f"OBSERVABILITY_REVISION={rev} " if rev else "") \
+    what = ("OBSERVABILITY_HEAL=1 " if installed else "") + (f"OBSERVABILITY_REVISION={rev} " if rev else "") \
         + f"{build_host.app_script(spec['apps_tree'], APP)} {' '.join(a['verify'])}"
     try:
         r = build_host.ssh(host, what, check=False, stream=True, timeout=VERIFY_TIMEOUT)
@@ -917,7 +983,9 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
           f"{' (= ' + tag[:12] + ')' if tag != 'latest' else ''}, source on {origin('https://' + registry)[0]}")
     for p in pins:
         print(f"   pinned in compose.yml, so not of that tag and not part of R: {p}: d06 must list exactly this, have "
-              f"it by this digest, and its provenance must name the commit in the tag"
+              f"it by this digest"
+              + (" (else a WARNING, and the run goes on without it: no steps 3, 4 and 8 for it)" if installed else "")
+              + ", and its provenance must name the commit in the tag"
               + (" (one that cannot be read: a WARNING, the run goes on)" if installed else ""))
     print(f"3. git fetch origin in {THEORG_CLONE}; R and TOOL_REV {TOOL_REV[:12]} on its origin/main"
           f"{' (each pin too)' if pins else ''}; "
@@ -938,8 +1006,9 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
     start = start_argv(spec)
     print(f"   then: {' '.join(['python3', str(Path(start[1]).relative_to(REPO))] + start[2:])}")
     print(f"   (observability.sh up gets {', '.join(e for _, e, _ in identities)} over SSH stdin)")
-    print(f"7. {spec['host']}: OBSERVABILITY_REVISION=R {script} "
-          f"{' '.join(app_of(spec).get('verify', []))} (no token); a failure exits 1")
+    print(f"7. {spec['host']}: {'OBSERVABILITY_HEAL=1 ' if installed else ''}OBSERVABILITY_REVISION=R {script} "
+          f"{' '.join(app_of(spec).get('verify', []))} (no token); a failure exits 1"
+          + (f" ({', '.join(s for s, _ in HOLDERS)}: a WARNING)" if installed and HOLDERS else ""))
     for _, spiffe_id in HOLDERS:
         print(f"8. {HOLDER_HOST}: {lock} only {spiffe_id} I (no token; at most {HOLDER_TIMEOUT['only']} s), after "
               f"a verify that passed{' and an `add` that did' if installed else ''}; a failure: {failure}")
@@ -962,6 +1031,7 @@ def main(argv: list[str] | None = None) -> int:
         tag = stack_tag(HERE / f"{APP}.sh")
         registry = stack_registry(HERE / f"{APP}.sh")
         pins = compose_pins(HERE / "compose.yml", registry)
+        images_of = compose_images(HERE / "compose.yml")
         show_plan(spec, tag, registry, pins, IDENTITIES, given is not None, args.installed)
         images = installed_images if args.installed else pull_images
         if args.dry_run:
@@ -974,9 +1044,9 @@ def main(argv: list[str] | None = None) -> int:
             build_host.step("images")
             pulled = images(spec, tag, registry, pins)
             build_host.step("revision")
-            rev = stack_revision(spec, tag, registry, pulled, pins, args.installed)
+            rev, held = stack_revision(spec, tag, registry, pulled, pins, args.installed)
             build_host.step("tool check")
-            check_tool(rev, pins)
+            check_tool(rev, held)
             print(f"R = {rev} (theOrg observability, on origin/main; the minting tool there is the same as "
                   f"at TOOL_REV {TOOL_REV[:12]})")
             print("REVISION ONLY: nothing minted, nothing started")
@@ -986,11 +1056,11 @@ def main(argv: list[str] | None = None) -> int:
             build_host.step("images")
             pulled = images(spec, tag, registry, pins)
             build_host.step("revision")
-            rev = stack_revision(spec, tag, registry, pulled, pins, args.installed)
+            rev, held = stack_revision(spec, tag, registry, pulled, pins, args.installed)
             build_host.step("tool")
-            unpack_tool(rev, pins, tool_dir)
+            unpack_tool(rev, held, tool_dir)
             build_host.step("holder images: add")
-            added = add_holder_images(spec, args.installed)
+            added = add_holder_images(spec, args.installed, holders_not_held(images_of, pins, held))
             build_host.step("mint and start")
             env = child_env(os.environ, given if given is not None else hub_sign_in(), spec)
             try:
@@ -1009,12 +1079,14 @@ def main(argv: list[str] | None = None) -> int:
                   f"recreated. On {host}, run `{script} status` and `{script} verify`")
             return rc
         build_host.step("verify")
-        verify_app(spec, rev)
+        verify_app(spec, rev, args.installed)
         build_host.step("holder images: only")
         only_holder_images(spec, added, args.installed)
         print(f"{APP} started on {host} with {len(IDENTITIES)} vault identities and {len(HOLDERS)} SPIFFE "
               f"holder(s) at theOrg observability {rev}"
-              + "".join(f" ({image_repo(p)} pinned at {pin_commit(p)[:12]})" for p in pins) + ", and verifies")
+              + "".join(f" ({image_repo(p)} pinned at {pin_commit(p)[:12]})" if p in held else
+                        f" ({image_repo(p)} not at its pin: the WARNING above)" for p in pins) + ", and verifies"
+              + (f" (a heal: {', '.join(s for s, _ in HOLDERS)} only warns)" if args.installed and HOLDERS else ""))
         return 0
     except (Stop, build_host.Fail) as e:
         print(f"stopped: {e}")

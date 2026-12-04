@@ -188,6 +188,11 @@ def verify_cases() -> list[bool]:
     out.append(check("verify: with the revision, OBSERVABILITY_REVISION=<sha> leads the command (not a secret)",
                      [c[1] for c in calls] == [f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify"], repr(calls)))
     calls.clear()
+    dr.verify_app(SPEC, REV, installed=True)
+    out.append(check("verify: with --installed, OBSERVABILITY_HEAL=1 too",
+                     [c[1] for c in calls] == [f"OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION={REV} {SCRIPT} verify"],
+                     repr(calls)))
+    calls.clear()
     out.append(stops("verify: a revision that is not 40 hex stops, nothing run", "not a 40-hex sha",
                      lambda: dr.verify_app(SPEC, "a; reboot")))
     out.append(check("verify: nothing ran for the bad revision", calls == [], repr(calls)))
@@ -391,7 +396,8 @@ def holder_main_cases(seen: dict, first: list[str]) -> list[bool]:
                              "and says why; exit 0",
                              rc == 0 and order == ["installed gitea.asyla.org", *first[1:], *reached, "mint", "verify"]
                              and "  WARNING: emporia-collector: " in printed and needle in printed
-                             and "emporia-collector: skipped, because the `add` before the start did not succeed" in printed
+                             and "emporia-collector: skipped, because the `add` before the start did not run or succeed" in printed
+                             and "if d05 lists none, any image with its compose labels gets it" in printed
                              and "and verifies" in printed, repr((rc, order, printed))))
     for name, (answer, needle) in failures.items():
         rc, printed, order = run(only=answer)
@@ -421,6 +427,7 @@ def holder_cases() -> list[bool]:
     table = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())["holders"]
     here = [(h["service"], h["spiffe_id"]) for h in table if (h["host"], h["stack"]) == ("d06", "observability")]
     compose = (dr.HERE / "compose.yml").read_text()
+    images = dr.compose_images(dr.HERE / "compose.yml")
     return [
         check("holders: each with its SPIFFE id as d05's spiffe-roles.json has it",
               bool(dr.HOLDERS) and set(dr.HOLDERS) <= set(here), repr((dr.HOLDERS, here))),
@@ -428,6 +435,13 @@ def holder_cases() -> list[bool]:
               len(dr.HOLDERS) == compose.count("\n      OPENBAO_IDENTITY: spiffe\n")
               and all("OPENBAO_IDENTITY: spiffe" in service_block(compose, s) for s, _ in dr.HOLDERS)
               and not {s for s, _ in dr.HOLDERS} & {c for c, _, _ in dr.IDENTITIES}),
+        check("holders: the services whose theOrg image compose.yml pins by digest are exactly these (a heal goes on "
+              "without a pinned image, so nothing else may have one)",
+              {s for s, i in dr.compose_images(dr.HERE / "compose.yml").items()
+               if i in dr.compose_pins(dr.HERE / "compose.yml", "gitea.asyla.org")} == {s for s, _ in dr.HOLDERS}),
+        check("holders: compose_images has every image: line of compose.yml, each under its own service",
+              len(images) == compose.count("\n    image: ") > 10
+              and all(f"image: {i}" in service_block(compose, s) for s, i in images.items()), repr(images)),
         check("holders: d05 and its app's script are in this repo",
               (REPO / dr.HOLDER_HOST / "host.toml").is_file()
               and (REPO / "d05/apps/workload-identity/workload-identity.sh").is_file()
@@ -468,7 +482,7 @@ def main_cases() -> list[bool]:
         seen["revision_installed"] = installed
         if seen.get("revision_stop"):
             raise dr.Stop(seen["revision_stop"])
-        return REV
+        return REV, pins
 
     def fake_check(rev, pins):
         seen.setdefault("order", []).append(f"check {rev}")
@@ -608,7 +622,8 @@ def main_cases() -> list[bool]:
                                                            "mint", *AFTER]
                          and argv[3:5] == ["--token-role", "observability-d06"]
                          and seen.get("revision_installed") is True   # a pin that cannot be read: a WARNING
-                         and seen.get("verify") == ("d06", f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify"),
+                         and seen.get("verify") == ("d06", f"OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION={REV} {SCRIPT} verify")
+                         and printed.strip().splitlines()[-1].endswith("and verifies (a heal: emporia-collector only warns)"),
                          repr((rc, seen, printed))))
         seen.clear()
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--installed", "--revision-only"])))
@@ -622,6 +637,8 @@ def main_cases() -> list[bool]:
         out.append(check("installed with dry run: the plan says no pull and reads digests first; runs nothing",
                          rc == 0 and not seen and "as installed (no pull)" in printed
                          and f"1. d06: {SCRIPT} digests (no token, no pull)" in printed
+                         and f"7. d06: OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION=R {SCRIPT} verify" in printed
+                         and "else a WARNING, and the run goes on without it" in printed
                          and f"{SCRIPT} images" not in printed, printed))
         seen.clear()
         out += given_token_main_cases(seen)
@@ -946,8 +963,10 @@ def registry_cases() -> list[bool]:
         text = reg.digests_out(missing) if digests_out is None else digests_out
         bh.ssh = lambda target, cmd, **kw: Done(0, text)
         try:
-            return quiet(lambda: with_pull_env(lambda: dr.stack_revision(
+            (rev, held), printed = quiet(lambda: with_pull_env(lambda: dr.stack_revision(
                 SPEC, tag, REG, reg.pulled() if pulled is None else pulled, list(pins), installed)))
+            assert held == list(pins), held   # every pin here is in PULLED (heal_cases has the others)
+            return rev, printed
         finally:
             dr.http_get, bh.ssh = _no_contact, _no_contact
 
@@ -1157,7 +1176,7 @@ def pin_cases() -> list[bool]:
     loki, d1 = f"{REG}/theorg/observability-loki:{TAG}", "sha256:" + "1" * 64
     other, old = PIN.replace("6" * 64, "8" * 64), f"{REG}/theorg/observability-{COLLECTOR}:{TAG}"
     for name, fn, line, hint in (("images", dr.pull_images, "{}\n", "Merge this change to master"),
-                                 ("installed", dr.installed_images, "{} " + d1 + "\n", "Install master on d06")):
+                                 ("installed", dr.installed_images, f"{{}} {d1} {PIN.split('@')[1]}\n", "Install master on d06")):
         def ask(*refs: str, pins: tuple = (PIN,), fn=fn, line=line):
             bh.ssh = lambda target, cmd, **kw: Done(0, "".join(line.format(r) for r in refs))
             try:
@@ -1174,9 +1193,140 @@ def pin_cases() -> list[bool]:
                                  ("a tree without the collector", (loki,), (PIN,)),
                                  ("a tree with a pin when this repo has none", (loki, PIN), ()),
                                  ("a tree with only the pin", (PIN,), (PIN,))):
+            if fn is dr.installed_images and pins and loki in refs:
+                got, printed = ask(*refs, pins=pins)   # a heal goes on without the collector (heal_cases)
+                out.append(check(f"pin: {name}: {what}: one WARNING, and only the images of the tag are taken",
+                                 got == [loki] and printed.count("WARNING") == 1 and "pinned in" not in printed,
+                                 repr((got, printed))))
+                continue
             for needle in ("scripts tree is not this repo's master; nothing minted", hint,
                            "build_host.py d06 build --only bootstrap --apply"):
                 out.append(stops(f"pin: {name}: {what} stops ({needle[:28]}...)", needle, lambda: ask(*refs, pins=pins)))
+    return out
+
+
+def heal_cases() -> list[bool]:
+    """main from d06's `digests` (and `images`) to the last line, only the contacts stood in for: in
+    each state of the pinned collector a heal (--installed) mints, starts and verifies without it, and a
+    deploy stops with nothing minted. A pin that is read and wrong, and any other image that is stale or
+    absent, stops both."""
+    out = []
+    repo = f"{REG}/theorg/observability-{COLLECTOR}"
+
+    def run(*args: str, listed=None, names: tuple = ("", ""), built: str = PIN_REV, off_main: str = "") -> dict:
+        """One run. LISTED: the collector's lines in d06's answer, from its pin and its digest (None: the
+        pin by its digest). NAMES: a replacement in the other images' lines. BUILT: the commit the
+        collector's provenance names. OFF_MAIN: a commit that is not on origin/main."""
+        reg = StandInRegistry({**{n: [(SOURCE, REV)] for n in NAMES}, COLLECTOR: [(SOURCE, built)]})
+        own = reg.index[COLLECTOR][0]
+        pin = f"{repo}:{PIN_REV}@{own}"
+        others = [ln for ln in reg.digests_out().splitlines() if not ln.startswith(repo)]
+        lines = [ln.replace(*names) if names[0] else ln for ln in others] \
+            + ([f"{pin} {own}"] if listed is None else listed(pin, own))
+        got = {"order": [], "git": [], "verify": ""}
+
+        def ssh(target, cmd, **kw):
+            step = next(w for w in ("digests", "images", "image-id", "holder-image add", "holder-image only", "verify")
+                        if w in cmd.split("sh ", 1)[1])
+            got["order"].append(step)
+            if step == "verify":
+                got["verify"] = cmd
+            return Done(0, {"digests": "\n".join(lines), "images": "\n".join(ln.split()[0] for ln in lines),
+                            "image-id": f"{IMAGE_ID}\n"}.get(step, ""))
+
+        def git(*a, check=True):
+            got["git"].append(a)
+            if a[0] == "merge-base":
+                return Done(1 if a[2] == off_main else 0)
+            return Done(0, "--token-role" if a[0] == "show" else "")
+
+        def start(argv, env):
+            got["order"].append("mint")
+            return 0, True
+
+        stand_ins = {"git": git, "run_start": start, "hub_sign_in": lambda: HUB_STAND_IN, "http_get": reg,
+                     "stack_tag": lambda script: "latest", "stack_registry": lambda script: REG,
+                     "compose_pins": lambda compose, registry: [pin],
+                     "compose_images": lambda compose: {"loki": f"{REG}/theorg/observability-loki:latest", COLLECTOR: pin}}
+        real = {n: getattr(dr, n) for n in stand_ins}
+        real_spec = bh.load_spec
+        try:
+            for n, f in stand_ins.items():
+                setattr(dr, n, f)
+            bh.load_spec, bh.ssh = lambda host: SPEC, ssh
+            got["rc"], got["printed"] = quiet(lambda: with_pull_env(lambda: dr.main(list(args))))
+        finally:
+            for n, f in real.items():
+                setattr(dr, n, f)
+            bh.load_spec, bh.ssh = real_spec, _no_contact
+        got["last"] = got["printed"].strip().splitlines()[-1]
+        got["warnings"] = [ln for ln in got["printed"].splitlines() if "WARNING: " in ln]
+        return got
+
+    holder = ["image-id", "holder-image add"]
+    g = run()
+    out.append(check("heal: a deploy with everything right: every step, the pin's commit checked, no OBSERVABILITY_HEAL",
+                     g["rc"] == 0 and g["order"] == ["images", "digests", *holder, "mint", "verify", "holder-image only"]
+                     and g["verify"] == f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify" and not g["warnings"]
+                     and ("merge-base", "--is-ancestor", PIN_REV, dr.MAIN) in g["git"] and "heal" not in g["last"], repr(g)))
+    g = run("--installed")
+    out.append(check("heal: with everything right: every step too, without the pull",
+                     g["rc"] == 0 and g["order"] == ["digests", "digests", *holder, "mint", "verify", "holder-image only"]
+                     and g["verify"] == f"OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION={REV} {SCRIPT} verify"
+                     and not g["warnings"] and ("merge-base", "--is-ancestor", PIN_REV, dr.MAIN) in g["git"], repr(g)))
+
+    old = f"{repo}:{'d' * 40}@{digest('old')}"   # another pin
+    states = {
+        "not listed by d06": (lambda pin, own: [], "d06 does not list it"),
+        "at latest": (lambda pin, own: [f"{repo}:latest {own}"], f"d06 lists observability-{COLLECTOR}:latest"),
+        "at another pin": (lambda pin, own: [f"{old} {digest('old')}"],
+                           f"d06 lists another pin, observability-{COLLECTOR}:{'d' * 40}"),
+        "at another pin that is not pulled": (lambda pin, own: [f"{old} -"], "d06 lists another pin, "),
+        "at the pin and another one": (lambda pin, own: [f"{pin} {own}", f"{old} {digest('old')}"], "d06 lists another pin, "),
+        "at the pin, with no digest": (lambda pin, own: [f"{pin} -"], "d06 has no pulled copy of it"),
+        "at the pin, by another digest": (lambda pin, own: [f"{pin} {digest('old')}"],
+                                          f"d06 has it by {digest('old')[:19]}, not by the pinned"),
+    }
+    for name, (listed, needle) in states.items():
+        g = run("--installed", listed=listed)
+        out.append(check(f"heal: the collector {name}: mints, starts and verifies (OBSERVABILITY_HEAL=1); exit 0",
+                         g["rc"] == 0 and g["order"] == ["digests", "digests", "mint", "verify"]
+                         and g["verify"] == f"OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION={REV} {SCRIPT} verify", repr(g)))
+        out.append(check(f"heal: the collector {name}: one WARNING names the case and what it needs",
+                         len(g["warnings"]) == 1 and f"WARNING: observability-{COLLECTOR}: {needle}" in g["warnings"][0]
+                         and f"pins observability-{COLLECTOR}:{PIN_REV}" in g["warnings"][0]
+                         and "needs a deploy without --installed" in g["warnings"][0], repr(g["warnings"])))
+        out.append(check(f"heal: the collector {name}: both holder steps are skipped and say so; the last line too",
+                         g["printed"].count(f"  {COLLECTOR}: skipped, because ") == 2
+                         and f"observability-{COLLECTOR} not at its pin: the WARNING above" in g["last"], g["printed"]))
+        out.append(check(f"heal: the collector {name}: R is the others' (9 images), the pin's commit is not asked for",
+                         f"theOrg observability revision {REV} (the provenance of the 9 pulled" in g["printed"]
+                         and not any(PIN_REV in a for a in g["git"]), repr((g["git"], g["printed"]))))
+        g = run("--installed", "--revision-only", listed=listed)
+        out.append(check(f"heal: the collector {name}: --revision-only --installed prints R, exit 0",
+                         g["rc"] == 0 and g["order"] == ["digests", "digests"] and f"R = {REV}" in g["printed"], repr(g)))
+        g = run(listed=listed)
+        out.append(check(f"heal: the collector {name}: a deploy stops, nothing minted, d05 not asked",
+                         g["rc"] == 1 and set(g["order"]) <= {"images", "digests"} and g["last"].startswith("stopped: ")
+                         and "nothing minted" in g["last"], repr(g)))
+
+    for args in ((), ("--installed",)):
+        mode = " ".join(args) or "a deploy"
+        for name, needle, kw in (
+                ("a pin whose provenance names another commit", "not from the commit in its tag", {"built": REV}),
+                ("a pin whose commit is not on origin/main", f"{PIN_REV[:12]} is not on origin/main", {"off_main": PIN_REV}),
+                ("R not on origin/main", f"R {REV[:12]} is not on origin/main", {"off_main": REV}),
+                ("another theOrg image of an old tag", "1 not of latest",
+                 {"names": ("observability-loki:latest", f"observability-loki:{'d' * 40}")}),
+                ("another theOrg image not pulled", "observability-loki:latest",
+                 {"names": (StandInRegistry({"loki": [(SOURCE, REV)]}).index["loki"][0], "-")})):
+            for state, listed in (("the collector right", None), ("the collector not listed", lambda pin, own: [])):
+                if listed and "a pin" in name:
+                    continue   # not read then
+                g = run(*args, listed=listed, **kw)
+                out.append(check(f"heal: {mode}: {name}, {state}: stops, nothing minted",
+                                 g["rc"] == 1 and "mint" not in g["order"] and "image-id" not in g["order"]
+                                 and (needle in g["last"] or (listed and not args)), repr(g)))
     return out
 
 
@@ -2239,6 +2389,7 @@ results = [
     *main_cases(),
     *holder_cases(),
     *pin_cases(),
+    *heal_cases(),
     *given_token_cases(),
     *digests_cases(),
     *installed_cases(),
