@@ -41,7 +41,7 @@ dr.http_get = _no_contact
 
 TAG = "f7579118fdac5d90101a5ec6698200ae2c9d836f"
 REV = "a" * 40   # a stand-in revision
-OBS_TOKENS = ["SCRAPE_PROXY_OPENBAO_WRAPPED_TOKEN", "EMPORIA_OPENBAO_WRAPPED_TOKEN", "ALERT_RELAY_OPENBAO_WRAPPED_TOKEN",
+OBS_TOKENS = ["SCRAPE_PROXY_OPENBAO_WRAPPED_TOKEN", "ALERT_RELAY_OPENBAO_WRAPPED_TOKEN",
               "LOKI_GATEWAY_OPENBAO_WRAPPED_TOKEN", "PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN",
               "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN"]
 PULL = "stand-in-pull"
@@ -72,6 +72,13 @@ SPEC = {"host": "d06", "apps_tree": "d06",
         "app": [{"name": "observability", "pull_token_env": "THEORG_REGISTRY_PULL_TOKEN", "verify": ["verify"],
                  "start_env_optional": list(OBS_TOKENS)}]}
 SCRIPT = "~/scripts/d06/apps/observability/observability.sh"
+HOLDER = "spiffe://theorg.asyla.org/d06/observability/emporia-collector"
+IMAGE_ID = "sha256:" + "5" * 64   # the stand-in d06's `image-id` answers with
+GET_ID = f"{SCRIPT} image-id emporia-collector"
+D05 = "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/workload-identity.sh holder-image"
+ADD, ONLY = f"{D05} add {HOLDER} {IMAGE_ID}", f"{D05} only {HOLDER} {IMAGE_ID}"
+BEFORE = [f"d06 {GET_ID}", f"d05 {ADD}"]   # the holder's part of a run before the mint
+AFTER = ["verify", f"d05 {ONLY}"]          # and after the start
 
 
 def quiet(call):
@@ -111,12 +118,12 @@ def pull_cases() -> list[bool]:
 
     good = f"{REG}/theorg/observability-alert-relay:{TAG}\nprom/prometheus:v3\n"
     bh.ssh = fake(0, good)
-    rc, printed = quiet(lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG)))
+    rc, printed = quiet(lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG, [])))
     out.append(check("images: the pull token goes over stdin only, by name in the command",
                      len(calls) == 1 and calls[0][2] == PULL + "\n" and PULL not in calls[0][1]
                      and "OBSERVABILITY_REGISTRY_PULL_TOKEN" in calls[0][1] and "observability.sh images" in calls[0][1]
                      and PULL not in printed, repr(calls)))
-    got = quiet(lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG)))[0]
+    got = quiet(lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG, [])))[0]
     out.append(check("images: returns the theOrg images it pulled (the list `digests` must match)",
                      got == [f"{REG}/theorg/observability-alert-relay:{TAG}"], repr(got)))
     for name, listed in (("on another registry host", f"other.example/theorg/observability-alert-relay:{TAG}\n"),
@@ -124,21 +131,21 @@ def pull_cases() -> list[bool]:
                          ("with no host (Docker Hub's theorg)", f"theorg/observability-alert-relay:{TAG}\n")):
         bh.ssh = fake(0, good + listed)
         out.append(stops(f"images: a theOrg image {name} stops, nothing minted", f"not on {REG}",
-                         lambda: with_pull_env(lambda: quiet(lambda: dr.pull_images(SPEC, TAG, REG)))))
+                         lambda: with_pull_env(lambda: quiet(lambda: dr.pull_images(SPEC, TAG, REG, [])))))
     bh.ssh = fake(0, f"{REG}/theorg/observability-alert-relay:2144f83c\n")
     out.append(stops("images: a theOrg image of another tag stops before any mint", "not of",
-                     lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG))))
+                     lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG, []))))
     out.append(stops("images: a stale scripts tree names the fix (merge, then install master with --only bootstrap)",
                      "build_host.py d06 build --only bootstrap --apply",
-                     lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG))))
+                     lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG, []))))
     bh.ssh = fake(0, "prom/prometheus:v3\n")
     out.append(stops("images: no theOrg image at all stops", "0 theOrg image(s)",
-                     lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG))))
+                     lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG, []))))
     bh.ssh = fake(1, "", f"login failed for {PULL}\n")
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf):
         got = stops("images: a failed pull stops, nothing minted", "nothing minted",
-                    lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG)))
+                    lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG, [])))
     out.append(got)
     out.append(check("images: a failed pull's output is shown with the token redacted",
                      PULL not in buf.getvalue() and "login failed for ..." in buf.getvalue(), buf.getvalue()))
@@ -147,7 +154,7 @@ def pull_cases() -> list[bool]:
     buf = io.StringIO()
     try:
         with contextlib.redirect_stderr(buf):
-            with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG))
+            with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG, []))
     except dr.Stop:
         pass
     out.append(check("images: a failed pull's output is redacted before it is cut (no part of the token)",
@@ -157,7 +164,7 @@ def pull_cases() -> list[bool]:
         raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
     bh.ssh = timeout
     out.append(stops("images: no answer in time is one clear line, nothing minted", "nothing minted",
-                     lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG))))
+                     lambda: with_pull_env(lambda: dr.pull_images(SPEC, TAG, REG, []))))
     bh.ssh = _no_contact
     return out
 
@@ -287,7 +294,7 @@ def given_token_main_cases(seen: dict) -> list[bool]:
     out, name = [], dr.VAULT_TOKEN_ENV
     real_pull = dr.pull_images
 
-    def pull(spec, tag, registry):
+    def pull(spec, tag, registry, pins):
         seen["in env at the pull"] = name in os.environ
         seen.setdefault("order", []).append(f"images {registry}")
     dr.pull_images = pull
@@ -296,7 +303,7 @@ def given_token_main_cases(seen: dict) -> list[bool]:
         os.environ[name] = GIVEN_STAND_IN
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--dry-run"])))
         out.append(check("given token: dry run names it as set, never its value, and runs nothing",
-                         rc == 0 and not seen and f"4. the vault token {name} gave (set) as BAO_TOKEN" in printed
+                         rc == 0 and not seen and f"5. the vault token {name} gave (set) as BAO_TOKEN" in printed
                          and "hub token" not in printed and "stand-in" not in printed, printed))
         seen.clear()
         os.environ[name] = GIVEN_STAND_IN
@@ -308,8 +315,12 @@ def given_token_main_cases(seen: dict) -> list[bool]:
                          repr((rc, sorted(env), seen.get("hub")))))
         out.append(check("given token: out of the environment before the first step, and after",
                          seen.get("in env at the pull") is False and name not in os.environ, repr(seen)))
-        out.append(check("given token: the same steps (images, revision, the tool at R), the same mint, the verify with R",
-                         seen.get("order") == ["images gitea.asyla.org", "revision", f"tool {REV}"]
+        out.append(check("given token: in no SSH child's environment and in none of their commands: d06's image-id, "
+                         "d05's add and only, the verify",
+                         len(seen.get("ssh env", [])) == 4 and not any(seen["ssh env"])
+                         and "stand-in" not in " ".join(seen["order"]), repr(seen.get("ssh env"))))
+        out.append(check("given token: the same steps (images, revision, the tool at R, d05), the same mint, the verify with R",
+                         seen.get("order") == ["images gitea.asyla.org", "revision", f"tool {REV}", *BEFORE, "mint", *AFTER]
                          and argv[3:5] == ["--token-role", "observability-d06"]
                          and seen.get("verify") == ("d06", f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify"),
                          repr((seen.get("order"), argv[3:5], seen.get("verify")))))
@@ -317,7 +328,7 @@ def given_token_main_cases(seen: dict) -> list[bool]:
                          printed))
         seen.clear()
         seen.update(check_stop="theOrg's minting tool changed between TOOL_REV f7579118fdac and R aaaaaaaaaaaa")
-        dr.unpack_tool = lambda rev, into: dr.check_tool(rev)
+        dr.unpack_tool = lambda rev, pins, into: dr.check_tool(rev, pins)
         os.environ[name] = GIVEN_STAND_IN
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main([])))
         out.append(check("given token: a changed minting tool still stops before the mint, exit 1",
@@ -337,9 +348,91 @@ def given_token_main_cases(seen: dict) -> list[bool]:
                          rc == 1 and not seen and f"{name} is set but empty" in printed, repr((rc, seen, printed))))
     finally:
         dr.pull_images = real_pull
-        dr.unpack_tool = lambda rev, into: seen.setdefault("order", []).append(f"tool {rev}")
+        dr.unpack_tool = lambda rev, pins, into: seen.setdefault("order", []).append(f"tool {rev}")
         os.environ.pop(name, None)
     return out
+
+
+def holder_main_cases(seen: dict, first: list[str]) -> list[bool]:
+    """main's two d05 steps when something fails, under main_cases' stand-ins (FIRST: the order up to
+    the tool). Without --installed a failed add mints nothing and a failed only exits 1; with it both
+    are a WARNING. After a failed mint, start or verify d05 keeps both images."""
+    out = []
+
+    def run(*args: str, **answers) -> tuple[int, str, list[str]]:
+        seen.clear()
+        seen.update({k.replace("_id", "-id"): v for k, v in answers.items()})
+        rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(list(args))))
+        return rc, printed, list(seen["order"])
+
+    failures = {"exits 1": (Done(1), "exit 1 (its lines are above)"),
+                "is not reached (ssh's 255)": (Done(255), "exit 255"),
+                "does not end in time": (subprocess.TimeoutExpired("ssh", 1), "no end in"),
+                "has no address (build_host.Fail)": (bh.Fail("d05 has no d05/host.toml [vm].ip"), "no d05/host.toml"),
+                "cannot be asked (no ssh)": (FileNotFoundError(2, "No such file or directory"), "No such file"),
+                "does not know the switch": (Done(2), "build_host.py d05 build --only bootstrap --apply")}
+    ids = {"is not there": (Done(1, "", "[ERROR] image-id: no image X on this host"), "no image X on this host"),
+           "is asked of an older script": (Done(2), "build_host.py d06 build --only bootstrap --apply"),
+           "does not come in time": (subprocess.TimeoutExpired("ssh", 1), "no end in 120 s"),
+           "cannot be asked (build_host.Fail)": (bh.Fail("no address"), "no address"),
+           "is not an id": (Done(0, "latest\n"), "is not sha256:<64 hex>"),
+           "is two ids": (Done(0, f"{IMAGE_ID}\n{IMAGE_ID}\n"), "is not sha256:<64 hex>"),
+           "is nothing": (Done(0, ""), "is not sha256:<64 hex>")}
+    for which, what, cases in (("image_id", "the image id", ids), ("add", "add: d05", failures)):
+        reached = BEFORE[:1] if which == "image_id" else BEFORE
+        for name, (answer, needle) in cases.items():
+            rc, printed, order = run(**{which: answer})
+            out.append(check(f"holder: {what} {name}: exit 1, nothing minted, no hub sign-in, no only",
+                             rc == 1 and order == [*first, *reached] and "hub" not in seen and needle in printed
+                             and "nothing minted, nothing started" in printed.strip().splitlines()[-1]
+                             and "Traceback" not in printed, repr((rc, order, printed))))
+            rc, printed, order = run("--installed", **{which: answer})
+            out.append(check(f"holder: --installed: {what} {name}: a WARNING, then mint, start and verify; only is skipped "
+                             "and says why; exit 0",
+                             rc == 0 and order == ["installed gitea.asyla.org", *first[1:], *reached, "mint", "verify"]
+                             and "  WARNING: emporia-collector: " in printed and needle in printed
+                             and "emporia-collector: skipped, because the `add` before the start did not succeed" in printed
+                             and "and verifies" in printed, repr((rc, order, printed))))
+    for name, (answer, needle) in failures.items():
+        rc, printed, order = run(only=answer)
+        last = printed.strip().splitlines()[-1]
+        out.append(check(f"holder: only: d05 {name}: exit 1; says that the stack runs and verifies, that d05 may still accept "
+                         "the old image, and the command",
+                         rc == 1 and order == [*first, *BEFORE, "mint", *AFTER]
+                         and "observability runs on d06 and verifies, but emporia-collector: " in last and needle in last
+                         and "d05 may still accept its old image id too" in last
+                         and f"workload-identity.sh holder-image only {HOLDER} {IMAGE_ID}" in last, repr((rc, order, printed))))
+        rc, printed, order = run("--installed", only=answer)
+        out.append(check(f"holder: --installed: only: d05 {name}: a WARNING, exit 0",
+                         rc == 0 and order[-2:] == AFTER and "  WARNING: emporia-collector: " in printed and needle in printed
+                         and "and verifies" in printed.strip().splitlines()[-1], repr((rc, order, printed))))
+    for name, answers, tail in (("mint", {"rc": 1, "started": False}, ["mint"]),
+                                ("start", {"rc": 1, "started": True}, ["mint"]),
+                                ("verify", {"verify_rc": 1}, ["mint", "verify"])):
+        for args in ((), ("--installed",)):
+            rc, _, order = run(*args, **answers)
+            out.append(check(f"holder: {' '.join(args) or 'run'}: a failed {name} exits 1, with no only: d05 keeps both images",
+                             rc == 1 and order[3:] == [*BEFORE, *tail], repr((rc, order))))
+    return out
+
+
+def holder_cases() -> list[bool]:
+    """HOLDERS against the files it repeats: the holder table d05 gets, compose.yml and IDENTITIES."""
+    table = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())["holders"]
+    here = [(h["service"], h["spiffe_id"]) for h in table if (h["host"], h["stack"]) == ("d06", "observability")]
+    compose = (dr.HERE / "compose.yml").read_text()
+    return [
+        check("holders: each with its SPIFFE id as d05's spiffe-roles.json has it",
+              bool(dr.HOLDERS) and set(dr.HOLDERS) <= set(here), repr((dr.HOLDERS, here))),
+        check("holders: every service that signs in by spiffe in compose.yml, no other, and none has an IDENTITIES line",
+              len(dr.HOLDERS) == compose.count("\n      OPENBAO_IDENTITY: spiffe\n")
+              and all("OPENBAO_IDENTITY: spiffe" in service_block(compose, s) for s, _ in dr.HOLDERS)
+              and not {s for s, _ in dr.HOLDERS} & {c for c, _, _ in dr.IDENTITIES}),
+        check("holders: d05 and its app's script are in this repo",
+              (REPO / dr.HOLDER_HOST / "host.toml").is_file()
+              and (REPO / "d05/apps/workload-identity/workload-identity.sh").is_file()
+              and dr.holder_script() == "~/scripts/d05/apps/workload-identity/workload-identity.sh"),
+    ]
 
 
 def main_cases() -> list[bool]:
@@ -347,23 +440,38 @@ def main_cases() -> list[bool]:
     seen = {}
 
     def fake_start(argv, env):
+        seen.setdefault("order", []).append("mint")
         seen["argv"], seen["env"] = argv, env
         if seen.get("raise"):
             raise seen["raise"]
         return seen.get("rc", 0), seen.get("started", True)
 
-    def fake_verify(target, cmd, **kw):
-        seen["verify"] = (target, cmd)
-        return Done(seen.get("verify_rc", 0))
+    def fake_ssh(target, cmd, **kw):
+        """The verify and the holder's calls. seen["image-id"|"add"|"only"]: that one's answer (a Done),
+        or what it raises."""
+        seen.setdefault("ssh env", []).append(
+            [n for n in (dr.VAULT_TOKEN_ENV, "BAO_TOKEN") if n in os.environ])
+        if cmd.endswith(" verify"):
+            seen.setdefault("order", []).append("verify")
+            seen["verify"] = (target, cmd)
+            return Done(seen.get("verify_rc", 0))
+        seen.setdefault("order", []).append(f"{target} {cmd}")
+        which = next(w for w in ("image-id", "add", "only") if f" {w} " in cmd)
+        seen.setdefault("kw", {})[which] = kw
+        answer = seen.get(which, Done(0, f"{IMAGE_ID}\n" if which == "image-id" else ""))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
-    def fake_revision(spec, tag, registry, pulled):
+    def fake_revision(spec, tag, registry, pulled, pins):
         seen.setdefault("order", []).append("revision")
         if seen.get("revision_stop"):
             raise dr.Stop(seen["revision_stop"])
         return REV
 
-    def fake_check(rev):
+    def fake_check(rev, pins):
         seen.setdefault("order", []).append(f"check {rev}")
+        seen["pins"] = pins
         if seen.get("check_stop"):
             raise dr.Stop(seen["check_stop"])
 
@@ -373,9 +481,9 @@ def main_cases() -> list[bool]:
 
     real = (dr.unpack_tool, dr.pull_images, dr.hub_sign_in, dr.stack_tag, dr.has_tool, dr.build_host.load_spec,
             dr.run_start, dr.stack_revision, dr.check_tool, dr.installed_images)
-    dr.unpack_tool = lambda rev, into: seen.setdefault("order", []).append(f"tool {rev}")
-    dr.pull_images = lambda spec, tag, registry: seen.setdefault("order", []).append(f"images {registry}")
-    dr.installed_images = lambda spec, tag, registry: seen.setdefault("order", []).append(f"installed {registry}")
+    dr.unpack_tool = lambda rev, pins, into: seen.setdefault("order", []).append(f"tool {rev}")
+    dr.pull_images = lambda spec, tag, registry, pins: seen.setdefault("order", []).append(f"images {registry}")
+    dr.installed_images = lambda spec, tag, registry, pins: seen.setdefault("order", []).append(f"installed {registry}")
     dr.stack_revision = fake_revision
     dr.check_tool = fake_check
     dr.hub_sign_in = fake_hub
@@ -383,17 +491,23 @@ def main_cases() -> list[bool]:
     dr.has_tool = lambda tag: True
     dr.build_host.load_spec = lambda host: SPEC
     dr.run_start = fake_start
-    bh.ssh = fake_verify
+    bh.ssh = fake_ssh
+    pin = dr.compose_pins(dr.HERE / "compose.yml", "gitea.asyla.org")
     saved = {n: os.environ.get(n) for n in ("OPENBAO_TOKEN", "VAULT_TOKEN", "BAO_ROOT_TOKEN", OBS_TOKENS[0],
                                             "THEORG_REGISTRY_PULL_TOKEN")}
     os.environ.update(dict.fromkeys((*OTHER_VAULT_VARS, OBS_TOKENS[0]), OTHER_STAND_IN))
     try:
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--dry-run"])))
+        out.append(check("dry run: the plan has the pin, the holder and both of its d05 steps, with a failure's end",
+                         len(pin) == 1 and pin[0] in printed and f"4. d06: {GET_ID}:" in printed
+                         and f"   d05: {D05} add {HOLDER} I (no token; at most 285 s); a failure: exit 1, nothing minted" in printed
+                         and f"8. d05: {D05} only {HOLDER} I (no token; at most 90 s), after a verify that passed; "
+                             "a failure: exit 1" in printed, printed))
         out.append(check("dry run: prints the plan (images, revision, tool, mint, verify with R), runs nothing, exit 0",
                          rc == 0 and not seen and "DRY RUN" in printed and all(n in printed for n in OBS_TOKENS)
                          and f"2. d06: {SCRIPT} digests" in printed and f"R and TOOL_REV {dr.TOOL_REV[:12]} on its origin/main" in printed
                          and "git show TOOL_REV:scripts/" in printed and "source on gitea.asyla.org" in printed
-                         and f"6. d06: OBSERVABILITY_REVISION=R {SCRIPT} verify" in printed
+                         and f"7. d06: OBSERVABILITY_REVISION=R {SCRIPT} verify" in printed
                          and "stand-in" not in printed, printed))
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main([])))
         env, argv = seen.get("env", {}), seen.get("argv", [])
@@ -404,16 +518,29 @@ def main_cases() -> list[bool]:
                          repr((rc, sorted(env), printed))))
         out.append(check("run: vault_identity.py --token-role observability-d06, one --identity per component, then the app start",
                          argv[1:2] == ["-I"] and argv[2].endswith("vault_identity.py")
-                         and argv[3:5] == ["--token-role", "observability-d06"] and argv.count("--identity") == 6
+                         and argv[3:5] == ["--token-role", "observability-d06"] and argv.count("--identity") == 5
                          and argv[argv.index("--") + 1:][1:] == [str(REPO / "scripts/build_host.py"), "d06", "build", "--only",
                                                                  "apps", "--app", "observability", "--apply"],
                          repr(argv)))
-        out.append(check("run: images, then the revision, then the tool at that revision, then the mint",
-                         seen.get("order") == ["images gitea.asyla.org", "revision", f"tool {REV}"], repr(seen.get("order"))))
+        first = ["images gitea.asyla.org", "revision", f"tool {REV}"]
+        out.append(check("run: images, the revision, the tool at that revision, the image id of d06 and d05's add, the mint, "
+                         "the verify, d05's only with the same id",
+                         seen.get("order") == [*first, *BEFORE, "mint", *AFTER], repr(seen.get("order"))))
         out.append(check("run: after a clean start, the app's verify runs on d06 with the revision; exit 0",
                          rc == 0 and seen.get("verify") == ("d06", f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify")
                          and "verifies" in printed and REV in printed,
                          repr((rc, seen.get("verify"), printed))))
+        out.append(check("run: the last line counts the identities and the holders and has the pin's commit",
+                         f"observability started on d06 with 5 vault identities and 1 SPIFFE holder(s) at theOrg "
+                         f"observability {REV} (observability-emporia-collector pinned at {dr.pin_commit(pin[0])[:12]}), "
+                         "and verifies" == printed.strip().splitlines()[-1], printed))
+        out.append(check("run: d05 gets no stdin, shows its lines, and has the time of its longest wait (the lock's 60 s; "
+                         "for add 193 s more) and a rest",
+                         seen["kw"] == {"image-id": {"check": False, "timeout": dr.DIGESTS_TIMEOUT},
+                                        "add": {"check": False, "stream": True, "timeout": 285},
+                                        "only": {"check": False, "stream": True, "timeout": 90}}
+                         and dr.HOLDER_LOCK_WAIT == 60 and 285 >= 60 + 193 + 30 and 285 + 90 <= 1500 / 4, repr(seen["kw"])))
+        out += holder_main_cases(seen, first)
         seen.clear()
         seen.update(revision_stop="the theOrg images were built from different commits; nothing minted")
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main([])))
@@ -449,6 +576,7 @@ def main_cases() -> list[bool]:
         out.append(check("revision only: images, revision, the tool check; prints R; no hub token, no tool written, "
                          "no mint, no start, no verify; exit 0",
                          rc == 0 and seen.get("order") == ["images gitea.asyla.org", "revision", f"check {REV}"]
+                         and seen.get("pins") == pin   # so the pin's commit is checked too; d05 and image-id: not at all
                          and "hub" not in seen and "argv" not in seen and "verify" not in seen
                          and f"R = {REV}" in printed and "nothing minted, nothing started" in printed
                          and "stand-in" not in printed, repr((rc, seen, printed))))
@@ -474,7 +602,8 @@ def main_cases() -> list[bool]:
         argv = seen.get("argv", [])
         out.append(check("installed: the installed images instead of the pull, then the revision, tool, mint, "
                          "start and verify as in a run; exit 0",
-                         rc == 0 and seen.get("order") == ["installed gitea.asyla.org", "revision", f"tool {REV}"]
+                         rc == 0 and seen.get("order") == ["installed gitea.asyla.org", "revision", f"tool {REV}", *BEFORE,
+                                                           "mint", *AFTER]
                          and argv[3:5] == ["--token-role", "observability-d06"]
                          and seen.get("verify") == ("d06", f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify"),
                          repr((rc, seen, printed))))
@@ -556,16 +685,16 @@ def installed_cases() -> list[bool]:
     d1, d2 = "sha256:" + "1" * 64, "sha256:" + "2" * 64
     loki, vector = f"{REG}/theorg/observability-loki:{TAG}", f"{REG}/theorg/observability-vector:{TAG}"
     bh.ssh = fake(f"{vector} {d2}\n{loki} {d1}\nprom/blackbox:v1 -\n")
-    rc, printed = quiet(lambda: dr.installed_images(SPEC, TAG, REG))
+    rc, printed = quiet(lambda: dr.installed_images(SPEC, TAG, REG, []))
     out.append(check("installed: digests on d06 only (no images, no stdin); the theOrg images, sorted; says no pull",
                      calls == [("d06", f"{SCRIPT} digests", None)] and rc == [loki, vector] and "no pull" in printed,
                      repr((calls, rc, printed))))
     bh.ssh = fake(f"{loki} {d1}\n{vector} -\n")
     out.append(stops("installed: a theOrg image with no registry digest stops, naming it", "observability-vector:",
-                     lambda: quiet(lambda: dr.installed_images(SPEC, TAG, REG))))
+                     lambda: quiet(lambda: dr.installed_images(SPEC, TAG, REG, []))))
     bh.ssh = fake(f"{loki} {d1}\n{REG}/theorg/observability-vector:latest {d2}\n")
     out.append(stops("installed: an image of another tag stops (d06's scripts are not master)", "not this repo's master",
-                     lambda: quiet(lambda: dr.installed_images(SPEC, TAG, REG))))
+                     lambda: quiet(lambda: dr.installed_images(SPEC, TAG, REG, []))))
     bh.ssh = _no_contact
     return out
 
@@ -576,7 +705,7 @@ def tool_cases() -> list[bool]:
     timeout."""
     out = []
 
-    def fake_git(diff_rc=0, on_main=True, timeout_on=""):
+    def fake_git(diff_rc=0, on_main=True, timeout_on="", off_main=""):
         calls = []
 
         def run(argv, **kw):
@@ -585,7 +714,7 @@ def tool_cases() -> list[bool]:
             if sub[0] == timeout_on:
                 raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
             if sub[0] == "merge-base":
-                return Done(0 if on_main or sub[2] == dr.TOOL_REV else 1)
+                return Done(0 if (on_main or sub[2] == dr.TOOL_REV) and sub[2] != off_main else 1)
             if sub[0] == "diff":
                 return Done(diff_rc)
             if sub[0] == "show":
@@ -599,7 +728,7 @@ def tool_cases() -> list[bool]:
         d = tempfile.mkdtemp()
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                dr.unpack_tool(REV, Path(d))
+                dr.unpack_tool(REV, [PIN], Path(d))
             return calls, {p.name: p.read_text() for p in Path(d).iterdir()}
         finally:
             subprocess.run = _no_contact
@@ -621,6 +750,9 @@ def tool_cases() -> list[bool]:
     out.append(check("tool: R and TOOL_REV checked against refs/remotes/origin/main",
                      ["merge-base", "--is-ancestor", REV, "refs/remotes/origin/main"] in subs
                      and ["merge-base", "--is-ancestor", dr.TOOL_REV, "refs/remotes/origin/main"] in subs, repr(subs)))
+    out.append(check("tool: the pin's commit is checked against it too, and is in no diff",
+                     ["merge-base", "--is-ancestor", PIN_REV, "refs/remotes/origin/main"] in subs
+                     and not any(s[0] == "diff" and PIN_REV in s for s in subs), repr(subs)))
     out.append(check("tool: every git call has GIT_TERMINAL_PROMPT=0 and a 120 s timeout",
                      calls and all(kw.get("env", {}).get("GIT_TERMINAL_PROMPT") == "0" and kw.get("timeout") == 120
                                    for _, kw in calls), repr([kw.get("timeout") for _, kw in calls])))
@@ -628,6 +760,8 @@ def tool_cases() -> list[bool]:
             ("a minting tool changed between TOOL_REV and R stops", "minting tool changed between TOOL_REV", {"diff_rc": 1}),
             ("a failed diff stops", "exit 128", {"diff_rc": 128}),
             ("R not on origin/main stops", f"R {REV[:12]} is not on origin/main", {"on_main": False}),
+            ("a pin not on origin/main stops, naming the image",
+             f"the pin of observability-emporia-collector, {PIN_REV[:12]} is not on origin/main", {"off_main": PIN_REV}),
             ("a git fetch with no end in time is one Stop line", "git fetch in", {"timeout_on": "fetch"}),
             ("a git diff with no end in time is one Stop line", "no end in 120 s", {"timeout_on": "diff"})):
         written = {}
@@ -641,7 +775,7 @@ def tool_cases() -> list[bool]:
     subprocess.run = run
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            dr.check_tool(REV)
+            dr.check_tool(REV, [])
     except dr.Stop:
         pass
     finally:
@@ -718,8 +852,11 @@ REG = "gitea.example"   # the registry, and theOrg's forge (a provenance source'
 BASIC = "Basic " + base64.b64encode(f"{dr.REGISTRY_USER}:{PULL}".encode()).decode()
 BEARER = "stand-in-bearer"
 SOURCE = f"https://{REG}/theOrg/observability"
-NAMES = ("alert-relay", "alertmanager", "blackbox-exporter", "emporia-collector", "loki", "prometheus",
-         "prometheus-trends", "pushgateway", "scrape-proxy", "vector")
+NAMES = ("alert-relay", "alertmanager", "blackbox-exporter", "loki", "prometheus",
+         "prometheus-trends", "pushgateway", "scrape-proxy", "vector")   # those that follow the tag
+COLLECTOR = "emporia-collector"   # pinned in compose.yml
+PIN_REV = "c" * 40                # a stand-in: the pin's commit, another than REV
+PIN = f"{REG}/theorg/observability-{COLLECTOR}:{PIN_REV}@sha256:{'6' * 64}"   # for what reads no registry
 
 
 def digest(*parts: str) -> str:
@@ -800,13 +937,13 @@ def registry_cases() -> list[bool]:
     out = []
     good = {n: [(SOURCE, REV)] for n in NAMES}
 
-    def read(reg, tag="latest", missing="", digests_out=None, pulled=None):
+    def read(reg, tag="latest", missing="", digests_out=None, pulled=None, pins=()):
         dr.http_get = reg
         text = reg.digests_out(missing) if digests_out is None else digests_out
         bh.ssh = lambda target, cmd, **kw: Done(0, text)
         try:
             return quiet(lambda: with_pull_env(lambda: dr.stack_revision(
-                SPEC, tag, REG, reg.pulled() if pulled is None else pulled)))
+                SPEC, tag, REG, reg.pulled() if pulled is None else pulled, list(pins))))
         finally:
             dr.http_get, bh.ssh = _no_contact, _no_contact
 
@@ -817,8 +954,8 @@ def registry_cases() -> list[bool]:
     rev, printed = read(reg)
     basic_to = [u for u, h in reg.calls if h.get("Authorization", "").startswith("Basic ")]
     bearer_to = {u.split("/v2/")[0] for u, h in reg.calls if h.get("Authorization", "").startswith("Bearer ")}
-    out.append(check("registry: 10 theOrg images, one provenance revision each, all R: R (no config label read)",
-                     rev == REV and f"revision {REV}" in printed and "10 pulled theOrg images" in printed,
+    out.append(check("registry: 9 theOrg images, one provenance revision each, all R: R (no config label read)",
+                     rev == REV and f"revision {REV}" in printed and "the 9 pulled theOrg images" in printed,
                      repr((rev, printed))))
     shared = reg.pulled() + reg.pulled()[:1] * 2
     rev2, _ = read(StandInRegistry(good), pulled=shared)
@@ -904,6 +1041,102 @@ def registry_cases() -> list[bool]:
     read(q)
     out.append(check("registry: a realm with its own query string keeps it",
                      any(u.startswith(f"https://{REG}/v2/token?x=1&service=") for u, _ in q.calls)))
+
+    # The pinned image beside the others: its own commit, and only its own digest.
+    def with_pin(atts: list, names: dict = good, use: int = 0, listed: str = "", tag_rev: str = PIN_REV, **kw):
+        """A registry that has the collector too, built as ATTS say; its pin (the index digest number
+        USE, the tag TAG_REV); and what d06 lists, the pin with LISTED (else every digest)."""
+        r = StandInRegistry({**names, COLLECTOR: atts}, **kw)
+        pin = f"{REG}/theorg/observability-{COLLECTOR}:{tag_rev}@{r.index[COLLECTOR][use]}"
+        text = r.digests_out().replace(f"{REG}/theorg/observability-{COLLECTOR}:latest {' '.join(r.index[COLLECTOR])}",
+                                       f"{pin} {listed or ' '.join(r.index[COLLECTOR])}")
+        return r, {"digests_out": text, "pulled": [pin if COLLECTOR in p else p for p in r.pulled()], "pins": [pin]}
+
+    built = [(SOURCE, PIN_REV)]
+    r, kw = with_pin(built)
+    rev, printed = read(r, **kw)
+    out.append(check("pin: built from another commit than the others: R is the others', the pin's commit is printed beside it",
+                     rev == REV and "the 9 pulled theOrg images" in printed
+                     and f"observability-{COLLECTOR} is pinned in compose.yml at theOrg observability {PIN_REV}" in printed
+                     and "another commit than the others" in printed, repr((rev, printed))))
+    out.append(check("pin: its provenance is read, by its own digest",
+                     any(u.endswith(f"observability-{COLLECTOR}/manifests/{r.index[COLLECTOR][0]}") for u, _ in r.calls)))
+    r, kw = with_pin([(SOURCE, REV)], tag_rev=REV)
+    out.append(check("pin: at the others' commit: says so", "the same commit" in read(r, **kw)[1]))
+    r, kw = with_pin(built, more={COLLECTOR: []})
+    rev = read(r, **kw)[0]
+    out.append(check("pin: another digest d06 has the image by (no provenance) has no say and is not read",
+                     rev == REV and not any(r.index[COLLECTOR][1] in u for u, _ in r.calls), repr(rev)))
+    unpinned = {"digests_out": kw["digests_out"], "pulled": kw["pulled"]}
+    out.append(stopped("pin: the same reference with no pin in compose.yml gets no exemption, nothing minted",
+                       f"observability-{COLLECTOR}:{PIN_REV}: no theOrg revision", r, **unpinned))
+    named = f"observability-{COLLECTOR}:{PIN_REV}: "
+    for name, needle, (r, kw) in (
+            ("a pinned digest that is not among d06's", f"{named}d06 has it by {digest('other')[:19]}, not by the pinned",
+             with_pin(built, listed=digest("other"))),
+            ("no digest on d06", f"{named}no registry digest on d06", with_pin(built, listed="-")),
+            ("a provenance with another commit than the tag, also when that is R",
+             f"{named}the pinned digest was built from {REV[:12]}, not from the commit in its tag", with_pin([(SOURCE, REV)])),
+            ("a provenance with two commits", f"{named}revisions", with_pin([(SOURCE, PIN_REV), (SOURCE, REV)])),
+            ("no provenance", f"{named}no theOrg revision in its provenance (1 of 1 digest(s))", with_pin([])),
+            ("a provenance of another repository", f"{named}no theOrg revision",
+             with_pin([(f"https://{REG}/grafana/loki", PIN_REV)])),
+            ("the others from two commits, the pin not among them", "different commits",
+             with_pin(built, names={**good, "vector": [(SOURCE, "b" * 40)]}))):
+        out.append(stopped(f"pin: {name} stops, nothing minted", needle, r, **kw))
+        out.append(stopped(f"pin: {name}: and says so", "nothing minted", r, **kw))
+    return out
+
+
+def pin_cases() -> list[bool]:
+    """The pin itself: compose_pins reads compose.yml's, and pull_images and installed_images take
+    exactly that reference from d06 beside the images of the tag."""
+    real = dr.compose_pins(dr.HERE / "compose.yml", "gitea.asyla.org")
+    m = dr.PIN_REF.fullmatch(real[0]) if len(real) == 1 else None
+    out = [
+        check("pin: compose.yml has one, the collector's, with its commit and digest",
+              bool(m) and dr.image_repo(real[0]) == f"observability-{COLLECTOR}" and dr.pin_commit(real[0]) == m[1]
+              and dr.split_ref(real[0]) == ("gitea.asyla.org", f"theorg/observability-{COLLECTOR}")
+              and dr.image_name(real[0]) == f"observability-{COLLECTOR}:{m[1]}", repr(real)),
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "compose.yml"
+
+        def pins(*refs: str) -> list[str]:
+            f.write_text("services:\n" + "".join(f"  s{i}:\n    image: {r}\n" for i, r in enumerate(refs)))
+            return dr.compose_pins(f, REG)
+
+        out.append(check("pin: an image of the tag, a third party's pin and a comment are no pins; one pin twice is one",
+                         pins(f"{REG}/theorg/observability-loki:latest", f"prom/x:v1@sha256:{'7' * 64}", PIN, f'"{PIN}"',
+                              f"prom/y:v1 # not {PIN}") == [PIN], repr(pins(PIN))))
+        for name, ref in (("a tag that is no commit", PIN.replace(PIN_REV, "latest")),
+                          ("no tag", PIN.replace(f":{PIN_REV}", "")), ("a short digest", PIN[:-1]),
+                          ("another registry", PIN.replace(REG, "elsewhere.example"))):
+            out.append(stops(f"pin: with {name}: stops, nothing minted", "nothing minted", lambda ref=ref: pins(ref)))
+
+    loki, d1 = f"{REG}/theorg/observability-loki:{TAG}", "sha256:" + "1" * 64
+    other, old = PIN.replace("6" * 64, "8" * 64), f"{REG}/theorg/observability-{COLLECTOR}:{TAG}"
+    for name, fn, line, hint in (("images", dr.pull_images, "{}\n", "Merge this change to master"),
+                                 ("installed", dr.installed_images, "{} " + d1 + "\n", "Install master on d06")):
+        def ask(*refs: str, pins: tuple = (PIN,), fn=fn, line=line):
+            bh.ssh = lambda target, cmd, **kw: Done(0, "".join(line.format(r) for r in refs))
+            try:
+                return quiet(lambda: with_pull_env(lambda: fn(SPEC, TAG, REG, list(pins))))
+            finally:
+                bh.ssh = _no_contact
+        got, printed = ask(loki, PIN)
+        out.append(check(f"pin: {name}: exactly this repo's pin is taken beside the images of the tag, and counted apart",
+                         sorted(got) == sorted([loki, PIN]) and f"1 theOrg image(s) of {TAG[:12]}" in printed
+                         and f"1 pinned in compose.yml (observability-{COLLECTOR}:{PIN_REV})" in printed, repr((got, printed))))
+        for what, refs, pins in (("an older tree, the collector still of the tag", (loki, old), (PIN,)),
+                                 ("a tree with another pin", (loki, other), (PIN,)),
+                                 ("a tree with both pins", (loki, PIN, other), (PIN,)),
+                                 ("a tree without the collector", (loki,), (PIN,)),
+                                 ("a tree with a pin when this repo has none", (loki, PIN), ()),
+                                 ("a tree with only the pin", (PIN,), (PIN,))):
+            for needle in ("scripts tree is not this repo's master; nothing minted", hint,
+                           "build_host.py d06 build --only bootstrap --apply"):
+                out.append(stops(f"pin: {name}: {what} stops ({needle[:28]}...)", needle, lambda: ask(*refs, pins=pins)))
     return out
 
 
@@ -1934,7 +2167,7 @@ results = [
     check("identities: the list is scrape-proxy, emporia-collector, alert-relay, loki-gateway, "
           "prometheus-write-gateway, pushgateway-gateway",
           [(c, e) for c, e, _ in dr.IDENTITIES] == list(zip(
-              ["scrape-proxy", "emporia-collector", "alert-relay", "loki-gateway", "prometheus-write-gateway",
+              ["scrape-proxy", "alert-relay", "loki-gateway", "prometheus-write-gateway",
                "pushgateway-gateway"], OBS_TOKENS, strict=True))),
     *gateway_cases(),
     *gateways_cases(),
@@ -1964,6 +2197,8 @@ results = [
     *verify_cases(),
     *run_start_cases(),
     *main_cases(),
+    *holder_cases(),
+    *pin_cases(),
     *given_token_cases(),
     *digests_cases(),
     *installed_cases(),
