@@ -335,7 +335,7 @@ ENV_APP = ('[[app]]\nname = "tk"\npull_token_env = "PULL_X"\nstart_env = ["START
 ENV_NAMES = ["PULL_X", "START_A", "START_B", "OPT_C"]
 ENV_OPT_APP = ENV_APP + 'start_env_optional = ["OPT_C"]\n'
 # d06 observability's wrapped vault tokens (deploy_role.py mints them; a plain build lacks them).
-D06_OBS_TOKENS = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN", "EMPORIA_OPENBAO_WRAPPED_TOKEN",
+D06_OBS_TOKENS = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN",
                   "LOKI_GATEWAY_OPENBAO_WRAPPED_TOKEN", "PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN",
                   "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN", "SCRAPE_PROXY_OPENBAO_WRAPPED_TOKEN"]
 # The Staff workers' NATS users (theOrg secrets-vault #55): optional until identity-platform provisions them.
@@ -1089,12 +1089,12 @@ results = [
            == [("ticketing", ["verify"], "THEORG_REGISTRY_PULL_TOKEN",
                 ["TICKETING_DEPLOY_DEX_CLIENT_SECRET", "TICKETING_MCP_DEX_CLIENT_SECRET",
                  "TICKETING_SSO_DEX_CLIENT_SECRET"], [], True),
+               ("workload-identity-agent", ["verify"], "THEORG_REGISTRY_PULL_TOKEN", None, [], False),
                ("observability", ["verify"], "THEORG_REGISTRY_PULL_TOKEN", None, D06_OBS_TOKENS, False),
                ("communications", ["verify"], "THEORG_REGISTRY_PULL_TOKEN",
                 ["COMMS_POSTGRES_PASSWORD", "COMMS_NATS_WEBHOOK_MQ_USERNAME", "COMMS_NATS_WEBHOOK_MQ_PASSWORD",
                  "COMMS_CHAT_API_TOKEN", "COMMS_VIKUNJA_WEBHOOK_SECRET", "COMMS_CHAT_OIDC_CLIENT_SECRET"],
-                D06_COMMS_MQ, True),
-               ("workload-identity-agent", ["verify"], "THEORG_REGISTRY_PULL_TOKEN", None, [], False)]
+                D06_COMMS_MQ, True)]
            and [a.get("start") for a in d["app"] if a["name"] == "communications"] == [["pull", "up"]]
            and d.get("secret", []) == []
            and [(e["name"], e.get("env")) for e in d["external"]] == [("internal-access", ["D06_CF_API_TOKEN"])])(

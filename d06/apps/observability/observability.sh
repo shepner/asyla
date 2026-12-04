@@ -4,7 +4,8 @@
 # observability.sh [switch ...], e.g. up|down|restart|verify|update|pull|images|logs|status;
 # switches can be combined. Loads ~/scripts/docker/common.env. From theOrg observability DEPLOY.md,
 # last read at main f7579118fdac5d90101a5ec6698200ae2c9d836f (README.md here says what asyla changed).
-# The images follow theOrg's `latest`; the deploy records the revision it runs (below).
+# The images follow theOrg's `latest`; the deploy records the revision it runs (below). One is
+# pinned by digest instead, emporia-collector's (compose.yml, at that service, says why).
 #
 # No secret is in any file or volume, here or on the host, on disk or in memory (asyla SEC-5 and
 # SEC-7; the operator, 2026-11-03: secrets live only in OpenBao). Nothing here writes a value
@@ -12,13 +13,18 @@
 # sends at use over SSH stdin (build_host.py, d06/host.toml):
 # - OBSERVABILITY_REGISTRY_PULL_TOKEN (pull_token_env), for the image pulls, answered by the
 #   credential helper beside this script under a throwaway DOCKER_CONFIG;
-# - ALERT_RELAY_, EMPORIA_, SCRAPE_PROXY_, LOKI_GATEWAY_, PROMETHEUS_WRITE_GATEWAY_ and
+# - ALERT_RELAY_, SCRAPE_PROXY_, LOKI_GATEWAY_, PROMETHEUS_WRITE_GATEWAY_ and
 #   PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN (start_env_optional): each a
 #   single-use wrapping token that deploy_role.py mints from the observability-d06 token role.
 #   Its container unwraps it once at start and holds the real token in memory, so what Docker
 #   keeps in the container's config is spent. A wrapping token lapses 300 s after it is minted, so
 #   `up` never pulls while one is here (the deploy runs `images` first).
 # A tokened service starts only when its token is here; without it, it is left as it is (VAULT_READERS).
+# emporia-collector has no token: it signs in to OpenBao by its SPIFFE identity (asyla #1811), so
+# every `up` on d06 starts it. The socket it gets the identity over is in the external volume
+# workload-identity-agent-socket, which that `up` makes when it is absent (ensure_volume).
+# `image-id SERVICE` prints the id of the image that service's container runs from here: d05 lists it,
+# and SPIRE gives the identity to no other (deploy_role.py). No token, no pull.
 # Every `up` (and restart's, before its down) first makes the external networks
 # observability-loki-edge, observability-ingest and observability-push, each internal, with or without any gateway's token
 # and on a replica too, and refuses one that is not internal (ensure_networks); `down` never
@@ -53,7 +59,8 @@ OBSERVABILITY_ROOT="$DOCKER_DL/Observability"
 # in the registry (`digests`): every image must name the same one, revision R, recorded in the
 # deploy's output and given to verify as OBSERVABILITY_REVISION. A pin by hand on this host:
 # OBSERVABILITY_TAG_OVERRIDE=<sha>; a pin through the deploy: a commit that sets the default below
-# to a theOrg sha whose images are published (README.md, Deploy).
+# to a theOrg sha whose images are published (README.md, Deploy). Neither moves emporia-collector's
+# image: its pin is in compose.yml, and it has its own revision.
 OBSERVABILITY_TAG="${OBSERVABILITY_TAG_OVERRIDE:-latest}"
 REGISTRY="gitea.asyla.org"
 # Already pulled for the stack, here and on a replica; also the throwaway container that sets the
@@ -71,12 +78,12 @@ LOKI_IMAGE="$REGISTRY/theorg/observability-loki:$OBSERVABILITY_TAG"
 SERVING_HOST="d06"
 REPLICA_SERVICES="loki prometheus prometheus-trends prometheus-ingest alertmanager pushgateway docker-state-exporter blackbox-exporter cadvisor"
 
-# The services that read OpenBao in-process, each through the single-use wrapped token in the
-# variable token_var names. Each starts only when its token is here: started without one,
-# emporia-collector exits and the others serve nothing (loki-gateway would have no account), so
-# `up --wait` would fail or the service would sit idle. Without its token a service is left as it
-# is, running or not.
-VAULT_READERS="alert-relay emporia-collector scrape-proxy loki-gateway prometheus-write-gateway pushgateway-gateway"
+# The services that read OpenBao in-process through the single-use wrapped token in the variable
+# token_var names. Each starts only when its token is here: started without one, it serves nothing
+# (loki-gateway would have no account), so `up --wait` would fail or the service would sit idle.
+# Without its token a service is left as it is, running or not. Not emporia-collector: it reads
+# OpenBao too, but by its SPIFFE identity.
+VAULT_READERS="alert-relay scrape-proxy loki-gateway prometheus-write-gateway pushgateway-gateway"
 
 # loki-gateway's accounts (theOrg's LOKI_GATEWAY_ACCOUNTS format: name:push or name:query,
 # comma-separated), in loki-clients.toml's order (name order, as theOrg's `loki_clients.py
@@ -173,12 +180,12 @@ OTHER_STACK_JOBS="chat-api:theorg.asyla.org:443
 THEORG_RULE_GROUP="chat-api"
 
 VERIFY_WAIT_S="${OBSERVABILITY_VERIFY_WAIT_S:-300}"
-# The least each tokened service's check waits after the shared VERIFY_WAIT_S: one 60 s scrape and
-# some (check_tokened).
+# The least each service's check waits after the shared VERIFY_WAIT_S: one 60 s scrape and some
+# (check_tokened).
 SCRAPE_GRACE_S="${OBSERVABILITY_SCRAPE_GRACE_S:-75}"
-# emporia_held's reading when the collector read its login from OpenBao, Emporia took it and the
-# channels are read (an extended regex, matched whole).
-EMPORIA_WANT='openbao_failure=0 channel_info=[1-9][0-9]*'
+# emporia_held's reading when the collector is signed in to OpenBao by its SPIFFE identity, read
+# its login there, Emporia took it and the channels are read (an extended regex, matched whole).
+EMPORIA_WANT='openbao_login=1 openbao_failure=0 channel_info=[1-9][0-9]*'
 # How long after the later start of alertmanager-1 and alert-relay-1 the first Watchdog ping may
 # come (check_watchdog): Alertmanager keeps its last send across a restart (the notification log
 # in alertmanager-data) and sends again once repeat_interval (5m) has passed, at a group_interval
@@ -228,7 +235,6 @@ run_compose() {
 token_var() {
   case "$1" in
     alert-relay) echo ALERT_RELAY_OPENBAO_WRAPPED_TOKEN ;;
-    emporia-collector) echo EMPORIA_OPENBAO_WRAPPED_TOKEN ;;
     scrape-proxy) echo SCRAPE_PROXY_OPENBAO_WRAPPED_TOKEN ;;
     loki-gateway) echo LOKI_GATEWAY_OPENBAO_WRAPPED_TOKEN ;;
     prometheus-write-gateway) echo PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN ;;
@@ -344,16 +350,19 @@ images_ready() {
 }
 
 # Pull every theOrg image the stack names ($REGISTRY/theorg/...), so a newer `latest` replaces the
-# one here (never kept because it is present); a third-party image (pinned by version: pushgateway,
-# cadvisor) only when it is missing. Then list them all: deploy_role.py's pull before it mints the wrapped
-# tokens, and build_host.py's restore and replica guard.
+# one here (never kept because it is present); one pinned by digest (emporia-collector's) only when
+# it is missing: it cannot change, and a registry that no longer has it must not stop a deploy. A
+# third-party image (pinned by version: pushgateway, cadvisor) also only when it is missing. Then
+# list them all: deploy_role.py's pull before it mints the wrapped tokens, and build_host.py's
+# restore and replica guard.
 do_images() {
   local img imgs
   imgs="$(run_compose config --images)" \
     || { echo "[ERROR] docker compose config failed" >&2; return 1; }
   while read -r img; do
     [ -n "$img" ] || continue
-    if [[ "$img" == "$REGISTRY/theorg/"* ]] || ! docker image inspect "$img" >/dev/null 2>&1; then
+    if [[ "$img" == "$REGISTRY/theorg/"* && "$img" != *@sha256:* ]] \
+      || ! docker image inspect "$img" >/dev/null 2>&1; then
       pull_image "$img" >&2 || { echo "[ERROR] pulling $img failed" >&2; return 1; }
     fi
   done <<< "$imgs"
@@ -362,15 +371,18 @@ do_images() {
 
 # Each image the stack names with the registry digest(s) this host pulled it by, "REF DIGEST ...",
 # "REF -" for none (not pulled). deploy_role.py reads the theOrg commit an image was built from out
-# of the provenance the registry holds for that digest. Local only: no pull, no token.
+# of the provenance the registry holds for that digest. REF is compose.yml's, a pinned image's with
+# its "@sha256:..."; only the digests of REF's own repository are listed, as one image can have been
+# pulled from two. Local only: no pull, no token.
 do_digests() {
   local img imgs repo last dg d all
   imgs="$(run_compose config --images)" \
     || { echo "[ERROR] docker compose config failed" >&2; return 1; }
   while read -r img; do
     [ -n "$img" ] || continue
-    last="${img##*/}"
-    if [[ "$last" == *:* ]]; then repo="${img%:*}"; else repo="$img"; fi
+    repo="${img%%@*}"
+    last="${repo##*/}"
+    if [[ "$last" == *:* ]]; then repo="${repo%:*}"; fi
     all="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$img" 2>/dev/null)" || all=""
     dg=""
     while read -r d; do
@@ -378,6 +390,33 @@ do_digests() {
     done <<< "$all"
     echo "$img ${dg# }"
   done <<< "$imgs" | sed 's/ $/ -/'
+}
+
+# The id of the image here that compose.yml names for service $1, "sha256:<64 hex>", on one line:
+# what SPIRE's agent compares with d05's list before it gives that service's container its identity
+# (deploy_role.py puts it there). Local only: no pull, no token. Every failure is 1, never 2: 2 is
+# what an observability.sh without this switch answers, and deploy_role.py tells the two apart.
+do_image_id() {
+  local svc="${1:-}" conf ref id
+  if [ "$#" -ne 1 ] || [ -z "$svc" ]; then
+    echo "[ERROR] image-id takes one service name" >&2
+    return 1
+  fi
+  conf="$(run_compose config --format json)" \
+    || { echo "[ERROR] docker compose config failed" >&2; return 1; }
+  ref="$(printf '%s' "$conf" | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["services"].get(sys.argv[1], {}).get("image", ""))' "$svc")" \
+    || { echo "[ERROR] image-id: cannot read docker compose config" >&2; return 1; }
+  if [ -z "$ref" ]; then
+    echo "[ERROR] image-id: compose.yml has no service $svc" >&2
+    return 1
+  fi
+  if ! id="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null)" || [[ ! "$id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "[ERROR] image-id: no image $ref on this host (\`images\` pulls it)" >&2
+    return 1
+  fi
+  echo "$id"
 }
 
 do_update() {
@@ -440,6 +479,20 @@ ensure_networks() {
   done
 }
 
+# The external volume compose.yml gives emporia-collector: the directory with the socket of the
+# host's SPIRE agent, which the app workload-identity-agent owns and normally makes. Made here only
+# when it is absent: a rebuilt d06 is not enrolled yet (a person approves that), so the agent's app
+# has started nothing and made no volume, and compose then refuses the whole `up`, alert-relay too.
+# An empty one is enough: the collector starts without a login and tries again, and the agent's app
+# uses this volume later (its compose warns that it did not make it). Serving host only: no replica
+# service mounts it. Never removed here.
+SOCKET_VOLUME="workload-identity-agent-socket"
+ensure_volume() {
+  if docker volume inspect "$SOCKET_VOLUME" >/dev/null 2>&1; then return 0; fi
+  info "volume $SOCKET_VOLUME: creating (the app workload-identity-agent has not made it; emporia-collector has no login until that app's agent runs)"
+  docker volume create "$SOCKET_VOLUME" >/dev/null || die "cannot create volume $SOCKET_VOLUME"
+}
+
 do_up() {
   local all svc services="" left=""
   ensure_networks
@@ -466,6 +519,7 @@ do_up() {
   if [ -n "$left" ]; then
     warn "no wrapped token for:$left; left as they are, running or not (README.md, Deploy)"
   fi
+  ensure_volume
   info "starting:$services"
   # shellcheck disable=SC2086
   run_compose up -d --wait --wait-timeout "$VERIFY_WAIT_S" --remove-orphans $services
@@ -709,19 +763,23 @@ trends_up() {
 }
 
 # emporia-collector as the trends Prometheus scraped it (job emporia) after emporia-collector-1
-# and prometheus-trends-1 started, as "openbao_failure=SUM channel_info=COUNT" ("none" for no such
-# sample). It serves /metrics before it reads OpenBao and retries the login forever (theOrg
-# emporia-collector/collector.py at f757911), so up{job="emporia"} 1 proves neither. SUM is
-# emporia_collector_openbao_failure over its categories: all 0 after an OpenBao read or a renewal
-# that worked (the renewal since #325), the failed category 1 after one that did not. COUNT is the
-# emporia_channel_info series, set only once Emporia took the login and the collector read the
-# channels.
+# and prometheus-trends-1 started, as "openbao_login=N openbao_failure=SUM channel_info=COUNT"
+# ("none" for no such sample). It serves /metrics before it reads OpenBao and retries the login
+# forever (theOrg emporia-collector/collector.py and spiffe_identity.py at 1901222), so
+# up{job="emporia"} 1 proves none of them. N is emporia_collector_openbao_login_current{mode="spiffe"}:
+# 0 until the first login by the SPIFFE identity, then 1 while its lease runs; no series when the
+# collector does not sign in that way. SUM is emporia_collector_openbao_failure over its
+# categories: no series before the first login round ends, all 0 after a login, a read or a renewal
+# that worked, the failed category 1 after one that did not. Once signed in, a failed renewal whose
+# token is still good leaves it at 0. COUNT is the emporia_channel_info series, set only once
+# Emporia took the login and the collector read the channels.
 emporia_held() {
-  local since failure channels
+  local since login failure channels
   since="$(started_at emporia-collector-1 prometheus-trends-1)" || return 1
+  login="$(prom_values 9107 "sum$(fresh 'emporia_collector_openbao_login_current{job="emporia",mode="spiffe"}' "$since")")" || return 1
   failure="$(prom_values 9107 "sum$(fresh 'emporia_collector_openbao_failure{job="emporia"}' "$since")")" || return 1
   channels="$(prom_values 9107 "count$(fresh 'emporia_channel_info{job="emporia"}' "$since")")" || return 1
-  echo "openbao_failure=${failure:-none} channel_info=${channels:-none}"
+  echo "openbao_login=${login:-none} openbao_failure=${failure:-none} channel_info=${channels:-none}"
 }
 
 # alert-relay's alert_relay_secret_present for the secrets "$@", as "secret=value ..." (sorted),
@@ -814,12 +872,15 @@ wait_reading() {
   done
 }
 
-# That each tokened service whose container exists read its secrets (the two trends ones: and used
-# them), not only that it is healthy, from samples taken after it and the trends Prometheus started:
+# That scrape-proxy, emporia-collector and alert-relay, each when its container exists (the two
+# tokened ones may not be deployed, and a replica has none), read their secrets (the two trends
+# ones: and used them), not only that they are healthy, from samples taken after each and the
+# trends Prometheus started. The gateways' are check_gateway's:
 # - scrape-proxy: the trends job it serves (theOrg trends/scrape/asyla-home-assistant.yml) reads
 #   up 1. It answers 503 without its vault token and 502 when Home Assistant refuses the token,
 #   which Prometheus records as up 0 (theOrg scrape-proxy/proxy.py);
-# - emporia-collector: no OpenBao failure and the channel names on (emporia_held);
+# - emporia-collector: signed in to OpenBao by its SPIFFE identity, no OpenBao failure and the
+#   channel names on (emporia_held);
 # - alert-relay: alert_relay_secret_present (its own metrics, live) 1 for the delivery check's ping
 #   URL, the Vikunja token (vikunja_token: ALERT_RELAY_VIKUNJA_KV in compose.yml) and the Loki
 #   query password (loki_password: ALERT_RELAY_LOKI_KV; without it the relay fetches no log
@@ -847,9 +908,9 @@ check_tokened() {
   fi
   if [ "$(service_state emporia-collector)" != missing ]; then
     if wait_reading "$EMPORIA_WANT" emporia_held; then
-      info "emporia-collector: trends $GOT, scraped after it started (OpenBao read, Emporia login, channels)"
+      info "emporia-collector: trends $GOT, scraped after it started (signed in by SPIFFE, OpenBao read, Emporia login, channels)"
     else
-      echo "[ERROR] emporia-collector: trends scraped after it started reads '${GOT:-nothing}', not openbao_failure=0 and channel_info 1 or more" >&2; rc=1
+      echo "[ERROR] emporia-collector: trends scraped after it started reads '${GOT:-nothing}', not openbao_login=1, openbao_failure=0 and channel_info 1 or more" >&2; rc=1
     fi
   fi
   if [ "$(service_state alert-relay)" != missing ]; then
@@ -1033,7 +1094,7 @@ check_gateway() {
 # docker-state-exporter, the trends retention, the blackbox self-probes, every operations
 # Prometheus target up (ingest-federate too; OTHER_STACK_JOBS only present), theOrg's rules
 # loaded (check_theorg_rules), Vector's container logs in Loki (not on a replica: no
-# Vector), the tokened services' secrets (check_tokened), each gateway's open /ready and its
+# Vector), the secrets read from OpenBao (check_tokened), each gateway's open /ready and its
 # refusal of a request with no account (check_gateway), the
 # Watchdog's ping (check_watchdog) and alert-relay's Vikunja self-test and delivery ping
 # (check_delivery). The pieces that are off (compose.yml's header) have nothing to check.
@@ -1338,10 +1399,14 @@ usage() {
   echo "" >&2
   echo "  update   - Pull the images for OBSERVABILITY_TAG (screen if interactive); use up/restart to start" >&2
   echo "  pull     - Pull the images now (inline)" >&2
-  echo "  images   - Pull every image (a newer latest too), then list them (build_host.py's replica" >&2
-  echo "             guard; deploy_role.py's pull before it mints the wrapped tokens)" >&2
+  echo "  images   - Pull every image (a newer latest too; a pinned one only when missing), then list" >&2
+  echo "             them (build_host.py's replica guard; deploy_role.py's pull before it mints the" >&2
+  echo "             wrapped tokens)" >&2
   echo "  digests  - Each image with the registry digest it was pulled by (no pull; deploy_role.py" >&2
   echo "             reads the theOrg revision from its provenance)" >&2
+  echo "  image-id - image-id <service>, alone: the id of the image here that compose.yml names for it" >&2
+  echo "             (no pull, no token; deploy_role.py lists it on d05 for the service's SPIFFE" >&2
+  echo "             identity). Exit 1 for an unknown service or an absent image" >&2
   echo "  up       - Data directories, missing images (none pulled with a wrapped token here), then" >&2
   echo "             the stack; a tokened service ($VAULT_READERS) only with its token" >&2
   echo "             (replica: $REPLICA_SERVICES)" >&2
@@ -1351,7 +1416,8 @@ usage() {
   echo "             Prometheus on ingest, docker-state-exporter, trends retention, the blackbox" >&2
   echo "             self-probes, every operations Prometheus target up (ingest-federate too; chat-api" >&2
   echo "             only present), theOrg's chat-api rule group loaded," >&2
-  echo "             Vector's container logs in Loki, the tokened services' secrets, each" >&2
+  echo "             Vector's container logs in Loki, the secrets read from OpenBao (by" >&2
+  echo "             emporia-collector with its SPIFFE identity), each" >&2
   echo "             gateway's /ready 200 and its 401 with no account, the Watchdog's" >&2
   echo "             healthchecks.io ping, and" >&2
   echo "             alert-relay's Vikunja self-test and delivery check ping" >&2
@@ -1373,6 +1439,12 @@ fi
 
 if [ "$1" = "logs" ]; then
   run_compose logs -f "${@:2}"
+  exit 0
+fi
+
+# Takes a service name, so it is not one of the switches that can be combined.
+if [ "$1" = "image-id" ]; then
+  do_image_id "${@:2}" || exit 1
   exit 0
 fi
 

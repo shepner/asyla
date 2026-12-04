@@ -5,6 +5,7 @@
 # f7579118fdac5d90101a5ec6698200ae2c9d836f (#327; design 4 since #311; DEPLOY.md at that sha),
 # and compose.cadvisor.yml at 7c200a7 (observability#395; theOrg #1669, asyla #1694).
 # The images follow theOrg's `latest`; the revision is read from the images' provenance at deploy.
+# One is pinned instead, emporia-collector's (its service below says why).
 # Project, container names, volume names and the network are theOrg's. asyla's choices:
 # - the Docker-socket, blackbox and cAdvisor pieces are folded in; credential-probe and the Ollama
 #   log are not here. MONITOR_THEORG is on (theOrg's rules, on the Mini's series federated from
@@ -32,19 +33,23 @@
 #   (FEDERATE_INGEST=true: the job ingest-federate, one match[] per theOrg job name), folded in
 #   here as the other pieces are; the pushgateway's 127.0.0.1:9091 publish is dropped (nothing on
 #   d06 used it);
-# - no build sections: theOrg's published images of OBSERVABILITY_TAG (observability.sh: latest);
+# - no build sections: theOrg's published images of OBSERVABILITY_TAG (observability.sh: latest),
+#   and emporia-collector's pinned one;
 # - no port on every address: every port on 127.0.0.1 only (Alertmanager on 9093,
 #   docker-state-exporter on 9099); the pushgateway has none (nothing on d06 pushes to it);
 # - Loki, the three Prometheus and Alertmanager keep their data on d06's local data disk, as named
 #   volumes bound to OBSERVABILITY_ROOT (theOrg decision asyla-network-monitoring §8: never NFS);
 # - no secret is in any file, volume or container environment (asyla SEC-5 and SEC-7; the
-#   operator, 2026-11-03: secrets live only in OpenBao). alert-relay, emporia-collector,
-#   scrape-proxy and the three gateways each read theirs from OpenBao in-process with their own token:
+#   operator, 2026-11-03: secrets live only in OpenBao). alert-relay, scrape-proxy and the three
+#   gateways each read theirs from OpenBao in-process with their own token:
 #   deploy_role.py (beside this file) mints it from the observability-d06 token role and passes it
 #   response-wrapped, single use, in <NAME>_OPENBAO_WRAPPED_TOKEN. Each container spends it at
 #   start, so what Docker keeps is a spent wrapping token. The *_KV settings name asyla's records
 #   (the role's policies, secrets-vault policies/hubs.toml). A tokened service starts only with its
-#   token (observability.sh); after a reboot or a Docker restart it loops until the next deploy.
+#   token (observability.sh); after a reboot or a Docker restart it loops until the next deploy;
+# - emporia-collector reads its login from OpenBao in-process too, but signs in by its SPIFFE
+#   identity, with no token (asyla #1811; theOrg compose.emporia-spiffe.yml at 1901222, folded in).
+#   So it comes back by itself after a reboot.
 #
 # On: alert tasks (alert-relay files each alert as a task in Vikunja project 170, asyla's child of
 # theOrg's Alerts project, or 169, theOrg's, for an alert whose alert_repo names theOrg;
@@ -467,9 +472,18 @@ services:
   # Emporia Vue minute data into prometheus-trends by remote write, backfilling what Emporia still
   # holds (emporia-collector/collector.py). Its own /metrics (9108) is not published. The Emporia
   # login is read from OpenBao in-process: *_KV is a plain path, the field EMPORIA_KV_FIELD
-  # (default value). With no token at all it exits, so it starts only with its token.
+  # (default value). It signs in to OpenBao by its SPIFFE identity (theOrg compose.emporia-spiffe.yml
+  # at 1901222; asyla #1811), which it gets from the host's SPIRE agent (the app
+  # workload-identity-agent) over the socket in the volume below. So it has no wrapped token:
+  # OPENBAO_WRAPPED_TOKEN must not be here at all, with both the collector exits 2. `up` always
+  # starts it, and it signs in again by itself after a restart.
+  # The image is pinned to one build, not `latest`: SPIRE gives the identity only to the image id
+  # that d05 lists (d05/apps/workload-identity, image-digests.json), so a `latest` that moved by
+  # itself would lose its login. Docker reads the digest only; the tag names theOrg's commit, which
+  # deploy_role.py compares with the image's provenance. This line is the only place the pin is
+  # written. A new version is a commit here (README.md).
   emporia-collector:
-    image: gitea.asyla.org/theorg/observability-emporia-collector:${OBSERVABILITY_TAG:?}
+    image: gitea.asyla.org/theorg/observability-emporia-collector:19012224e30a1cfa1b53fc42c1d21d95f23e07cf@sha256:b2a8b053facbf210d39405b54febbc0b64528ba9424caac6273fb49aa7e9a741
     container_name: emporia-collector-1
     depends_on:
       prometheus-trends:
@@ -477,12 +491,18 @@ services:
     environment:
       TRENDS_URL: http://prometheus-trends:9090
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
-      OPENBAO_WRAPPED_TOKEN: ${EMPORIA_OPENBAO_WRAPPED_TOKEN:-}
+      OPENBAO_IDENTITY: spiffe
+      # d05/apps/workload-identity/hostid/spiffe-roles.json, this service's role.
+      OPENBAO_SPIFFE_ROLE: spiffe-observability-emporia-collector
       EMPORIA_USERNAME_KV: secret/hubs/asyla/emporia-username
       EMPORIA_PASSWORD_KV: secret/hubs/asyla/emporia-password
+    volumes:
+      # The directory, not the socket: the agent replaces api.sock whenever it starts.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9108/metrics', timeout=5)"]
+      # Unhealthy after 15 minutes without a login to OpenBao (theOrg collector.py, health_app).
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9108/healthz', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -665,6 +685,10 @@ volumes:
     driver_opts: { type: none, o: bind, device: "${OBSERVABILITY_ROOT:?}/prometheus-ingest-data" }
   vector-disk-buffer:
     name: observability-vector-disk-buffer
+  # The SPIRE agent's socket, owned by the app workload-identity-agent. External, so compose neither
+  # makes nor removes it; observability.sh (ensure_volume) makes it when that app has not yet.
+  workload-identity-agent-socket:
+    external: true
 
 networks:
   observability-net:

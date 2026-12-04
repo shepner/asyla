@@ -11,7 +11,10 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    theOrg image, so a newer `latest` replaces the one d06 has (a third-party image, pinned by
    version, only when missing). The installed script must list theOrg images of the tag this
    repo's observability.sh names (`latest`, or a theOrg sha a commit pins), each on its REGISTRY.
-2. revision: the theOrg observability commit the pulled images were built from. `observability.sh
+   Exempt is an image this repo's compose.yml pins (REPO:<theOrg commit>@sha256:<digest>: the
+   emporia-collector, asyla #1811): d06 must list exactly that reference, and `images` pulls it
+   only when it is missing. Any other pin, or none, is another scripts tree: exit 1, nothing minted.
+2. revision: the theOrg observability commit R the pulled images were built from. `observability.sh
    digests` on d06 (no token) gives the registry digest each theOrg image was pulled by (the same
    images as step 1); the provenance attestation the registry holds in that image index
    (buildkit's, from theOrg's publish-images) names its vcs.revision, with vcs.source theOrg's
@@ -19,48 +22,65 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    theOrg image the same one (a pinned sha: that one), else exit 1, nothing minted. Every answer
    read by digest must hash to it. Not the OCI revision label: theOrg's images do not set it, and
    loki's carries its base image's.
+   A pinned image has no part in R. Its pinned digest must be among those d06 has it by, and that
+   digest's provenance must name one commit, the one in the pin's tag (Docker ignores the tag
+   beside a digest, so only this ties the two). Its commit is printed beside R: a pin left behind
+   shows in every deploy.
 3. the minting tool: theOrg observability's scripts/vault_identity.py and openbao.py at TOOL_REV
    (pinned here, not R: this code mints with asyla's hub token, so it runs only at a commit asyla
    reviewed), `git show` from the local clone (THEORG_CLONE) into a private temp dir (0700, code
    only, removed after), so the clone's own checkout is never moved. The clone is fetched first;
-   R and TOOL_REV must be on its origin/main (`latest` is pushed from main only), and the two
-   files must be the same at R as at TOOL_REV, else exit 1, nothing minted: review theOrg's change
-   and bump TOOL_REV.
-4. asyla's hub OpenBao token, in this process (secrets-vault's openbao_client.token(), the hub
+   R, TOOL_REV and each pin's commit must be on its origin/main (`latest` is pushed from main
+   only), and the two files must be the same at R as at TOOL_REV, else exit 1, nothing minted:
+   review theOrg's change and bump TOOL_REV.
+4. holder images, add: for each HOLDERS line (a service that signs in to OpenBao by its SPIFFE
+   identity, so no token is minted for it) the id of the image d06 has for it (`observability.sh
+   image-id`), and `workload-identity.sh holder-image add` on d05: the holder may have this image
+   too, next to the one that runs. It waits until SPIRE's server has the entry. Before the mint,
+   because a wrapping token lives 300 s. No token and no secret goes to d05. A failure: exit 1,
+   nothing minted; an id that was added stays (step 8 of the next good run leaves only its own).
+5. asyla's hub OpenBao token, in this process (secrets-vault's openbao_client.token(), the hub
    of the working directory), set only in the minting tool's environment as BAO_TOKEN;
    OPENBAO_TOKEN, VAULT_TOKEN and BAO_ROOT_TOKEN are removed from it. With
    OBSERVABILITY_DEPLOY_VAULT_TOKEN set (below), that token instead: no hub sign-in.
-5. `vault_identity.py --token-role observability-d06` with one --identity per IDENTITIES line
-   (one wrapped token for each of the six components scrape-proxy, emporia-collector,
-   alert-relay, loki-gateway, prometheus-write-gateway and pushgateway-gateway; each gateway's
-   records are every account of its registry, loki-clients.toml, prometheus-write-clients.toml
-   and pushgateway-clients.toml; the role grants loki-gateway's since theorg #1276, and until it
-   has the other two components the mint stops here with nothing started), which then runs `build_host.py d06 build --only apps --app observability --apply`: build_host
+6. `vault_identity.py --token-role observability-d06` with one --identity per IDENTITIES line
+   (one wrapped token for each of the five components scrape-proxy, alert-relay, loki-gateway,
+   prometheus-write-gateway and pushgateway-gateway; each gateway's records are every account of
+   its registry, loki-clients.toml, prometheus-write-clients.toml and pushgateway-clients.toml;
+   the role grants loki-gateway's since theorg #1276, and until it has the other two components
+   the mint stops here with nothing started), which then runs
+   `build_host.py d06 build --only apps --app observability --apply`: build_host
    sends each wrapping token to `observability.sh up` over SSH stdin, as a start_env_optional
    name of d06/host.toml. A mint that fails (a missing record, a policy that does not take) exits
    1 before anything starts, and so does this script. A start that fails may leave the stack
    partly recreated: this script says which of the two it was.
-6. verify: the app's own `verify` on d06 (host.toml [[app]] verify, as build_host's verify phase
+7. verify: the app's own `verify` on d06 (host.toml [[app]] verify, as build_host's verify phase
    runs it; `--only apps` skips that phase), with OBSERVABILITY_REVISION=<the revision> on its
    command line (not a secret), which it prints. It needs no token and waits for the first
    scrapes. A verify that fails makes this script exit 1.
+8. holder images, only: `workload-identity.sh holder-image only` on d05 with the same id: the
+   holder may have no other image from here on. Not after a failed mint, start or verify: d05 then
+   accepts both images, the old one and the new one, so either can run. A failure here exits 1 and
+   says that the stack runs and verifies, and that d05 may still accept the old image.
 
 Never prints, logs or writes a token or a value; no file holds one. --dry-run prints the plan from
 local files only: it mints nothing and contacts nothing (no SSH, no vault, no fetch, no registry).
 --revision-only runs steps 1-3 without writing the tool (the pull, the digests, the provenance,
 origin/main and the TOOL_REV check), prints R and exits 0 (1 on any stop): no hub token, nothing
-minted, nothing started.
+minted, nothing started, d05 not contacted.
 
 --installed (with a run or --revision-only) replaces step 1's pull with the images d06 already has:
-`observability.sh digests` alone, each theOrg image of the tag this repo's script names and each with
-a registry digest (one never pulled has none: stop, nothing minted). Steps 2-6 are unchanged, and
-`up` never pulls while a wrapped token is in its environment, so the stack starts again on exactly
-the images it ran: new tokens, no update. host-maintenance's heal uses it after a reboot leaves the
-tokened services on spent tokens (README, Restart behaviour); an update stays a run without it.
+`observability.sh digests` alone, each theOrg image of the tag this repo's script names (or its pin)
+and each with a registry digest (one never pulled has none: stop, nothing minted). Steps 2, 3 and
+5-7 are unchanged, and `up` never pulls while a wrapped token is in its environment, so the stack
+starts again on exactly the images it ran: new tokens, no update. host-maintenance's heal uses it
+after a reboot leaves the tokened services on spent tokens (README, Restart behaviour); an update
+stays a run without it. The heal brings the alerts back, which must not wait for d05: in steps 4 and
+8 every failure is a WARNING and the run goes on. A holder whose `add` failed gets no `only`.
 
 Off the workstation (host-maintenance's redeploy job, in its runner container), from this
 script's environment; unset, everything is as above:
-  OBSERVABILITY_DEPLOY_VAULT_TOKEN=TOKEN  the vault token for step 4 (the job's own login), used
+  OBSERVABILITY_DEPLOY_VAULT_TOKEN=TOKEN  the vault token for step 5 (the job's own login), used
       as BAO_TOKEN instead of the hub sign-in. Taken out of this process's environment before
       anything runs, so no git, ssh or other child gets it under that name; set but empty, or
       more than one word: exit 1, nothing contacted. Every other step is unchanged: the same
@@ -69,10 +89,15 @@ script's environment; unset, everything is as above:
       of ~/local/theOrg/projects/observability; it must have origin/main fetched, or fetchable
   OBSERVABILITY_DEPLOY_SECRETS_CLIENT=DIR secrets-vault's client/ (only for the hub sign-in),
       instead of ~/local/theOrg/projects/secrets-vault/client
-  build_host.py's SSH override (BUILD_HOST_SSH_*, its docstring) reaches d06 for steps 1, 2, 5
-  and 6: this script's SSH goes through build_host.ssh, and the start's build_host.py inherits it.
+  build_host.py's SSH override (BUILD_HOST_SSH_*, its docstring) reaches d06 for steps 1, 2, 4, 6
+  and 7, and d05 for 4 and 8 (its key and host key must be good for d05 too): this script's SSH
+  goes through build_host.ssh, and the start's build_host.py inherits it.
 
-Turning a component off, or adding a record to one, is a one-line edit of IDENTITIES.
+Turning a component off, or adding a record to one, is a one-line edit of IDENTITIES. Turning a
+holder off: take its line out of HOLDERS (steps 4 and 8 then do nothing for it) and its service out
+of compose.yml or back to another sign-in. Its image id may stay on d05: the list only narrows who
+gets the identity. Its line stays while the service signs in by SPIFFE: without it a new image is
+not on d05's list and gets no identity.
 """
 from __future__ import annotations
 
@@ -107,7 +132,7 @@ KV = "secret/hubs/asyla"
 # and a vault token it already holds, from these variables. Unset, the workstation's (docstring).
 THEORG_CLONE_ENV = "OBSERVABILITY_DEPLOY_THEORG_CLONE"       # a clone of theOrg observability
 SECRETS_CLIENT_ENV = "OBSERVABILITY_DEPLOY_SECRETS_CLIENT"   # secrets-vault's client/ directory
-VAULT_TOKEN_ENV = "OBSERVABILITY_DEPLOY_VAULT_TOKEN"         # instead of the hub sign-in (step 4)
+VAULT_TOKEN_ENV = "OBSERVABILITY_DEPLOY_VAULT_TOKEN"         # instead of the hub sign-in (step 5)
 
 
 def env_path(name: str, default: Path) -> Path:
@@ -130,6 +155,8 @@ CALLER_TOKENS = ("OPENBAO_TOKEN", "VAULT_TOKEN", "BAO_ROOT_TOKEN")
 TAG_LINE = re.compile(r'^OBSERVABILITY_TAG="\$\{OBSERVABILITY_TAG_OVERRIDE:-([0-9a-f]{7,40}|latest)\}"', re.M)
 REGISTRY_LINE = re.compile(r'^REGISTRY="([a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?)"$', re.M)
 THEORG_REF = re.compile(r"(^|/)theorg/", re.I)   # an image reference of theOrg's
+IMAGE_LINE = re.compile(r"^\s+image:\s*[\"']?([^\s\"'#]+)", re.M)   # a service's image in compose.yml
+PIN_REF = re.compile(r"[^\s@]+:([0-9a-f]{40})@(sha256:[0-9a-f]{64})")   # a pin: the theOrg commit, the index digest
 IMAGES_TIMEOUT = 1800   # s: `images` pulls every theOrg image
 DIGESTS_TIMEOUT = 120   # s: `digests` reads the local images only
 GIT_TIMEOUT = 120       # s: per git command on the theOrg clone (a fetch included)
@@ -144,9 +171,26 @@ INDEX_ACCEPT = ", ".join(("application/vnd.oci.image.index.v1+json",
                           "application/vnd.oci.image.manifest.v1+json"))
 VERIFY_TIMEOUT = 1800   # s: verify waits up to VERIFY_WAIT_S (300 s) per wait, a few in a row
 
+# The services that sign in to OpenBao by their SPIFFE identity (no wrapped token, so no IDENTITIES
+# line), each with the SPIFFE id secrets-vault gives it: the same as in hostid/spiffe-roles.json on
+# HOLDER_HOST, whose SPIRE gives the identity only to the images listed there (steps 4 and 8).
+HOLDERS = [
+    ("emporia-collector", "spiffe://theorg.asyla.org/d06/observability/emporia-collector"),
+]
+HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
+# d05's `holder-image` first waits for the app's lock (a run of the host certificate's timer holds it
+# for seconds, a deploy of that app for longer): HOLDER_LOCK_WAIT, on its command line. `add` then
+# waits up to 180 s for SPIRE's server (workload-identity.sh CONTROLLER_WAIT; its last round may end
+# 13 s later: a 3 s sleep and a 10 s docker exec). So `add` takes 60 + 193 = 253 s at most and `only`
+# 60 s, each and some 30 s for SSH (its connect timeout is 10 s) and the writing: the script's own
+# [ERROR] line always comes before this end. Both together are at most 375 s of the 1500 s
+# host-maintenance gives a whole deploy.
+HOLDER_LOCK_WAIT = 60
+HOLDER_TIMEOUT = {"add": 285, "only": 90}   # s
+
 # (component, the variable observability.sh up receives its wrapping token in, KV records): a
 # record is a name under KV, or a full mount-first path when it starts with "secret/" (kv_path).
-# Plain paths: vault_identity.py kv= takes no #field. One line per component: six wrapped tokens.
+# Plain paths: vault_identity.py kv= takes no #field. One line per component: five wrapped tokens.
 def loki_client_names(registry: Path) -> list[str]:
     """The account names of a gateway registry in loki-clients.toml's format (its [clients.<name>]
     tables), in the file's order."""
@@ -155,7 +199,6 @@ def loki_client_names(registry: Path) -> list[str]:
 
 IDENTITIES = [
     ("scrape-proxy", "SCRAPE_PROXY_OPENBAO_WRAPPED_TOKEN", ["home-assistant-prometheus-token"]),
-    ("emporia-collector", "EMPORIA_OPENBAO_WRAPPED_TOKEN", ["emporia-username", "emporia-password"]),
     # The SMTP login, the Watchdog's ping URL (on: observability.sh ALERT_WATCHDOG_PING), the
     # Vikunja token for alert tasks in project 170 (user svc-alert-relay-d06's, outside KV:
     # secrets-vault#46, 5a75b93, grants token role observability-d06 read on it), the delivery
@@ -204,6 +247,22 @@ def stack_registry(script: Path) -> str:
     if not m:
         raise Stop(f"{script}: no REGISTRY=\"<host>\" line")
     return m.group(1)
+
+
+def compose_pins(compose: Path, registry: str) -> list[str]:
+    """The theOrg images this repo's compose.yml pins by digest, as it writes them. Each must be
+    REGISTRY/REPO:<40-hex theOrg commit>@sha256:<64 hex>, else Stop: the commit is what its
+    provenance is compared with."""
+    pins = sorted({r for r in IMAGE_LINE.findall(compose.read_text()) if THEORG_REF.search(r) and "@" in r})
+    for r in pins:
+        if not PIN_REF.fullmatch(r) or split_ref(r)[0] != registry:
+            raise Stop(f"{compose}: {r[:300]} is not {registry}/REPO:<40-hex commit>@sha256:<64 hex>; nothing minted")
+    return pins
+
+
+def pin_commit(pin: str) -> str:
+    """The theOrg commit in a pinned reference's tag."""
+    return PIN_REF.fullmatch(pin)[1]
 
 
 def kv_path(record: str) -> str:
@@ -287,13 +346,14 @@ def has_tool(tag: str) -> bool:
     return all(git("cat-file", "-e", f"{tag}:scripts/{f}", check=False).returncode == 0 for f in TOOL_FILES)
 
 
-def check_tool(rev: str) -> None:
-    """After a fetch of origin: REV (the images' revision) and TOOL_REV are on the clone's
-    origin/main (`latest` is pushed from main only), and the minting tool is the same at REV as at
-    TOOL_REV, the commit asyla reviewed. Mints nothing, writes nothing."""
+def check_tool(rev: str, pins: list[str]) -> None:
+    """After a fetch of origin: REV (the images' revision), TOOL_REV and the commit of each of PINS
+    are on the clone's origin/main (`latest` is pushed from main only), and the minting tool is the
+    same at REV as at TOOL_REV, the commit asyla reviewed. Mints nothing, writes nothing."""
     if git("fetch", "--quiet", "origin", check=False).returncode != 0:
         print(f"  WARNING: git fetch origin in {THEORG_CLONE} failed; using the clone as it is")
-    for what, c in (("R", rev), ("TOOL_REV", TOOL_REV)):
+    for what, c in (("R", rev), ("TOOL_REV", TOOL_REV),
+                    *((f"the pin of {image_repo(p)},", pin_commit(p)) for p in pins)):
         if git("cat-file", "-e", f"{c}^{{commit}}", check=False).returncode != 0:
             raise Stop(f"{what} {c[:12]} is not in {THEORG_CLONE}; nothing minted")
         if git("merge-base", "--is-ancestor", c, MAIN, check=False).returncode != 0:
@@ -309,10 +369,10 @@ def check_tool(rev: str) -> None:
         raise Stop(f"git diff TOOL_REV R in {THEORG_CLONE}: exit {d.returncode}; nothing minted")
 
 
-def unpack_tool(rev: str, into: Path) -> None:
-    """vault_identity.py and openbao.py at TOOL_REV into INTO (code only), once check_tool(REV)
+def unpack_tool(rev: str, pins: list[str], into: Path) -> None:
+    """vault_identity.py and openbao.py at TOOL_REV into INTO (code only), once check_tool(REV, PINS)
     passed: the tool at R is the same, and only code asyla reviewed runs with its hub token."""
-    check_tool(rev)
+    check_tool(rev, pins)
     for f in TOOL_FILES:
         (into / f).write_text(git("show", f"{TOOL_REV}:scripts/{f}").stdout)
     if "--token-role" not in (into / "vault_identity.py").read_text():
@@ -337,10 +397,28 @@ def theorg_images(refs: list[str], registry: str, what: str) -> list[str]:
     return theorg
 
 
-def pull_images(spec: dict, tag: str, registry: str) -> list[str]:
+def not_masters(host: str, theorg: list[str], tag: str, pins: list[str]) -> str:
+    """Why THEORG, the theOrg images the host's installed script lists, are not this repo's: one that
+    is neither of TAG nor exactly one of PINS, a pin it does not list, or none of TAG. "" when they
+    are."""
+    follow = [i for i in theorg if i not in pins]
+    stale = [i for i in follow if not i.endswith(f":{tag}")]
+    absent = [p for p in pins if p not in theorg]
+    if follow and not stale and not absent:
+        return ""
+    return (f"{host}'s installed {APP}.sh lists {len(theorg)} theOrg image(s), {len(stale)} not of {tag[:12]}"
+            + (f", and not the pinned {', '.join(image_name(p) for p in absent)}" if absent else "")
+            + f": {host}'s scripts tree is not this repo's master; nothing minted")
+
+
+def pinned_text(pins: list[str]) -> str:
+    return f", {len(pins)} pinned in compose.yml ({', '.join(image_name(p) for p in pins)})" if pins else ""
+
+
+def pull_images(spec: dict, tag: str, registry: str, pins: list[str]) -> list[str]:
     """`observability.sh images` on the host with the pull token over stdin (it pulls every theOrg
-    image); its theOrg images must be on REGISTRY and of TAG (the installed script is this repo's).
-    Returns them."""
+    image, a pinned one when missing); its theOrg images must be on REGISTRY and of TAG, or exactly
+    PINS (the installed script is this repo's). Returns them."""
     a = app_of(spec)
     host = spec["host"]
     pairs = build_host.app_env(spec, a, start=False)
@@ -355,45 +433,51 @@ def pull_images(spec: dict, tag: str, registry: str) -> list[str]:
         raise Stop(f"`{APP}.sh images` on {host}: exit {r.returncode}; nothing minted, nothing started")
     images = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
     theorg = theorg_images(images, registry, f"{host}'s `{APP}.sh images`")
-    stale = [i for i in theorg if not i.endswith(f":{tag}")]
-    if not theorg or stale:
-        raise Stop(f"{host}'s installed {APP}.sh lists {len(theorg)} theOrg image(s), {len(stale)} not of "
-                   f"{tag[:12]}: {host}'s scripts tree is not this repo's master; nothing minted. Merge this "
-                   f"change to master, then install master on {host}: {bootstrap_hint(host)}; then run this again")
-    print(f"  {len(images)} image(s) ready, {len(theorg)} theOrg image(s) of {tag[:12]} pulled from {registry}")
+    why = not_masters(host, theorg, tag, pins)
+    if why:
+        raise Stop(f"{why}. Merge this change to master, then install master on {host}: {bootstrap_hint(host)}; "
+                   "then run this again")
+    print(f"  {len(images)} image(s) ready, {len([i for i in theorg if i not in pins])} theOrg image(s) of "
+          f"{tag[:12]} pulled from {registry}{pinned_text(pins)}")
     return theorg
 
 
-def installed_images(spec: dict, tag: str, registry: str) -> list[str]:
+def installed_images(spec: dict, tag: str, registry: str, pins: list[str]) -> list[str]:
     """--installed: the theOrg images the host already has, with no pull (`observability.sh digests`,
-    no token). Each must be of TAG (the installed script is this repo's) and carry a registry digest
-    (one never pulled has none), else Stop before anything is minted. Returns them, as pull_images
-    does."""
+    no token). Each must be of TAG, or exactly one of PINS (the installed script is this repo's), and
+    carry a registry digest (one never pulled has none), else Stop before anything is minted. Returns
+    them, as pull_images does."""
     host = spec["host"]
     digests = image_digests(spec, registry)
     theorg = sorted(digests)
-    stale = [i for i in theorg if not i.endswith(f":{tag}")]
-    if stale:
-        raise Stop(f"{host}'s installed {APP}.sh lists {len(theorg)} theOrg image(s), {len(stale)} not of "
-                   f"{tag[:12]}: {host}'s scripts tree is not this repo's master; nothing minted. Install "
-                   f"master on {host}: {bootstrap_hint(host)}; then run this again")
+    why = not_masters(host, theorg, tag, pins)
+    if why:
+        raise Stop(f"{why}. Install master on {host}: {bootstrap_hint(host)}; then run this again")
     absent = [image_name(i) for i in theorg if not digests[i]]
     if absent:
         raise Stop(f"--installed: {host} has no pulled copy of {', '.join(absent)}; nothing minted. "
                    "Run without --installed (it pulls first)")
-    print(f"  {len(theorg)} theOrg image(s) of {tag[:12]} already on {host}, each with a registry digest (no pull)")
+    print(f"  {len(theorg) - len(pins)} theOrg image(s) of {tag[:12]}{pinned_text(pins)} already on {host}, "
+          "each with a registry digest (no pull)")
     return theorg
 
 
 def image_name(ref: str) -> str:
-    return ref.rsplit("/", 1)[-1]
+    """NAME:TAG of an image reference, without its digest."""
+    return ref.split("@", 1)[0].rsplit("/", 1)[-1]
+
+
+def image_repo(ref: str) -> str:
+    """NAME of an image reference, without its tag."""
+    return split_ref(ref)[1].rsplit("/", 1)[-1]
 
 
 def split_ref(ref: str) -> tuple[str, str]:
-    """(registry host, repository) of an image reference HOST/REPO[:TAG]; ("", REF) without a host."""
+    """(registry host, repository) of an image reference HOST/REPO[:TAG][@DIGEST]; ("", REF) without
+    a host."""
     if "/" not in ref:
         return "", ref
-    host, rest = ref.split("/", 1)
+    host, rest = ref.split("@", 1)[0].split("/", 1)
     return host, (rest.rsplit(":", 1)[0] if ":" in rest.rsplit("/", 1)[-1] else rest)
 
 
@@ -554,11 +638,12 @@ def revisions_of(reg: Registry, repo: str, digest: str) -> set[str]:
     return revs
 
 
-def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str]) -> str:
-    """The one theOrg observability commit every pulled theOrg image was built from (docstring,
-    step 2): `digests` must list the theOrg images `images` pulled (PULLED), all on REGISTRY, and
-    each digest's provenance must name exactly one commit, the same for all. A pinned TAG must be
-    that commit."""
+def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins: list[str]) -> str:
+    """The one theOrg observability commit every pulled theOrg image that follows TAG was built from
+    (docstring, step 2): `digests` must list the theOrg images `images` pulled (PULLED), all on
+    REGISTRY, and each digest's provenance must name exactly one commit, the same for all. A pinned
+    TAG must be that commit. An image of PINS is read by its pinned digest only, which the host must
+    have it by, and must be built from the commit in its own tag, whatever the others say."""
     digests = image_digests(spec, registry)
     # As sets: `images` names an image once per service (the three gateways share one image),
     # `digests` once per image.
@@ -572,6 +657,12 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str]) -> st
             if not ds:
                 bad.append(f"{image_name(ref)}: no registry digest on {spec['host']}")
                 continue
+            pin = PIN_REF.fullmatch(ref) if ref in pins else None
+            if pin and pin[2] not in ds:
+                bad.append(f"{image_name(ref)}: {spec['host']} has it by {', '.join(d[:19] for d in ds)}, not by "
+                           f"the pinned {pin[2][:19]}")
+                continue
+            ds = [pin[2]] if pin else ds
             per = [revisions_of(reg, split_ref(ref)[1], d) for d in ds]
             named = set().union(*per) - {""}
             unread = sum(1 for r in per if not r or "" in r)   # no attestation, or one naming no theOrg commit
@@ -579,6 +670,10 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str]) -> st
                 bad.append(f"{image_name(ref)}: no theOrg revision in its provenance ({unread} of {len(ds)} digest(s))")
             elif len(named) != 1:
                 bad.append(f"{image_name(ref)}: revisions {', '.join(sorted(r[:12] for r in named))}")
+            elif pin:
+                if named != {pin[1]}:
+                    bad.append(f"{image_name(ref)}: the pinned digest was built from {named.pop()[:12]}, not from "
+                               "the commit in its tag")
             else:
                 found[ref] = named.pop()
     except (ValueError, KeyError, TypeError, AttributeError) as e:
@@ -595,7 +690,101 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str]) -> st
         raise Stop(f"the images of {tag[:12]} name {rev[:12]} as their build revision; nothing minted")
     print(f"  theOrg observability revision {rev} (the provenance of the {len(found)} pulled theOrg "
           f"images, each read by its registry digest)")
+    for p in pins:
+        c = pin_commit(p)
+        print(f"  {image_repo(p)} is pinned in compose.yml at theOrg observability {c} (its provenance says so "
+              f"too): {'the same commit' if c == rev else 'another commit than the others'}")
     return rev
+
+
+def holder_script() -> str:
+    return build_host.app_script(HOLDER_HOST, HOLDER_APP)
+
+
+def holder_image_id(spec: dict, service: str) -> str:
+    """The id of the image the host has for SERVICE, as its compose.yml names it (`observability.sh
+    image-id`, no token, no pull). Any other answer: Stop."""
+    host = spec["host"]
+    what = f"`{APP}.sh image-id {service}` on {host}"
+    try:
+        r = build_host.ssh(host, f"{build_host.app_script(spec['apps_tree'], APP)} image-id {service}",
+                           check=False, timeout=DIGESTS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise Stop(f"{what}: no end in {DIGESTS_TIMEOUT} s")
+    except (build_host.Fail, OSError) as e:
+        raise Stop(f"{what}: {e}")
+    if r.returncode == 2:   # its usage: an unknown switch (image-id's own failures are 1)
+        raise Stop(f"{what}: exit 2: {host}'s scripts tree is older than this repo's master. Install master on "
+                   f"{host}: {bootstrap_hint(host)}")
+    if r.returncode != 0:
+        raise Stop(f"{what}: exit {r.returncode}: {(r.stderr or '').strip()[-500:]}")
+    image = r.stdout.removesuffix("\n")
+    if not DIGEST.fullmatch(image):
+        raise Stop(f"{what}: {image[:24]!r} is not sha256:<64 hex>")
+    return image
+
+
+def holder_image(how: str, spiffe_id: str, image: str) -> None:
+    """`workload-identity.sh holder-image add|only SPIFFE_ID IMAGE_ID` on d05, its lines shown as they
+    come. No token and no stdin. Any failure: Stop."""
+    what = f"`{HOLDER_APP}.sh holder-image {how}` on {HOLDER_HOST}"
+    sys.stdout.flush()
+    try:
+        r = build_host.ssh(HOLDER_HOST, f"WORKLOAD_IDENTITY_LOCK_WAIT={HOLDER_LOCK_WAIT} {holder_script()} "
+                                        f"holder-image {how} {spiffe_id} {image}",
+                           check=False, stream=True, timeout=HOLDER_TIMEOUT[how])
+    except subprocess.TimeoutExpired:
+        raise Stop(f"{what}: no end in {HOLDER_TIMEOUT[how]} s")
+    except (build_host.Fail, OSError) as e:
+        raise Stop(f"{what}: {e}")
+    if r.returncode == 2:   # its usage
+        raise Stop(f"{what}: exit 2: {HOLDER_HOST}'s scripts tree is older than this repo's master. Install master "
+                   f"on {HOLDER_HOST}: {bootstrap_hint(HOLDER_HOST)}")
+    if r.returncode != 0:
+        raise Stop(f"{what}: exit {r.returncode} (its lines are above)")
+
+
+def add_holder_images(spec: dict, installed: bool) -> dict[str, str]:
+    """Step 4: {SPIFFE id: image id} of each holder whose image on the host is on d05's list and known
+    to SPIRE. A failure is a Stop, nothing minted; with INSTALLED a WARNING, and the holder is not in
+    the answer."""
+    added = {}
+    for service, spiffe_id in HOLDERS:
+        try:
+            image = holder_image_id(spec, service)
+            print(f"  {service}: image {image} on {spec['host']}; {HOLDER_HOST} may give it {spiffe_id}")
+            holder_image("add", spiffe_id, image)
+        except Stop as e:
+            if not installed:
+                raise Stop(f"{e}; nothing minted, nothing started")
+            print(f"  WARNING: {service}: {e}. The run goes on: the alerts do not wait for {HOLDER_HOST}. {service} "
+                  f"gets its identity only if {HOLDER_HOST} already accepts its image")
+            continue
+        added[spiffe_id] = image
+    return added
+
+
+def only_holder_images(spec: dict, added: dict[str, str], installed: bool) -> None:
+    """Step 8, after a verify that passed: each holder in ADDED may have no other image. A failure is
+    a Stop that says what runs and what d05 still accepts; with INSTALLED a WARNING. A holder not in
+    ADDED is left as it is."""
+    failed = []
+    for service, spiffe_id in HOLDERS:
+        if spiffe_id not in added:
+            print(f"  {service}: skipped, because the `add` before the start did not succeed (the WARNING above): "
+                  f"{HOLDER_HOST}'s list stays as it is")
+            continue
+        try:
+            holder_image("only", spiffe_id, added[spiffe_id])
+        except Stop as e:
+            why = (f"{service}: {e}: {HOLDER_HOST} may still accept its old image id too. Run this again, or on "
+                   f"{HOLDER_HOST}: {holder_script()} holder-image only {spiffe_id} {added[spiffe_id]}")
+            if installed:
+                print(f"  WARNING: {why}")
+            else:
+                failed.append(why)
+    if failed:
+        raise Stop(f"{APP} runs on {spec['host']} and verifies, but {'; '.join(failed)}")
 
 
 def bootstrap_hint(host: str) -> str:
@@ -674,7 +863,7 @@ def take_given_token() -> str | None:
     return tok
 
 
-def show_plan(spec: dict, tag: str, registry: str, identities: list, given_token: bool = False,
+def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: list, given_token: bool = False,
               installed: bool = False) -> None:
     a = app_of(spec)
     pull = a.get("pull_token_env")
@@ -691,20 +880,33 @@ def show_plan(spec: dict, tag: str, registry: str, identities: list, given_token
     print(f"2. {spec['host']}: {script} digests (the same theOrg images); the registry's provenance of each "
           f"digest (by digest, hash-checked) must name exactly one theOrg commit R"
           f"{' (= ' + tag[:12] + ')' if tag != 'latest' else ''}, source on {origin('https://' + registry)[0]}")
-    print(f"3. git fetch origin in {THEORG_CLONE}; R and TOOL_REV {TOOL_REV[:12]} on its origin/main; "
+    for p in pins:
+        print(f"   pinned in compose.yml, so not of that tag and not part of R: {p}: d06 must list exactly this, have "
+              f"it by this digest, and its provenance must name the commit in the tag")
+    print(f"3. git fetch origin in {THEORG_CLONE}; R and TOOL_REV {TOOL_REV[:12]} on its origin/main"
+          f"{' (each pin too)' if pins else ''}; "
           f"scripts/{{{','.join(TOOL_FILES)}}} the same at R as at TOOL_REV; git show "
           f"TOOL_REV:scripts/{{{','.join(TOOL_FILES)}}} into a private temp dir (removed after)")
+    lock = f"WORKLOAD_IDENTITY_LOCK_WAIT={HOLDER_LOCK_WAIT} {holder_script()} holder-image"
+    failure = "a WARNING, the run goes on" if installed else "exit 1"
+    for service, spiffe_id in HOLDERS:
+        print(f"4. {spec['host']}: {script} image-id {service}: the image id I of the SPIFFE holder {service}")
+        print(f"   {HOLDER_HOST}: {lock} add {spiffe_id} I (no token; at most {HOLDER_TIMEOUT['add']} s); a failure: "
+              f"{failure}{'' if installed else ', nothing minted'}")
     who = (f"the vault token {VAULT_TOKEN_ENV} gave (set)" if given_token
            else "asyla's hub token (openbao_client.token(), cwd hub)")
-    print(f"4. {who} as BAO_TOKEN in the minting tool's environment only; {', '.join(CALLER_TOKENS)} removed")
-    print(f"5. vault_identity.py --token-role {VAULT_ROLE}:")
+    print(f"5. {who} as BAO_TOKEN in the minting tool's environment only; {', '.join(CALLER_TOKENS)} removed")
+    print(f"6. vault_identity.py --token-role {VAULT_ROLE}:")
     for component, env, records in identities:
         print(f"     {component:18} -> {env}  kv: {', '.join(kv_path(r) for r in records)}")
     start = start_argv(spec)
     print(f"   then: {' '.join(['python3', str(Path(start[1]).relative_to(REPO))] + start[2:])}")
     print(f"   (observability.sh up gets {', '.join(e for _, e, _ in identities)} over SSH stdin)")
-    print(f"6. {spec['host']}: OBSERVABILITY_REVISION=R {script} "
+    print(f"7. {spec['host']}: OBSERVABILITY_REVISION=R {script} "
           f"{' '.join(app_of(spec).get('verify', []))} (no token); a failure exits 1")
+    for _, spiffe_id in HOLDERS:
+        print(f"8. {HOLDER_HOST}: {lock} only {spiffe_id} I (no token; at most {HOLDER_TIMEOUT['only']} s), after "
+              f"a verify that passed{' and an `add` that did' if installed else ''}; a failure: {failure}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -723,7 +925,8 @@ def main(argv: list[str] | None = None) -> int:
         check_spec(spec, IDENTITIES)
         tag = stack_tag(HERE / f"{APP}.sh")
         registry = stack_registry(HERE / f"{APP}.sh")
-        show_plan(spec, tag, registry, IDENTITIES, given is not None, args.installed)
+        pins = compose_pins(HERE / "compose.yml", registry)
+        show_plan(spec, tag, registry, pins, IDENTITIES, given is not None, args.installed)
         images = installed_images if args.installed else pull_images
         if args.dry_run:
             print("DRY RUN: nothing minted, nothing contacted")
@@ -733,11 +936,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.revision_only:
             print("REVISION ONLY: steps 1-3, then stop")
             build_host.step("images")
-            pulled = images(spec, tag, registry)
+            pulled = images(spec, tag, registry, pins)
             build_host.step("revision")
-            rev = stack_revision(spec, tag, registry, pulled)
+            rev = stack_revision(spec, tag, registry, pulled, pins)
             build_host.step("tool check")
-            check_tool(rev)
+            check_tool(rev, pins)
             print(f"R = {rev} (theOrg observability, on origin/main; the minting tool there is the same as "
                   f"at TOOL_REV {TOOL_REV[:12]})")
             print("REVISION ONLY: nothing minted, nothing started")
@@ -745,11 +948,13 @@ def main(argv: list[str] | None = None) -> int:
         tool_dir = Path(tempfile.mkdtemp(prefix="obs-mint-"))                     # 0700
         try:
             build_host.step("images")
-            pulled = images(spec, tag, registry)
+            pulled = images(spec, tag, registry, pins)
             build_host.step("revision")
-            rev = stack_revision(spec, tag, registry, pulled)
+            rev = stack_revision(spec, tag, registry, pulled, pins)
             build_host.step("tool")
-            unpack_tool(rev, tool_dir)
+            unpack_tool(rev, pins, tool_dir)
+            build_host.step("holder images: add")
+            added = add_holder_images(spec, args.installed)
             build_host.step("mint and start")
             env = child_env(os.environ, given if given is not None else hub_sign_in(), spec)
             try:
@@ -769,8 +974,11 @@ def main(argv: list[str] | None = None) -> int:
             return rc
         build_host.step("verify")
         verify_app(spec, rev)
-        print(f"{APP} started on {host} with {len(IDENTITIES)} vault identities at theOrg observability "
-              f"{rev}, and verifies")
+        build_host.step("holder images: only")
+        only_holder_images(spec, added, args.installed)
+        print(f"{APP} started on {host} with {len(IDENTITIES)} vault identities and {len(HOLDERS)} SPIFFE "
+              f"holder(s) at theOrg observability {rev}"
+              + "".join(f" ({image_repo(p)} pinned at {pin_commit(p)[:12]})" for p in pins) + ", and verifies")
         return 0
     except (Stop, build_host.Fail) as e:
         print(f"stopped: {e}")
