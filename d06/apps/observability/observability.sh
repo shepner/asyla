@@ -21,8 +21,10 @@
 #   `up` never pulls while one is here (the deploy runs `images` first).
 # A tokened service starts only when its token is here; without it, it is left as it is (VAULT_READERS).
 # emporia-collector has no token: it signs in to OpenBao by its SPIFFE identity (asyla #1811), so
-# every `up` on d06 starts it. The socket it gets the identity over is in the external volume
-# workload-identity-agent-socket, which that `up` makes when it is absent (ensure_volume).
+# every `up` on d06 starts it when its image is here, by itself after the rest. Nothing waits for it;
+# when it does not work, `verify` fails, but not `up` and not a heal (SPIFFE_HOLDERS). The socket it
+# gets the identity over is in the external volume workload-identity-agent-socket, which that `up`
+# makes when it is absent (ensure_volume).
 # `image-id SERVICE` prints the id of the image that service's container runs from here: d05 lists it,
 # and SPIRE gives the identity to no other (deploy_role.py). No token, no pull.
 # Every `up` (and restart's, before its down) first makes the external networks
@@ -84,6 +86,14 @@ REPLICA_SERVICES="loki prometheus prometheus-trends prometheus-ingest alertmanag
 # Without its token a service is left as it is, running or not. Not emporia-collector: it reads
 # OpenBao too, but by its SPIFFE identity.
 VAULT_READERS="alert-relay scrape-proxy loki-gateway prometheus-write-gateway pushgateway-gateway"
+
+# The services that read OpenBao by their SPIFFE identity, with an image pinned by digest (as
+# deploy_role.py HOLDERS). Nothing else in the stack needs one, and `deploy_role.py --installed`,
+# the hourly heal that brings alert-relay back after its token is spent, must never wait for one or
+# fail because of one (asyla #1811). So `up` starts each by itself after the rest (start_holders),
+# and `verify` with OBSERVABILITY_HEAL=1 in the environment, which deploy_role.py sets with
+# --installed, only warns about one; without it, verify fails as for any other service.
+SPIFFE_HOLDERS="emporia-collector"
 
 # loki-gateway's accounts (theOrg's LOKI_GATEWAY_ACCOUNTS format: name:push or name:query,
 # comma-separated), in loki-clients.toml's order (name order, as theOrg's `loki_clients.py
@@ -231,6 +241,16 @@ run_compose() {
   docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" "$@"
 }
 
+# True when service $1 signs in by its SPIFFE identity (SPIFFE_HOLDERS).
+is_holder() {
+  [[ " $SPIFFE_HOLDERS " == *" $1 "* ]]
+}
+
+# True in a heal (SPIFFE_HOLDERS).
+is_heal() {
+  [ "${OBSERVABILITY_HEAL:-}" = 1 ]
+}
+
 # The variable that carries a tokened service's wrapped token; fails for any other service.
 token_var() {
   case "$1" in
@@ -321,31 +341,75 @@ missing_images() {
   echo "${out# }"
 }
 
-# Pulls only images that are missing, so `up` on a running host does not move to a new image by
-# itself (that is `update`).
-pull_missing() {
-  local missing
-  missing="$(missing_images)" || { echo "[ERROR] not pulling" >&2; return 1; }
-  [ -n "$missing" ] || return 0
-  if [ -z "${OBSERVABILITY_REGISTRY_PULL_TOKEN:-}" ]; then
-    echo "[ERROR] images missing; the pull token comes from the workstation (build_host.py pull_token_env)" >&2
+# The image reference compose.yml names for service $1, as `docker compose config` resolves it.
+service_image() {
+  local conf ref
+  conf="$(run_compose config --format json)" \
+    || { echo "[ERROR] docker compose config failed" >&2; return 1; }
+  ref="$(printf '%s' "$conf" | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["services"].get(sys.argv[1], {}).get("image", ""))' "$1")" \
+    || { echo "[ERROR] cannot read docker compose config" >&2; return 1; }
+  if [ -z "$ref" ]; then
+    echo "[ERROR] compose.yml has no service $1" >&2
     return 1
   fi
-  do_pull
+  echo "$ref"
+}
+
+# The holders' images (SPIFFE_HOLDERS) that are not on this host, space-separated (empty when none
+# is). Empty on a replica too: it starts no holder.
+missing_holder_images() {
+  local svc ref out=""
+  is_replica && return 0
+  for svc in $SPIFFE_HOLDERS; do
+    ref="$(service_image "$svc")" || return
+    docker image inspect "$ref" >/dev/null 2>&1 || out="$out $ref"
+  done
+  echo "${out# }"
 }
 
 # Before a start. With a wrapped token here nothing is pulled: a token lapses 300 s after it is
 # minted and a pull could outlast it, so the deploy runs `images` before it mints them, and a
-# missing image is an error. Without one, pull what is missing.
+# missing image is an error. Without one, pull only when an image is missing, so `up` on a running
+# host does not move to a new image by itself (that is `update`). A holder's image (SPIFFE_HOLDERS)
+# is no reason to refuse: when no other is missing, it alone is pulled, with no wrapped token and
+# the pull token here (do_pull would also move every `latest`), and start_holders says what it
+# leaves.
 images_ready() {
-  local missing
-  if [ -z "$(tokens_here)" ]; then
-    pull_missing
+  local missing held img others=""
+  missing="$(missing_images)" || { echo "[ERROR] the images are not known; not going on" >&2; return 1; }
+  [ -n "$missing" ] || return 0
+  held="$(missing_holder_images)" || return
+  for img in $missing; do
+    if [[ " $held " != *" $img "* ]]; then others="$others $img"; fi
+  done
+  if [ -n "$(tokens_here)" ]; then
+    [ -n "$others" ] || return 0
+    echo "[ERROR] not pulling with a wrapped token here (it lapses 300 s after it is minted); run \`images\` before minting. Missing:$others" >&2
+    return 1
+  fi
+  if [ -z "${OBSERVABILITY_REGISTRY_PULL_TOKEN:-}" ]; then
+    [ -n "$others" ] || return 0
+    echo "[ERROR] images missing; the pull token comes from the workstation (build_host.py pull_token_env)" >&2
+    return 1
+  fi
+  if [ -n "$others" ]; then
+    do_pull
     return
   fi
-  missing="$(missing_images)" || return
-  [ -n "$missing" ] || return 0
-  echo "[ERROR] not pulling with a wrapped token here (it lapses 300 s after it is minted); run \`images\` before minting. Missing: $missing" >&2
+  for img in $held; do
+    pull_image "$img" >&2 || warn "pulling $img failed"
+  done
+}
+
+# Before restart's `down`, after images_ready: `down` removes a running holder, and without its
+# image `up` cannot start it again.
+holder_images_ready() {
+  local held
+  held="$(missing_holder_images)" || return
+  [ -n "$held" ] || return 0
+  echo "[ERROR] not taking the stack down: $SPIFFE_HOLDERS could not start again. Missing: $held (\`images\` pulls it)" >&2
   return 1
 }
 
@@ -397,21 +461,12 @@ do_digests() {
 # (deploy_role.py puts it there). Local only: no pull, no token. Every failure is 1, never 2: 2 is
 # what an observability.sh without this switch answers, and deploy_role.py tells the two apart.
 do_image_id() {
-  local svc="${1:-}" conf ref id
+  local svc="${1:-}" ref id
   if [ "$#" -ne 1 ] || [ -z "$svc" ]; then
     echo "[ERROR] image-id takes one service name" >&2
     return 1
   fi
-  conf="$(run_compose config --format json)" \
-    || { echo "[ERROR] docker compose config failed" >&2; return 1; }
-  ref="$(printf '%s' "$conf" | python3 -c '
-import json, sys
-print(json.load(sys.stdin)["services"].get(sys.argv[1], {}).get("image", ""))' "$svc")" \
-    || { echo "[ERROR] image-id: cannot read docker compose config" >&2; return 1; }
-  if [ -z "$ref" ]; then
-    echo "[ERROR] image-id: compose.yml has no service $svc" >&2
-    return 1
-  fi
+  ref="$(service_image "$svc")" || return 1
   if ! id="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null)" || [[ ! "$id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     echo "[ERROR] image-id: no image $ref on this host (\`images\` pulls it)" >&2
     return 1
@@ -482,19 +537,36 @@ ensure_networks() {
 # The external volume compose.yml gives emporia-collector: the directory with the socket of the
 # host's SPIRE agent, which the app workload-identity-agent owns and normally makes. Made here only
 # when it is absent: a rebuilt d06 is not enrolled yet (a person approves that), so the agent's app
-# has started nothing and made no volume, and compose then refuses the whole `up`, alert-relay too.
-# An empty one is enough: the collector starts without a login and tries again, and the agent's app
-# uses this volume later (its compose warns that it did not make it). Serving host only: no replica
-# service mounts it. Never removed here.
+# has started nothing and made no volume, and compose then refuses to start the collector. An empty
+# one is enough: the collector starts without a login and tries again, and the agent's app uses this
+# volume later (its compose warns that it did not make it). Serving host only: no replica service
+# mounts it. Never removed here. One that cannot be made stops only the collector.
 SOCKET_VOLUME="workload-identity-agent-socket"
 ensure_volume() {
   if docker volume inspect "$SOCKET_VOLUME" >/dev/null 2>&1; then return 0; fi
   info "volume $SOCKET_VOLUME: creating (the app workload-identity-agent has not made it; emporia-collector has no login until that app's agent runs)"
-  docker volume create "$SOCKET_VOLUME" >/dev/null || die "cannot create volume $SOCKET_VOLUME"
+  docker volume create "$SOCKET_VOLUME" >/dev/null \
+    || warn "cannot create volume $SOCKET_VOLUME; emporia-collector cannot start without it"
+}
+
+# Each holder (SPIFFE_HOLDERS) by itself, after the rest of the stack: not waited for, and whatever
+# fails is a warning (`verify` fails for it, except in a heal).
+start_holders() {
+  local svc ref
+  for svc in $SPIFFE_HOLDERS; do
+    if ! ref="$(service_image "$svc")"; then
+      warn "$svc: not started, its image is not known; left as it is, running or not"
+    elif ! docker image inspect "$ref" >/dev/null 2>&1; then
+      warn "$svc: no image $ref on this host; left as it is, running or not. A deploy without --installed pulls it (README.md, Deploy)"
+    else
+      info "starting: $svc"
+      run_compose up -d --no-deps "$svc" || warn "$svc: docker compose up failed; the rest of the stack does not need it"
+    fi
+  done
 }
 
 do_up() {
-  local all svc services="" left=""
+  local all svc services="" left="" rc=0
   ensure_networks
   ensure_dirs || return
   images_ready || return
@@ -506,9 +578,13 @@ do_up() {
     return
   fi
   # Every service without a token, and each tokened service whose token is here (VAULT_READERS). Not a
-  # process substitution: an empty list would start every service.
+  # process substitution: an empty list would start every service. The holders come after, also when
+  # this start fails; its exit code is do_up's. They are in compose.yml, so no orphans: this start
+  # leaves a running one alone, and needs neither its image nor its volume (measured with Compose
+  # v5.8.1, asyla #1811).
   all="$(run_compose config --services)" || die "docker compose config failed; not starting"
   for svc in $all; do
+    if is_holder "$svc"; then continue; fi
     if token_var "$svc" >/dev/null && ! has_token "$svc"; then
       left="$left $svc"
     else
@@ -522,7 +598,9 @@ do_up() {
   ensure_volume
   info "starting:$services"
   # shellcheck disable=SC2086
-  run_compose up -d --wait --wait-timeout "$VERIFY_WAIT_S" --remove-orphans $services
+  run_compose up -d --wait --wait-timeout "$VERIFY_WAIT_S" --remove-orphans $services || rc=$?
+  start_holders
+  return "$rc"
 }
 
 # --- verify, status -------------------------------------------------------------------------------
@@ -568,12 +646,14 @@ service_state() {
   fi
 }
 
+# Up to VERIFY_WAIT_S for every expected service; a heal does not wait for a holder (SPIFFE_HOLDERS).
 wait_ready() {
   local deadline svc state ready
   deadline=$(( $(date +%s) + VERIFY_WAIT_S ))
   while :; do
     ready=true
     for svc in $(expected_services); do
+      if is_heal && is_holder "$svc"; then continue; fi
       state="$(service_state "$svc")"
       case "$state" in "running healthy"|"running none") ;; *) ready=false ;; esac
     done
@@ -872,15 +952,13 @@ wait_reading() {
   done
 }
 
-# That scrape-proxy, emporia-collector and alert-relay, each when its container exists (the two
-# tokened ones may not be deployed, and a replica has none), read their secrets (the two trends
-# ones: and used them), not only that they are healthy, from samples taken after each and the
-# trends Prometheus started. The gateways' are check_gateway's:
+# That scrape-proxy and alert-relay, each when its container exists (it may not be deployed, and a
+# replica has none), read their secrets (scrape-proxy: and used them, from samples taken after it
+# and the trends Prometheus started), not only that they are healthy. The gateways' are
+# check_gateway's, emporia-collector's check_emporia's:
 # - scrape-proxy: the trends job it serves (theOrg trends/scrape/asyla-home-assistant.yml) reads
 #   up 1. It answers 503 without its vault token and 502 when Home Assistant refuses the token,
 #   which Prometheus records as up 0 (theOrg scrape-proxy/proxy.py);
-# - emporia-collector: signed in to OpenBao by its SPIFFE identity, no OpenBao failure and the
-#   channel names on (emporia_held);
 # - alert-relay: alert_relay_secret_present (its own metrics, live) 1 for the delivery check's ping
 #   URL, the Vikunja token (vikunja_token: ALERT_RELAY_VIKUNJA_KV in compose.yml) and the Loki
 #   query password (loki_password: ALERT_RELAY_LOKI_KV; without it the relay fetches no log
@@ -906,13 +984,6 @@ check_tokened() {
       echo "[ERROR] scrape-proxy: trends up{job=\"asyla-home-assistant\"} scraped after it started reads '${GOT:-nothing}', not 1" >&2; rc=1
     fi
   fi
-  if [ "$(service_state emporia-collector)" != missing ]; then
-    if wait_reading "$EMPORIA_WANT" emporia_held; then
-      info "emporia-collector: trends $GOT, scraped after it started (signed in by SPIFFE, OpenBao read, Emporia login, channels)"
-    else
-      echo "[ERROR] emporia-collector: trends scraped after it started reads '${GOT:-nothing}', not openbao_login=1, openbao_failure=0 and channel_info 1 or more" >&2; rc=1
-    fi
-  fi
   if [ "$(service_state alert-relay)" != missing ]; then
     # shellcheck disable=SC2086 # one word per secret
     if wait_reading "$want" relay_held $names; then
@@ -922,6 +993,26 @@ check_tokened() {
     fi
   fi
   return "$rc"
+}
+
+# That emporia-collector, when its container exists (a replica has none), signed in to OpenBao by its
+# SPIFFE identity, has no OpenBao failure and has the channel names (emporia_held). do_verify runs it
+# last, so a collector that waits for its login keeps no other reading waiting; it has what is left
+# of check_tokened's VERIFY_WAIT_S, and at least SCRAPE_GRACE_S. In a heal one reading, and a warning.
+check_emporia() {
+  local want="openbao_login=1, openbao_failure=0 and channel_info 1 or more"
+  if [ "$(service_state emporia-collector)" = missing ]; then return 0; fi
+  if is_heal; then
+    GOT="$(emporia_held 2>/dev/null)" || GOT=""
+    if [[ ! "$GOT" =~ ^($EMPORIA_WANT)$ ]]; then
+      warn "emporia-collector: trends scraped after it started reads '${GOT:-nothing}', not (yet) $want (a heal does not fail for it)"
+      return 0
+    fi
+  elif ! wait_reading "$EMPORIA_WANT" emporia_held; then
+    echo "[ERROR] emporia-collector: trends scraped after it started reads '${GOT:-nothing}', not $want" >&2
+    return 1
+  fi
+  info "emporia-collector: trends $GOT, scraped after it started (signed in by SPIFFE, OpenBao read, Emporia login, channels)"
 }
 
 # The Watchdog's dead-man ping (theOrg DEPLOY.md, "Watching the watcher"), where alert-relay runs
@@ -1096,10 +1187,12 @@ check_gateway() {
 # loaded (check_theorg_rules), Vector's container logs in Loki (not on a replica: no
 # Vector), the secrets read from OpenBao (check_tokened), each gateway's open /ready and its
 # refusal of a request with no account (check_gateway), the
-# Watchdog's ping (check_watchdog) and alert-relay's Vikunja self-test and delivery ping
-# (check_delivery). The pieces that are off (compose.yml's header) have nothing to check.
+# Watchdog's ping (check_watchdog), alert-relay's Vikunja self-test and delivery ping
+# (check_delivery) and emporia-collector's login (check_emporia). In a heal (OBSERVABILITY_HEAL=1) a
+# holder that does not work is only a warning (SPIFFE_HOLDERS). The pieces that are off (compose.yml's
+# header) have nothing to check.
 do_verify() {
-  local rc=0 svc state n body off
+  local rc=0 svc state n body off good=""
   if [[ "${OBSERVABILITY_REVISION:-}" =~ ^[0-9a-f]{40}$ ]]; then
     info "theOrg observability revision $OBSERVABILITY_REVISION (images :$OBSERVABILITY_TAG; recorded at deploy from their provenance)"
   else
@@ -1111,11 +1204,17 @@ do_verify() {
   for svc in $(expected_services); do
     state="$(service_state "$svc")"
     case "$state" in
-      "running healthy"|"running none") ;;
-      *) echo "[ERROR] $svc: $state" >&2; rc=1 ;;
+      "running healthy"|"running none") good="$good $svc" ;;
+      *)
+        if is_heal && is_holder "$svc"; then
+          warn "$svc: $state (a heal does not fail for it)"
+        else
+          echo "[ERROR] $svc: $state" >&2; rc=1
+        fi
+        ;;
     esac
   done
-  if [ "$rc" -eq 0 ]; then info "services running and healthy: $(expected_services)"; fi
+  if [ "$rc" -eq 0 ]; then info "services running and healthy:$good"; fi
 
   if curl -sf -o /dev/null --max-time 10 http://127.0.0.1:9090/-/healthy; then
     info "prometheus /-/healthy OK"
@@ -1154,6 +1253,7 @@ do_verify() {
   check_gateway || rc=1
   check_watchdog || rc=1
   check_delivery || rc=1
+  check_emporia || rc=1
 
   if [ "$rc" -eq 0 ]; then info "verify OK"; else echo "[ERROR] verify failed" >&2; fi
   return "$rc"
@@ -1376,7 +1476,7 @@ run_cmd() {
         return 1
       fi
       # The networks first: a refused one stops restart while the old stack still runs.
-      images_ready && ensure_networks && run_compose down --remove-orphans && do_up
+      images_ready && holder_images_ready && ensure_networks && run_compose down --remove-orphans && do_up
       ;;
     verify)
       do_verify
@@ -1408,7 +1508,8 @@ usage() {
   echo "             (no pull, no token; deploy_role.py lists it on d05 for the service's SPIFFE" >&2
   echo "             identity). Exit 1 for an unknown service or an absent image" >&2
   echo "  up       - Data directories, missing images (none pulled with a wrapped token here), then" >&2
-  echo "             the stack; a tokened service ($VAULT_READERS) only with its token" >&2
+  echo "             the stack; a tokened service ($VAULT_READERS) only with its token," >&2
+  echo "             and last, not waited for, $SPIFFE_HOLDERS (a failure there is a warning)" >&2
   echo "             (replica: $REPLICA_SERVICES)" >&2
   echo "  down     - Stop and remove every container (the data stays; the tokened ones need a deploy)" >&2
   echo "  restart  - images ready, then down, then up; on $SERVING_HOST only with every wrapped token" >&2
@@ -1420,7 +1521,8 @@ usage() {
   echo "             emporia-collector with its SPIFFE identity), each" >&2
   echo "             gateway's /ready 200 and its 401 with no account, the Watchdog's" >&2
   echo "             healthchecks.io ping, and" >&2
-  echo "             alert-relay's Vikunja self-test and delivery check ping" >&2
+  echo "             alert-relay's Vikunja self-test and delivery check ping. With OBSERVABILITY_HEAL=1" >&2
+  echo "             in the environment, $SPIFFE_HOLDERS not working is a warning" >&2
   echo "  alert-test - On $SERVING_HOST: one test line into Loki and one info alert (no email) whose" >&2
   echo "             logql annotation selects it; passes when alert-relay opens a Vikunja task for" >&2
   echo "             it in the default project (the first in ALERT_PROJECTS: $ALERT_PROJECTS) with" >&2

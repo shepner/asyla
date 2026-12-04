@@ -475,8 +475,10 @@ services:
   # (default value). It signs in to OpenBao by its SPIFFE identity (theOrg compose.emporia-spiffe.yml
   # at 1901222; asyla #1811), which it gets from the host's SPIRE agent (the app
   # workload-identity-agent) over the socket in the volume below. So it has no wrapped token:
-  # OPENBAO_WRAPPED_TOKEN must not be here at all, with both the collector exits 2. `up` always
-  # starts it, and it signs in again by itself after a restart.
+  # OPENBAO_WRAPPED_TOKEN must not be here at all, with both the collector exits 2. `up`
+  # starts it by itself after the rest, when its image is here, and does not wait for it
+  # (observability.sh SPIFFE_HOLDERS); so no service may depend on it. It signs in again by itself
+  # after a restart.
   # The image is pinned to one build, not `latest`: SPIRE gives the identity only to the image id
   # that d05 lists (d05/apps/workload-identity, image-digests.json), so a `latest` that moved by
   # itself would lose its login. Docker reads the digest only; the tag names theOrg's commit, which
