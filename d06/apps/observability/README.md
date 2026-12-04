@@ -235,10 +235,10 @@ nothing started, d05 not contacted. When theOrg changed `scripts/vault_identity.
 `TOOL_REV` and R, the deploy stops before the mint: read the change, then bump `TOOL_REV` in a
 commit here. On a failure it says which step failed: the mint (nothing
 started) or the start (the stack may be partly recreated: run `observability.sh status` and
-`verify` on d06). If d06's installed `observability.sh` lists images of another tag, d06's
+`verify` on d06). If d06's installed `observability.sh` lists images of another tag, or another pin of the collector, d06's
 scripts tree is not master yet: after the merge, install it with `build_host.py d06 build --only
 bootstrap --apply` (the error prints the whole command). `up` never pulls while a wrapped token is in its environment, since a pull
-could outlast the token: a missing image there is an error. `up` recreates each tokened container
+could outlast the token: a missing image there is an error (the collector's: a warning). `up` recreates each tokened container
 with its new token and leaves the others as they are unless their configuration changed.
 
 A tokened service starts only when its token is set and not empty. Without it, `up` leaves that
@@ -247,8 +247,27 @@ neither a container nor a token (a warning). So `observability.sh up` by hand, o
 without the tokens, starts the rest
 and never fails on a component it cannot start. `restart` on d06 refuses unless all five tokens
 are set, because `down` removes the tokened containers. After `down`, they come back only with a
-deploy. emporia-collector has no token, so every `up` on d06 starts it, and a restart of it needs no
-deploy. A replica never starts it.
+deploy. emporia-collector has no token, so a restart of it needs no deploy. Every `up` on d06 starts it when its image is
+there: last, by itself, and without waiting for it. Without the image `up` leaves it as it is, with a warning. `restart` refuses
+then, because `down` would remove it. A replica never starts it.
+
+### A merge is the decision to deploy
+
+Nobody has to start the rest. The nightly script update (02:30) puts master on d05 and d06, and the redeploy on
+Thursday at 05:00 deploys it, with nobody watching. So do these in one sitting:
+
+1. Merge to master.
+2. Install the scripts, first with `HOST` = `d05`, then with `d06`:
+
+   ```sh
+   cd ~/local/asyla && python3 core/tools/credentials.py exec ASYLA_HOSTS_DEPLOY_USER ASYLA_HOSTS_DEPLOY_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py HOST build --only bootstrap --apply
+   ```
+
+3. [Deploy](#deploy), without `--installed`.
+
+A heal between the merge of a new collector pin and its deploy brings the tokens back and goes on without the new pin, with a
+WARNING. It pulls nothing and tells d05 nothing. The collector keeps its old image, and one that is down may stay down until the deploy.
+If d06's scripts are from before asyla #1811, the heal may also be reported as failed, though the tokens are back.
 
 ### What d05 gets
 
@@ -261,22 +280,39 @@ d05 gets the collector's image id and no secret, with
   but the stack runs and verifies. Run the deploy again, or the command that it prints.
 - When the mint, the start or `verify` fails, step 8 does not run. d05 then accepts both images, so either can run.
 
-With `--installed` (the hourly heal) the alerts come first. A problem with d05 is then a WARNING in both steps, and the run
-goes on. The collector gets its identity if d05 already accepts its image. It is also a WARNING when the registry cannot
-give the pinned image's provenance, as d06 has the image already. A provenance that names another commit still stops the run.
 Without `--installed`, d05 has to answer: no deploy while it is down.
+
+With `--installed` (the hourly heal) the alerts come first. The heal starts the collector if it can. It never waits for it, and
+never fails because it does not work. Each of these is only a WARNING:
+
+- d05 does not answer, or a step there fails. If d05 lists images for the collector, it gets its identity only when its
+  image is among them. If d05 lists none, any image with its compose labels gets the identity.
+- d06 does not have the pinned image. Both steps are then skipped.
+- The registry cannot give the pinned image's provenance. d06 has the image already, by the digest in `compose.yml`.
+
+One thing about the collector still stops a heal: the provenance names another commit than the pin, or the pin's commit is
+not on theOrg's `main`. Then the image is not what the pin says.
 
 ### The collector without a login
 
-It tries again by itself, and turns unhealthy after 15 minutes without a login to OpenBao. While it is unhealthy:
+It tries again by itself, and turns unhealthy after 15 minutes without a login to OpenBao. Nothing else in the stack needs it:
 
-- `up --wait` fails, and so does the deploy. The other containers are started all the same.
-- A heal then counts as failed, and host-maintenance holds the next one for 6 hours. A heal started by hand is not held.
+- `up` does not fail for it. The other containers are started first.
+- A deploy fails, at `verify`. The rest runs, and step 8 does not.
+- A heal only warns, so host-maintenance does not hold the next one because of it.
+- `ContainerUnhealthy` reports it once it is unhealthy.
 
-**A rebuilt d06** is such a case. A person has to approve the host first
+**A collector that loops** is another case: with wrong settings it exits at once, and Docker starts it again. No heal
+looks for that, and new tokens would not help. Correct `compose.yml`, and deploy. Two things report it:
+
+- `ContainerRestartLoop` (theOrg `alerts/containers.yml` at 1901222): 3 starts in 10 minutes, and running less than 90% of the time. It
+  should fire here; that is read from the rule, not tried.
+- host-maintenance's monitor, with "restarted Nx since last check".
+
+**A rebuilt d06** has a collector without a login. A person has to approve the host first
 ([A rebuilt host](../workload-identity-agent/README.md#a-rebuilt-host)). Until then no agent runs, and the agent's app may not have made its
-volume. `observability.sh up` makes an empty one, as Docker would refuse the whole stack without it. The collector
-waits, so `verify` fails, and after 15 minutes the collector is unhealthy. The rest runs, the alerts too. The
+volume. `observability.sh up` makes an empty one, as Docker would not start the collector without it. The collector
+waits, so the deploy's `verify` fails, and after 15 minutes the collector is unhealthy. The rest runs, the alerts too. The
 agent's app uses that volume later; its compose warns each time that it did not make it. The deploy puts the image's id on
 d05 before the start. Once the host is approved and its agent runs, the collector signs in by itself. Then run the deploy
 again, for `verify` and step 8.
@@ -394,8 +430,9 @@ deliveries fail, so no alert is filed or emailed, including the alerts about the
 Prometheus gets no Home Assistant data meanwhile. `verify` fails while either loops. After any
 reboot or Docker restart on d06, run the deploy.
 
-emporia-collector does not loop: it signs in again by its SPIFFE identity once d06's agent runs, and
-backfills what Emporia still holds.
+emporia-collector has no token to spend, so it does not loop: it signs in again by its SPIFFE identity once
+d06's agent runs, and backfills what Emporia still holds. No heal is needed for it
+([The collector without a login](#the-collector-without-a-login)).
 
 A reboot comes without anyone deciding it: host-maintenance's `os` rota patches d06 on Fridays
 (host-maintenance `setup/schedules.py:75-77` at f7b027c, `config/maintenance.toml:55`) and reboots
@@ -415,7 +452,8 @@ spent token, it runs `deploy_role.py --installed`, logging in as
 no pull. It is not an update, so it is not held by the 36 h backup gate that holds the weekly
 redeploy; until asyla #1550 it pulled `latest` and was held, and a d06 backup that kept ending
 `warn` (the ticketing mirror, 2026-11-24 on) left the stack looping from the 2026-11-27 reboot
-until a deploy by hand. After a failed heal it waits 6 hours (`heal-state.json`). It also
+until a deploy by hand. After a failed heal it waits 6 hours (`heal-state.json`); a run with `TASK=heal` by hand
+does not wait. A collector that does not work never makes a heal fail. It also
 arms communications' mail relay (asyla #657: its relay branch, once merged, sends a wrapping token
 over ssh's stdin to `d06/apps/communications/communications.sh relay-arm`; the communications
 README, Mail relay). The deploy above (`deploy_role.py`, add `--installed` to start again on the
@@ -575,22 +613,14 @@ the trends retention is a size, the three blackbox self-probes, every target of 
 Prometheus (below), and (not on a replica) that Vector's container logs reach Loki: lines labelled
 `forwarder="vector-observability"` in the last 10 minutes, read from inside the network
 (`vector-1`'s wget to `loki:3100`). Each waits up to `VERIFY_WAIT_S`, the targets up to
-`SCRAPE_GRACE_S` after the self-probes. For scrape-proxy, emporia-collector and alert-relay, each
-when its container exists, it also checks that the service read its secrets, waiting once more up to `VERIFY_WAIT_S` for all three and
-at least `SCRAPE_GRACE_S` (75 s, one scrape and some) for each:
+`SCRAPE_GRACE_S` after the self-probes. For scrape-proxy, alert-relay and the gateways, each
+when its container exists, it then checks that the service read its secrets. scrape-proxy and alert-relay share one more wait of
+up to `VERIFY_WAIT_S`, and each has at least `SCRAPE_GRACE_S` (75 s, one scrape and some):
 
 - scrape-proxy: the trends Prometheus (`9107`) reads `up{job="asyla-home-assistant"}` 1 (theOrg
   `trends/scrape/asyla-home-assistant.yml`). The proxy answers 503 without its vault token and 502
   when Home Assistant refuses the token (theOrg `scrape-proxy/proxy.py`), so 1 means Home
   Assistant took the token it read.
-- emporia-collector: the trends Prometheus reads
-  `emporia_collector_openbao_login_current{mode="spiffe"}` 1, `sum(emporia_collector_openbao_failure)`
-  0 and `count(emporia_channel_info)` 1 or more (job `emporia`, theOrg `trends/scrape/emporia.yml`).
-  Its `up` alone proves nothing: the collector serves its metrics before it reads OpenBao and retries
-  the login forever (theOrg `emporia-collector/collector.py` at 1901222). The first is 1 while it is
-  signed in by its SPIFFE identity. The failure gauge is 0 in every category after a login, a read or
-  a renewal that worked; the channel names appear only once Emporia took the login and the collector
-  read the channels.
 - alert-relay: its own metrics (`9111`) read `alert_relay_secret_present` 1 for
   `delivery_ping_url`, `loki_password` and `vikunja_token`, for `smtp_username` and
   `smtp_password` (with `ALERT_EMAIL_TO`) and for `watchdog_ping_url` (with `ALERT_WATCHDOG_PING`)
@@ -639,6 +669,19 @@ delivery since the start fails at once: a counter never falls. The counters cove
 whole life, so once one failure is counted, every later standalone verify fails until alert-relay
 is recreated. A deploy always recreates it, since it passes a new wrapped token; so once the cause
 is fixed, redeploy (`deploy_role.py`) to clear it.
+
+Last, when its container exists, verify checks emporia-collector (`check_emporia`), so a collector that waits for its login
+keeps no other check waiting. The trends Prometheus has to read
+`emporia_collector_openbao_login_current{mode="spiffe"}` 1, `sum(emporia_collector_openbao_failure)`
+0 and `count(emporia_channel_info)` 1 or more (job `emporia`, theOrg `trends/scrape/emporia.yml`).
+Its `up` alone proves nothing: the collector serves its metrics before it reads OpenBao and retries
+the login forever (theOrg `emporia-collector/collector.py` at 1901222). The first is 1 while it is
+signed in by its SPIFFE identity. The failure gauge is 0 in every category after a login, a read or
+a renewal that worked; the channel names appear only once Emporia took the login and the collector
+read the channels. It has what is left of the wait that scrape-proxy and alert-relay share, and at least `SCRAPE_GRACE_S`.
+
+In a heal (`OBSERVABILITY_HEAL=1`, which `deploy_role.py --installed` sets) verify does not wait for the collector. It reads it
+once, and a collector that does not work is a warning. Everything else fails as ever.
 
 `observability.sh alert-test` proves the write and the log lines, on d06 by hand: it pushes one
 test line under `{job="asyla-alert-test"}` into Loki (`loki-1`'s own wget to `127.0.0.1:3100`),
@@ -723,18 +766,35 @@ A new version, from the workstation:
 3. Put that reference in `compose.yml`, at `emporia-collector`.
 4. Add the commit to theOrg's keep pattern in `d04/apps/gitea`, next to the old one
    ([Registry retention](../../../d04/apps/gitea/README.md#registry-retention)): else Gitea deletes the image after about a week. The operator saves
-   the same pattern in Gitea's web page **before** the deploy.
-5. Merge, install master on d06 (the deploy's error prints the command), and [deploy](#deploy). Not with `--installed`, which pulls nothing.
+   the same pattern in Gitea's web page **before** the deploy. Make it a commit of its own, so that the pin can be reverted alone.
+5. Merge, install the scripts and deploy, in one sitting ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy)).
 6. Take the old commit out of the keep pattern once you will not go back to it.
 
 By hand on d06, `pull` and `update` fetch the pinned digest again and never a newer one. They fail when the registry has lost it.
-After a new pin, use the deploy and not `up` by hand: `up` would start an image that d05 does not list, and it would get no identity.
+After a new pin, use the deploy and not `up` by hand: once the image is on d06, `up` starts it, also when d05 does not list it. Then it gets no identity.
 
-Back out, to the collector with a wrapped token:
+### Back out
 
-1. `git revert` the commits that `git log --oneline --no-merges --grep 'asyla #1811' -- d06` lists, newest first, and host-maintenance's "heal: emporia-collector is no longer a tokened service".
-2. Merge, install master on d06, and deploy without `--installed`. secrets-vault's role `observability-d06` must still have the component `emporia-collector`.
-3. The image id on d05 and the keep pattern on d04 may stay.
+To the collector with a wrapped token. secrets-vault's role `observability-d06` must still have the component `emporia-collector`.
+
+1. Revert the later changes of the pin first, newest first. The oldest commit in this list is not one of them: it belongs to step 2.
+
+   ```sh
+   git log --oneline --no-merges -G 'observability-emporia-collector:.*@sha256' -- d06/apps/observability/compose.yml
+   ```
+
+2. Revert these, newest first, in the order of the list:
+
+   ```sh
+   git log --oneline --no-merges --grep 'asyla #1811' -- d06
+   ```
+
+   Leave the rest of asyla #1811 as it is: the switch `holder-image` and the image id on d05, and the keep pattern on d04, do no harm.
+3. Merge. Then at once install the scripts on d06 and deploy without `--installed`
+   ([the commands](#a-merge-is-the-decision-to-deploy)). Do not leave this for the night: a heal stops as long as d06's
+   scripts list a pin that master does not have, and it may stop until the deploy has pulled the collector's `latest`. If d06 restarts before that, no
+   alert is delivered.
+4. In host-maintenance, revert "heal: emporia-collector is no longer a tokened service", so that a heal looks at the collector again.
 
 ## Known limits
 
