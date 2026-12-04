@@ -68,6 +68,8 @@ d05 first: its server's side has to run and its Caddy has to answer at `https://
    time. Then `./reenrol.sh approve ID`. `enrol` ends with `the agent has attested`.
 7. On the host, once the operator has approved the schedule for this host: `./host-certificate.sh install`.
 8. `./workload-identity-agent.sh verify`, and `smoke/smoke.sh` (on d05 `smoke/smoke.sh --server`).
+   In the first minute `--server` can fail one check, `the SPIRE server knows this host's agent`: the controller sets
+   that value at its next run. Run it again after a minute.
 
 ## A rebuilt host
 
