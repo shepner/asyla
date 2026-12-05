@@ -5,8 +5,8 @@
 # f7579118fdac5d90101a5ec6698200ae2c9d836f (#327; design 4 since #311; DEPLOY.md at that sha),
 # and compose.cadvisor.yml at 7c200a7 (observability#395; theOrg #1669, asyla #1694).
 # The images follow theOrg's `latest`; the revision is read from the images' provenance at deploy.
-# Pinned instead are those of emporia-collector, scrape-proxy and the three gateways, which share one
-# pin (at emporia-collector below: why).
+# Pinned instead are those of alert-relay, emporia-collector, scrape-proxy and the three gateways,
+# which share one pin (at emporia-collector below: why).
 # Project, container names, volume names and the network are theOrg's. asyla's choices:
 # - the Docker-socket, blackbox and cAdvisor pieces are folded in; credential-probe and the Ollama
 #   log are not here. MONITOR_THEORG is on (theOrg's rules, on the Mini's series federated from
@@ -35,24 +35,19 @@
 #   here as the other pieces are; the pushgateway's 127.0.0.1:9091 publish is dropped (nothing on
 #   d06 used it);
 # - no build sections: theOrg's published images of OBSERVABILITY_TAG (observability.sh: latest),
-#   and the pinned ones of emporia-collector, scrape-proxy and the three gateways;
+#   and the pinned ones of alert-relay, emporia-collector, scrape-proxy and the three gateways;
 # - no port on every address: every port on 127.0.0.1 only (Alertmanager on 9093,
 #   docker-state-exporter on 9099); the pushgateway has none (nothing on d06 pushes to it);
 # - Loki, the three Prometheus and Alertmanager keep their data on d06's local data disk, as named
 #   volumes bound to OBSERVABILITY_ROOT (theOrg decision asyla-network-monitoring §8: never NFS);
 # - no secret is in any file, volume or container environment (asyla SEC-5 and SEC-7; the
-#   operator, 2026-11-03: secrets live only in OpenBao). alert-relay alone reads its own from
-#   OpenBao in-process with a token: deploy_role.py (beside this file) mints it from the
-#   observability-d06 token role and passes it response-wrapped, single use, in
-#   ALERT_RELAY_OPENBAO_WRAPPED_TOKEN. The container spends it at start, so what Docker keeps is a
-#   spent wrapping token. The *_KV settings name asyla's records (the role's policies,
-#   secrets-vault policies/hubs.toml). It starts only with its token (observability.sh); after a
-#   reboot or a Docker restart it loops until the next deploy;
-# - emporia-collector, scrape-proxy and the three gateways read theirs from OpenBao in-process too,
-#   but sign in by their SPIFFE identity, with no token (asyla #1811, #1835, #1848; theOrg
-#   compose.emporia-spiffe.yml at 1901222, compose.scrape-proxy-spiffe.yml and
-#   compose.loki-gateway-spiffe.yml at 40afd21, folded in). So they come back by themselves after a
-#   reboot.
+#   operator, 2026-11-03: secrets live only in OpenBao). alert-relay, emporia-collector, scrape-proxy
+#   and the three gateways read theirs from OpenBao in-process, signed in by their SPIFFE identity,
+#   with no token (asyla #1811, #1835, #1848, #1849; theOrg compose.emporia-spiffe.yml at 1901222,
+#   compose.scrape-proxy-spiffe.yml and compose.loki-gateway-spiffe.yml at 40afd21,
+#   compose.alert-relay-spiffe.yml of observability PR 403, folded in). The *_KV settings name
+#   asyla's records (secrets-vault policies/hubs.toml). No service here takes a wrapped token, so
+#   every one comes back by itself after a reboot;
 # - the Docker socket behind a read-only proxy (theOrg compose.docker-ro-proxy.yml at 08ae3c6, folded
 #   in, in place of compose.docker-socket.yml; theOrg #1824, asyla #1844): docker-ro-proxy-1 mounts
 #   the socket, and docker-state-exporter and Vector reach the Docker API through it on the internal
@@ -146,16 +141,24 @@ services:
   # The relay fetches only with a query password as well, which it sends as Basic auth and Loki
   # ignores; it is asyla's own Loki account alert-relay (loki-clients.toml beside this file,
   # created by loki_accounts.py), which loki-gateway would check were the relay to query through
-  # it. The chat-api record keeps theOrg's default, which this token cannot read ("refused"); chat-api is
-  # off here (CHAT_API_URL empty).
+  # it. The chat-api record keeps theOrg's default, which its policy does not let it read; chat-api is
+  # off here (CHAT_API_URL empty), so in this mode the relay does not read it.
+  # It signs in by its SPIFFE identity (theOrg compose.alert-relay-spiffe.yml at 3572ad8, observability
+  # PR 403's merge; asyla #1849). What emporia-collector's comment (below) says of that holds here too: the socket, the
+  # start, the pin, and no OPENBAO_WRAPPED_TOKEN (with both the relay exits 2). At start it waits up to
+  # 60 s for a first login, then serves without one and reads a secret it lacks again every 60 s; it
+  # never exits for lack of a login and keeps every secret it has read (theOrg alert-relay/relay.py).
+  # Nothing depends on it, so `up` starting it last delays no other service.
   alert-relay:
-    image: gitea.asyla.org/theorg/observability-alert-relay:${OBSERVABILITY_TAG:?}
+    image: gitea.asyla.org/theorg/observability-alert-relay:3572ad8b14ca020ecf8eace649e9b1b4027a7585@sha256:e578b9f605c87cc456266eedf1f1eae0dce95d3e9b6a581bcdc8992325ac7719
     container_name: alert-relay-1
     ports:
       - "127.0.0.1:9111:9111"
     environment:
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
-      OPENBAO_WRAPPED_TOKEN: ${ALERT_RELAY_OPENBAO_WRAPPED_TOKEN:-}
+      OPENBAO_IDENTITY: spiffe
+      # d05/apps/workload-identity/hostid/spiffe-roles.json, this service's role.
+      OPENBAO_SPIFFE_ROLE: spiffe-observability-alert-relay
       ALERT_RELAY_VIKUNJA_KV: "secret/v2/vikunja/alert-tokens/svc-alert-relay-d06#value"
       ALERT_RELAY_SMTP_USERNAME_KV: "secret/hubs/asyla/smtp-relay-username#value"
       ALERT_RELAY_SMTP_PASSWORD_KV: "secret/hubs/asyla/smtp-relay-password#value"
@@ -168,7 +171,11 @@ services:
       # Critical alerts by email: the recipient; the sender defaults to the SMTP username.
       ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:?}
       ALERT_EMAIL_SMARTHOST: "smtp.gmail.com:587"
+    volumes:
+      # The directory, not the socket: the agent replaces api.sock whenever it starts.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
     healthcheck:
+      # In this mode /healthz is 503 from 15 minutes without a current login (relay.py UNHEALTHY_AFTER).
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:9101/healthz >/dev/null || exit 1"]
       interval: 30s
       timeout: 5s

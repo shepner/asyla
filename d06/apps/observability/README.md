@@ -107,18 +107,21 @@ environment variables that the workstation sends at use over SSH stdin (build_ho
 - `OBSERVABILITY_REGISTRY_PULL_TOKEN` (`pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"` in
   `d06/host.toml`): the `theorg-registry` read:package token for the image pulls. The credential
   helper answers Docker from it under a throwaway `DOCKER_CONFIG`; nothing is stored.
-- `ALERT_RELAY_OPENBAO_WRAPPED_TOKEN` (`start_env_optional` in `d06/host.toml`): a
-  response-wrapped, single-use token that `deploy_role.py` mints from the `observability-d06` token
-  role (theOrg `scripts/vault_identity.py` at the images' revision). alert-relay unwraps it once
-  at start and holds the real token in memory, so what Docker keeps in the container's config is a
-  spent wrapping token. A wrapping token lapses 300 s after it is minted. alert-relay is the only
-  component with one: every other that reads OpenBao is a [SPIFFE holder](#spiffe-holders).
+- No wrapped token: every component that reads OpenBao is a [SPIFFE holder](#spiffe-holders), the two
+  metrics gateways since asyla #1848 and alert-relay, the last, since asyla #1849. `d06/host.toml` has no
+  `start_env_optional` for observability, and `deploy_role.py`'s `IDENTITIES` is empty, so a deploy signs in
+  to nothing and mints nothing. Its token mode stays: a component in `IDENTITIES` would get a
+  response-wrapped, single-use token minted from the `observability-d06` token role (theOrg
+  `scripts/vault_identity.py` at the images' revision), unwrapped once at start, so what Docker keeps in
+  the container's config is a spent wrapping token. A wrapping token lapses 300 s after it is minted.
 
 ### SPIFFE holders
 
 A holder is a service that signs in to OpenBao by its SPIFFE identity. It has no token from us. The holders are in `SPIFFE_HOLDERS`
-(`observability.sh`) and `HOLDERS` (`deploy_role.py`): loki-gateway, prometheus-write-gateway, pushgateway-gateway,
-emporia-collector and scrape-proxy (asyla #1811, #1835, #1848).
+(`observability.sh`) and `HOLDERS` (`deploy_role.py`): alert-relay, loki-gateway, prometheus-write-gateway,
+pushgateway-gateway, emporia-collector and scrape-proxy, in that order (asyla #1811, #1835, #1848, #1849). alert-relay is
+first because it is how alerts leave the host; it moved last (asyla #1849,
+[The move of alert-relay](#the-move-of-alert-relay-asyla-1849)).
 
 A holder gets its identity, `spiffe://theorg.asyla.org/d06/observability/<service>`, from SPIRE's agent on d06 (the app
 `workload-identity-agent`), over the socket in the volume `workload-identity-agent-socket`. It signs in with it as the role
@@ -145,10 +148,13 @@ under `secret/hubs/asyla/` but alert-relay's Vikunja token:
   path), and its Loki query account `own/loki-clients/alert-relay#password` (`ALERT_RELAY_LOKI_KV`;
   created by `loki_accounts.py`, below; secrets-vault
   `policies/hubs/observability-d06-alert-relay.hcl` grants the role read on it). A record it
-  cannot read switches that feature off at start, logged by category (never a value)
-  (`alert-relay/relay.py`). The minting tool reads each record before it wraps the token (theOrg
-  `scripts/vault_identity.py`), so `deploy_role.py` stops before the stack is touched while any of
-  the six is not stored.
+  cannot read switches that feature off, logged by category (never a value), and it tries again
+  later (`alert-relay/relay.py`). Its role `spiffe-observability-alert-relay` has the policy
+  `observability-d06-alert-relay`, which grants exactly these six (secrets-vault `main`, read by
+  theOrg's session; the applied policy was not read). Since asyla #1849 nothing checks the six at
+  deploy: there is no mint for the relay any more. A missing one shows in `verify`
+  (`alert_relay_secret_present`, Upgrade, below). It does not read chat-api's token while
+  `CHAT_API_URL` is empty, as it is on d06.
 - emporia-collector (`EMPORIA_USERNAME_KV`, `EMPORIA_PASSWORD_KV`, plain paths, field `value`):
   `emporia-username`, `emporia-password`.
 - scrape-proxy (`HOME_ASSISTANT_TOKEN_KV`, plain path, field `value`):
@@ -294,9 +300,10 @@ started) or the start (the stack may be partly recreated: run `observability.sh 
 scripts tree is not master yet: after the merge, install it with `build_host.py d06 build --only
 bootstrap --apply` (the error prints the whole command). `up` never pulls while a wrapped token is in its environment, since a pull
 could outlast the token: a missing image there is an error (a holder's: a warning). `up` recreates each tokened container
-with its new token and leaves the others as they are unless their configuration changed.
+with its new token and leaves the others as they are unless their configuration changed. alert-relay is a holder since asyla
+#1849, so a deploy recreates `alert-relay-1` only when its pin or its settings change.
 
-A tokened service starts only when its token is set and not empty. Without it, `up` leaves that
+A tokened service (none since asyla #1849; the script keeps the mode) starts only when its token is set and not empty. Without it, `up` leaves that
 service as it is, running or not, with a warning, and `verify` skips a tokened service that has
 neither a container nor a token (a warning). So `observability.sh up` by hand, or a d06 build
 without the tokens, starts the rest
@@ -325,8 +332,8 @@ Thursday at 05:00 deploys it, with nobody watching. So do these in one sitting:
 3. [Deploy](#deploy), without `--installed`.
 4. When this deploy moved a service from its token to its SPIFFE identity, and host-maintenance lists its container in `TOKENED`
    (`runner/heal.py`): merge the change there that takes it out, right after the deploy has verified. Earlier, nothing would heal it if
-   it restarted on its spent token. Later, a container that loops would start a heal each hour, which restarts alert-relay
-   and does not help it.
+   it restarted on its spent token. Later, a container that loops would start a heal each hour, which does not help it: no
+   service has a token left for a heal to renew.
 
 A heal between the merge of a new pin and its deploy brings the tokens back and goes on without the new pin, with a
 WARNING. It pulls nothing and tells d05 nothing about that holder. The holder keeps its old image, and one that is down may stay down
@@ -337,12 +344,18 @@ its spent token, and the heal is reported as failed, though the other tokens are
 ### What d05 gets
 
 d05 gets the image id of each [holder](#spiffe-holders) and no secret, with
-[`holder-image`](../../../d05/apps/workload-identity/README.md#switches). Both steps are part of a deploy without `--installed`:
+[`holder-image`](../../../d05/apps/workload-identity/README.md#switches). alert-relay's is among them since asyla #1849: after the
+first deploy of its move, d05's `hostid/image-digests.json` lists it under `spiffe://theorg.asyla.org/d06/observability/alert-relay`.
+Both steps are part of a deploy
+without `--installed`:
 
 - **Step 4, before the mint: `add`.** d05 accepts the new image next to the old one. It waits until SPIRE has it. When it
   fails, the deploy stops with nothing minted and nothing started. The added id stays on the list, which does no harm.
 - **Step 8, after a `verify` that passed: `only`.** d05 accepts that one image for the holder and no other. When it fails, the
-  deploy exits 1, but the stack runs and verifies. Run the deploy again, or the command that it prints.
+  deploy exits 1, but the stack runs and verifies. Run the deploy again, or the command that it prints. Each holder has at
+  most 90 s, and all holders together 180 s (`ONLY_BUDGET`), so more holders never make a deploy longer. A holder for which
+  nothing is left is skipped with a WARNING, and the deploy goes on and exits 1 as for a failure: d05 keeps the old image
+  id next to the new one until the next deploy.
 - When the mint, the start or `verify` fails, step 8 does not run. d05 then accepts both images, so either can run.
 - `verify` also fails when a holder still runs another image than `compose.yml` names, because `up` could not recreate it.
   So step 8 never takes the running image off the list.
@@ -353,7 +366,8 @@ With `--installed` (the hourly heal) the alerts come first. The heal starts each
 never fails because one does not work. d05 comes last:
 
 - Step 4 (`add`) runs after a `verify` that passed, not before the mint. Until then a holder whose image is not on d05's list
-  has no login; it tries again by itself. All holders together have 120 s for this step.
+  has no login; it tries again by itself. All holders together have 120 s for this step. They go in the order of `HOLDERS`, so
+  alert-relay has the first of it.
 - Step 8 (`only`) never runs, because a heal has not shown that the holders work. d05 keeps every image id it has.
 
 Each of these is only a WARNING:
@@ -375,10 +389,17 @@ It tries again by itself, and is unhealthy after 15 minutes without a login to O
 - `up` does not fail for it. The other containers are started first.
 - A deploy fails, at `verify`. The rest runs, and step 8 does not.
 - A heal only warns, so host-maintenance does not hold the next one because of it.
-- `ContainerUnhealthy` reports it once it is unhealthy.
+- `ContainerUnhealthy` reports it once it is unhealthy. For alert-relay that alert goes through the relay itself (below).
 
 What stops meanwhile:
 
+- alert-relay: while it runs, nothing. It goes on filing and emailing alerts with the secrets that it has read, and it never exits
+  for lack of a login. Its `/healthz` answers 503 after 15 minutes without a login, and then it turns unhealthy. After a restart it
+  has read nothing: at its start it waits up to 60 s for a login, then serves without one. Until its first login it files nothing
+  (theOrg `alert-relay/relay.py`, observability PR 403), and it holds no ping URL, so it pings nothing. The alert about it,
+  `ContainerUnhealthy`, goes through the relay itself, so after a restart it has no way out. What reports that needs no OpenBao: asyla's d03 monitor of the status entry `host-certificate-d06` (d06's
+  identity) and of the drill's `alert-path-drill-d06`, and the healthchecks.io Watchdog check, which goes down when the relay's pings
+  stop ([Restart behaviour](#restart-behaviour)).
 - emporia-collector: no new Emporia data until its login. It needs OpenBao only to sign in to Emporia, so one that has done that goes on.
 - scrape-proxy: Home Assistant's metrics go on with the token that it has already read. After a restart it has read none. Then it
   answers 503 for them until its login, and the trends Prometheus gets no Home Assistant data. On d06 nothing else is lost: theOrg's
@@ -402,10 +423,38 @@ looks for that, and new tokens would not help. Correct `compose.yml`, and deploy
 **A rebuilt d06** has holders without a login. A person has to approve the host first
 ([A rebuilt host](../workload-identity-agent/README.md#a-rebuilt-host)). Until then no agent runs, and the agent's app may not have made its
 volume. `observability.sh up` makes an empty one, as Docker would not start a holder without it. The holders
-wait and turn unhealthy, and the deploy's `verify` fails. The rest runs, the alerts too. The
+wait and turn unhealthy, and the deploy's `verify` fails. The rest runs, but alert-relay files no alert until its login, so
+only d03's monitor and the Watchdog check report this. The
 agent's app uses that volume later; its compose warns each time that it did not make it. The deploy puts the images' ids on
 d05 before the start. Once the host is approved and its agent runs, the holders sign in by themselves. Then run the deploy
 again, for `verify` and step 8.
+
+### The move of alert-relay (asyla #1849)
+
+alert-relay signs in by its SPIFFE identity, with no wrapped token, since the commits of asyla #1849 (asyla-hosts draft MR 13). Its
+pin is theOrg's 3572ad8, the merge of observability PR 403. Before it: the alert-path drill has passed
+([d05's Holders](../../../d05/apps/workload-identity/README.md#holders)), and the operator has saved d04's new keep pattern in
+Gitea's web page ([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4). In one sitting:
+
+1. Merge MR 13 to master.
+2. Install the scripts on d04, d05 and d06, with the command in [A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy),
+   step 2.
+3. [Deploy](#deploy) with `deploy_role.py`, without `--installed`. Its `verify` has to pass.
+4. Check, on d06 unless said otherwise:
+   - No wrapped token. This prints names only, and `OPENBAO_WRAPPED_TOKEN` must not be among them:
+
+     ```sh
+     docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' alert-relay-1 | cut -d= -f1 | grep '^OPENBAO_'
+     ```
+
+   - A restart logs in again: `docker restart alert-relay-1`, then `observability.sh verify`. It reads
+     `alert_relay_openbao_login_current{mode="spiffe"}` 1 (`check_relay_login`).
+   - A login with the relay's identity as another holder's role is refused.
+   - d05's `hostid/image-digests.json` has the relay's image id, as `docker image inspect -f '{{.Id}}'` prints it on d06 for the
+     image in `compose.yml`.
+5. Merge host-maintenance MR 5, which empties `TOKENED` (step 4 of [A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy)).
+
+Open, not decided: the plan recommends the read-only Docker proxy first (asyla #1824). Nothing here changes for it.
 
 ## Hardware alerts (asyla #610)
 
@@ -498,7 +547,7 @@ monitor: its `[[status]]` entry `alert-path-drill-d06` (`mail = true`) reads
 
 `theorg/alert_path_drill.sh` is theOrg observability's `scripts/alert_path_drill.sh`, vendored
 byte-identical: `alert_path_drill.sh` is theOrg's blob `6b4d23f8fd2e59aee1c5502d5c7fe7dda5e33eaf`
-(PR 403's merge commit 3572ad8b14ca020ecf8eace649e9b1b4027a7585, the same blob as its head addb8b9; compare `git hash-object` with `git rev-parse <commit>:scripts/alert_path_drill.sh`
+(PR 403's merge commit 3572ad8, alert-relay's pin in `compose.yml`, the same blob as its head addb8b9; compare `git hash-object` with `git rev-parse <commit>:scripts/alert_path_drill.sh`
 in theOrg observability). Its header is the manual. Update it only by copying a later theOrg commit's
 file whole, with the blob here; `bash scripts/tests/test_d06_alert_path_drill.sh` checks both.
 
@@ -539,32 +588,40 @@ healthy and its target up.
 
 ## Restart behaviour
 
-After a reboot of d06 or a Docker restart, the one tokened service, alert-relay, starts
-again under `restart: unless-stopped` with a spent wrapping token. It exits on it and Docker
-starts it again: it loops until the next deploy. While alert-relay loops, Alertmanager's
-deliveries fail, so no alert is filed or emailed, including the alerts about the loop. `verify` fails
-while it loops. After any reboot or Docker restart on d06, run the deploy.
+After a reboot of d06 or a Docker restart, no service loops on a spent token: none has one. Until then a tokened service
+started again under `restart: unless-stopped` with a spent wrapping token, exited on it and looped until the next deploy:
+the two metrics gateways until asyla #1848 (no metrics got in through them meanwhile), and alert-relay until asyla #1849
+(no alert was filed or emailed, including the alerts about the loop).
 
 A [holder](#spiffe-holders) has no token to spend, so it does not loop: it signs in again by its SPIFFE identity once
-d06's agent runs. No heal is needed for it ([A holder without a login](#a-holder-without-a-login)). emporia-collector then
+d06's agent runs. No heal is needed for it ([A holder without a login](#a-holder-without-a-login)). alert-relay files and emails
+again from its first login. emporia-collector then
 backfills what Emporia still holds. scrape-proxy does not: the Home Assistant trends have a gap from the restart to its login.
 Each of the three gateways (holders since asyla #1835 and #1848) takes requests again once it has read its accounts; until
 then no logs or metrics get in through it.
 
+alert-relay's delivery counters (`check_delivery`, Upgrade, below) belong to its process, so a restart clears them
+(`prometheus_client` counters, theOrg `alert-relay/relay.py:263-285` at 3572ad8). A deploy no longer does: it recreates
+`alert-relay-1` only when its pin or settings change, as it passes no token. Once the cause of a counted failure is fixed, run
+`docker restart alert-relay-1` on d06, then `observability.sh verify`.
+
 A reboot comes without anyone deciding it: host-maintenance's `os` rota patches d06 on Fridays
 (host-maintenance `setup/schedules.py:75-77` at f7b027c, `config/maintenance.toml:55`) and reboots
-when the host says one is required (`remote/maint_host.py:301-306`). What notices the loop:
+when the host says one is required (`remote/maint_host.py:301-306`). What notices a container that loops: host-maintenance's restart
+count, a "container ... restarted Nx since last check" warning for each (`runner/maint.py:295-298`).
 
-- now: host-maintenance's restart count, a "container ... restarted Nx since last check" warning
-  for each (`runner/maint.py:295-298`);
+What notices a relay with no login, since it files nothing (above), needs no OpenBao:
+
 - the watchdog ping (`ALERT_WATCHDOG_PING="on"`): the healthchecks.io dead-man check, since
-  Alertmanager's Watchdog reaches it only through alert-relay: a relay looping on a spent token
-  sends no ping, and the check goes down.
+  Alertmanager's Watchdog reaches it only through alert-relay: a relay that holds no ping URL
+  sends no ping, and the check goes down;
+- asyla's d03 monitor, of the status entries `host-certificate-d06` and `alert-path-drill-d06`.
 
-The recovery is asyla's own heal, host-maintenance `runner/heal.py` (at 506c735): the `heal` job
+The recovery was asyla's own heal, host-maintenance `runner/heal.py` (at 506c735): the `heal` job
 (`.gitlab-ci.yml:124-141`) runs it hourly after the `monitor` schedule, or on a web run with
-`TASK=heal`. When alert-relay loops on a
-spent token (its `TOKENED`), it runs `deploy_role.py --installed`, logging in as
+`TASK=heal`. alert-relay no longer loops, and host-maintenance draft MR 5 empties `TOKENED`. Once that is merged, no heal
+redeploys for a spent token. How the heal worked until then: when alert-relay looped on a
+spent token (its `TOKENED`), it ran `deploy_role.py --installed`, logging in as
 `asyla-redeploy-apps` (`runner/redeploy.py` `login()`): a new token on the images d06 already has,
 no pull. It is not an update, so it is not held by the 36 h backup gate that holds the weekly
 redeploy; until asyla #1550 it pulled `latest` and was held, and a d06 backup that kept ending
@@ -629,8 +686,8 @@ can read project 170, the relay's self-test fails at its first start and pings t
 `/fail`, which takes the check down and pages (theOrg `alert-relay/relay.py` `delivery_selftest`,
 `record_selftest`). So user `svc-alert-relay-d06`, its token record and the vault grant
 (secrets-vault#46) come before the deploy that names them. To turn the ping off, drop
-`ALERT_RELAY_DELIVERY_PING_KV` from `compose.yml` and the record from `deploy_role.py`'s
-`IDENTITIES`, and want `delivery_ping_url=0` in `check_tokened` and no `check_delivery`.
+`ALERT_RELAY_DELIVERY_PING_KV` from `compose.yml`, and want `delivery_ping_url=0` in `check_tokened` and no
+`check_delivery`. The relay has no `IDENTITIES` line since asyla #1849: its records are its role's policy's.
 
 `ALERT_PROJECTS` goes to alert-relay only, as in theOrg's `docker-compose.yml` at b5bd228.
 `GITEA_URL`, `GITEA_ALERT_REPO`, `ALERT_REPOS` and `ALERT_RELAY_FORGE_KV` are gone: the relay no
@@ -745,7 +802,11 @@ up to `VERIFY_WAIT_S`:
   `smtp_password` (with `ALERT_EMAIL_TO`) and for `watchdog_ping_url` (with `ALERT_WATCHDOG_PING`)
   (theOrg `alert-relay/relay.py`). That it holds them, not that Gmail takes the login; that the
   token can read project 170 is `check_delivery`'s; that a `logql` query returns lines is
-  `alert-test`'s.
+  `alert-test`'s. Then, with the same wait, `check_relay_login`: the same metrics read
+  `alert_relay_openbao_login_current{mode="spiffe"}` 1, a login by its SPIFFE identity whose lease has not ended. The relay
+  keeps every secret that it has read, so the first check alone would pass with the login gone. A container from before
+  asyla #1849 reads `mode="wrapped"`. In a heal (`OBSERVABILITY_HEAL=1`) both read once, and a failure is a warning, as for
+  every holder; so are `check_watchdog` and `check_delivery` (below).
 - the three gateways (`check_gateway`), each whose container exists, asked from inside the stack
   (`vector-1`'s wget to `<gateway>:3100`): `/ready` with no account, and an anonymous request on
   its one admitted route must be 401 (the account check comes before the upstream: theOrg
@@ -769,7 +830,7 @@ and never alerts, so that first ping arms it. It waits until `WATCHDOG_WAIT_S` (
 later `.State.StartedAt` of `alertmanager-1` and `alert-relay-1`: Alertmanager keeps its last send
 in `alertmanager-data` across a restart and sends again only once `repeat_interval` (5m) has passed,
 at a `group_interval` (1m) tick (theOrg `alertmanager-pieces/watchdog/route.yml`). A later verify
-reads once. The relay's `error` count alone is a failure.
+reads once, and so does a heal, for which no ping is only a warning. The relay's `error` count alone is a failure.
 
 With alert-relay running, verify then checks its Vikunja self-test and the delivery ping
 (`check_delivery`), from the relay's own metrics (`9111`; a series the relay has not counted yet
@@ -785,15 +846,17 @@ path to Vikunja, not that it can write there: verify creates no task. `alert-tes
 the write. That first ping also arms the healthchecks.io check. It waits until `DELIVERY_WAIT_S`
 (180 s) after `alert-relay-1`'s `.State.StartedAt` (the read may take 20 s, once more after a 401
 and up to 3 more on a locked database; an errored ping is tried again after 5, 10, 20 s ...). A
-later verify reads once. A failed self-test, a `/fail` ping (sent or errored) or a failed Vikunja
+later verify reads once, and so does a heal, for which any of this is only a warning. A failed self-test, a `/fail` ping
+(sent or errored) or a failed Vikunja
 delivery since the start fails at once: a counter never falls. The counters cover the relay's
 whole life, so once one failure is counted, every later standalone verify fails until alert-relay
-is recreated. A deploy always recreates it, since it passes a new wrapped token; so once the cause
-is fixed, redeploy (`deploy_role.py`) to clear it.
+starts again. A deploy no longer clears them: since asyla #1849 it recreates `alert-relay-1` only when its pin or settings
+change. Once the cause is fixed, `docker restart alert-relay-1` on d06 clears them ([Restart behaviour](#restart-behaviour)).
 
 Last, verify checks each [holder](#spiffe-holders) whose container exists, so that one that waits for its login
 keeps no other check waiting. First the images (`check_holder_images`): the container's `.Config.Image` has to be the reference
-in `compose.yml`, digest included. Then what the holder reads. loki-gateway has no metrics: `check_gateway` (above) has already asked it.
+in `compose.yml`, digest included. Then what the holder reads. For alert-relay, `check_tokened` and `check_relay_login` (above) have read it.
+loki-gateway has no metrics: `check_gateway` (above) has already asked it.
 The others each have what is left of alert-relay's wait for it, and at least `SCRAPE_GRACE_S` (75 s, one scrape and some).
 
 emporia-collector (`check_emporia`): the trends Prometheus has to read
@@ -1014,6 +1077,7 @@ was built from the commit in the tag, and prints that commit, so a pin that stay
 
 | Service | `REPOSITORY` | `PATHS` in theOrg's observability |
 | --- | --- | --- |
+| alert-relay | `theorg/observability-alert-relay` | `alert-relay Dockerfile.alert-relay scripts/openbao.py scripts/spiffe_identity.py scripts/alert_relay_identity.py` |
 | emporia-collector | `theorg/observability-emporia-collector` | `emporia-collector scripts/openbao.py scripts/spiffe_identity.py` |
 | scrape-proxy | `theorg/observability-scrape-proxy` | `scrape-proxy scripts/openbao.py scripts/spiffe_identity.py` |
 | loki-gateway | `theorg/observability-loki-gateway` | `loki-gateway Dockerfile.loki-gateway` |
@@ -1024,6 +1088,10 @@ The three gateways run one image at one pin (asyla #1848). So a new pin moves al
 of them, and a new `latest` moves none of them. `deploy_role.py` takes one pin that several services name as one, and it compares whole
 references (repository, tag and digest), so a service of the same repository at `latest` (after a back-out) is not mixed up with the
 pin: when a heal goes on without the pin, it still checks the image at `latest`.
+
+alert-relay's `PATHS` are what theOrg's `Dockerfile.alert-relay` copies (at 3572ad8). Its pin is the merge of observability PR 403;
+that image is an OCI index whose provenance names 3572ad8. `deploy_role.py` refuses a pin whose commit or digest is zeros, the
+placeholder that a change may carry before theOrg has published the image: a deploy and a heal stop then, with nothing minted.
 
 A new version, from the workstation, with the service's values from the table:
 
@@ -1088,6 +1156,19 @@ name. Never move only the image back: an image from before SPIFFE does not know 
    one goes back, revert it and keep the other's lines where they conflict or where it would put back the other's token. A revert
    of either conflicts in lines that name the other holders too; keep theirs.
 
+   alert-relay: revert the commits that this lists, newest first, as it lists them. They touch d04's keep pattern and d05's README too:
+
+   ```sh
+   git log --oneline --no-merges --grep 'asyla #1849, alert-relay' -- d06 d04 d05 scripts
+   ```
+
+   Where a revert conflicts in a line that names another holder too, take out alert-relay and keep the others. In host-maintenance,
+   revert dd8227f too: it puts `alert-relay-1` back into `TOKENED` (`runner/heal.py`), so that a heal looks at it again. Merge
+   that together with this repo's reverts. If host-maintenance MR 5 was never merged, there is nothing to revert there.
+
+   Any of them back to a token needs `IDENTITIES` (`deploy_role.py`) again, and the merge of MR 13 (asyla #1849) emptied it:
+   deploy_role.py's token mode, the hub sign-in and the mint, comes back with its first line.
+
    emporia-collector: one commit by hand, as the other code of asyla #1811 is now for every holder (`git show d848523 ad36c4c`
    has its old lines):
    - `compose.yml`: the image at `${OBSERVABILITY_TAG:?}`, and `OPENBAO_WRAPPED_TOKEN` from the service's variable. Out:
@@ -1100,11 +1181,13 @@ name. Never move only the image back: an image from before SPIFFE does not know 
 
    The image id on d05 and the keep pattern on d04 may stay.
 2. Merge. Then at once install the scripts on d06 and deploy without `--installed`
-   ([the commands](#a-merge-is-the-decision-to-deploy)). Do not leave this for the night: a heal stops as long as d06's
+   ([the commands](#a-merge-is-the-decision-to-deploy)); for alert-relay, install them on d04, d05 and d06. Do not leave this for
+   the night: a heal stops as long as d06's
    scripts list a pin that master does not have, and it may stop until the deploy has pulled the service's `latest`. If d06 restarts
    before that, no alert is delivered.
 3. In host-maintenance, put its container (`emporia-collector-1` or `scrape-proxy-1`) into `TOKENED` (`runner/heal.py`) again, so
-   that a heal looks at it. Not for a gateway: the heal does not look at the gateways.
+   that a heal looks at it. Not for a gateway: the heal does not look at the gateways. For alert-relay, the revert of dd8227f
+   (step 1) has done it.
 
 ## Known limits
 
