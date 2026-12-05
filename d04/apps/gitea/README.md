@@ -65,7 +65,7 @@ Three package cleanup rules, turned on 2026-11-04 with the operator's approval, 
 theOrg's keep pattern, the whole field:
 
 ```text
-(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|hostid-[0-9]{8}(\.[0-9]+)?)
+(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|6ff1842a27931ec34c30abda10803643d984a18c|hostid-[0-9]{8}(\.[0-9]+)?)
 ```
 
 - **Keep pattern:** `aa1af97a` and `beff7c55...-20261126` (d06) and `d706369c` (d05) are the tags
@@ -77,8 +77,10 @@ theOrg's keep pattern, the whole field:
   2026-12-04. `40afd21` is the one of the scrape-proxy image and of the loki-gateway image that d06 pins by
   digest (asyla #1835; all three gateways run that image since asyla #1848); one entry covers both, in the rule since 2026-12-05. `696e155` is theOrg
   communications' commit of the vector image that d06 pins by tag, `COMMS_VECTOR_TAG` (asyla #1844).
-  The pattern sees the tag only, so it keeps those commits' other images too. Until the operator adds
-  `696e155` to the rule, `gitea.sh verify` warns for theOrg and still passes.
+  `6ff1842a` is theOrg communications' commit of the mail-relay image that d06 pins by digest (asyla
+  #1861); `aa1af97a`, the relay's tag before it, stays for the back-out (communications `README.md`,
+  Mail relay). The pattern sees the tag only, so it keeps those commits' other images too. Until the
+  operator adds `6ff1842a` to the rule, `gitea.sh verify` warns for theOrg and still passes.
   - Gitea matches it, ignoring case, against the whole version (tag) and not the image's name,
     because "Match full name" is off: turn that on and it matches nothing
     ([cleanup.go](https://github.com/go-gitea/gitea/blob/146cc3eec57174711eac0e0a0c7b38670c6e3922/services/packages/cleanup/cleanup.go#L61-L68)).
