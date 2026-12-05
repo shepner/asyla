@@ -144,7 +144,10 @@ A holder is a container that may have an identity. theOrg says which, in secrets
   A holder that is not in the file gets its identity by its compose labels alone. One that follows `latest` cannot be in it: pin it by digest first.
 - **The socket.** The holder's compose file mounts the volume `workload-identity-agent-socket` (external) at `/run/spire/agent/public`, read-only.
 
-`alert-relay` and `mail-relay` must not move yet: they deliver the alerts about this stack (DEPLOY.md, "Holders").
+`alert-relay` and `mail-relay` deliver the alerts about this stack (DEPLOY.md, "Holders"), so each moves only after an alert
+path that needs no OpenBao has been shown to work with d06's identity gone: d03's monitor of the status entry
+`alert-path-drill-d06`, drilled by `d06/apps/observability/theorg/alert_path_drill.sh` (asyla #1849). `alert-relay` moves
+after that drill has passed (asyla #1849, part 2); `mail-relay` has not moved.
 
 ## A new pin
 

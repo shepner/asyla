@@ -39,10 +39,29 @@ subprocess.run = _no_contact
 bh.ssh = _no_contact
 dr.http_get = _no_contact
 
-TAG = "f7579118fdac5d90101a5ec6698200ae2c9d836f"
+# compose.yml pins alert-relay at a placeholder (zeros) until theOrg observability PR 403 merges
+# (asyla #1849), and compose_pins refuses a placeholder. So every case that reads this repo's
+# compose.yml through compose_pins or compose_images reads a stand-in: the same file, each
+# placeholder pin made a test-only one. placeholder_cases test the refusal on the real functions.
+REAL_COMPOSE_PINS, REAL_COMPOSE_IMAGES = dr.compose_pins, dr.compose_images
+REAL_COMPOSE = dr.HERE / "compose.yml"
+ZERO_PIN = f":{'0' * 40}@sha256:{'0' * 64}"
+FIXTURE_PIN = f":{'d' * 40}@sha256:{'d' * 64}"
+_STAND_IN_DIR = tempfile.TemporaryDirectory()
+STAND_IN_COMPOSE = Path(_STAND_IN_DIR.name) / "compose.yml"
+STAND_IN_COMPOSE.write_text(REAL_COMPOSE.read_text().replace(ZERO_PIN, FIXTURE_PIN))
+
+
+def _stand_in(compose: Path) -> Path:
+    return STAND_IN_COMPOSE if Path(compose) == REAL_COMPOSE else compose
+
+
+dr.compose_pins = lambda compose, registry: REAL_COMPOSE_PINS(_stand_in(compose), registry)
+dr.compose_images = lambda compose: REAL_COMPOSE_IMAGES(_stand_in(compose))
+
+TAG ="f7579118fdac5d90101a5ec6698200ae2c9d836f"
 REV = "a" * 40   # a stand-in revision
-OBS_TOKENS = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN",
-              "PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN",
+OBS_TOKENS = ["PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN",
               "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN"]
 PULL = "stand-in-pull"
 HUB_STAND_IN = "stand-in-hub"
@@ -73,7 +92,7 @@ SPEC = {"host": "d06", "apps_tree": "d06",
                  "start_env_optional": list(OBS_TOKENS)}]}
 SCRIPT = "~/scripts/d06/apps/observability/observability.sh"
 HOLDERS = {s: f"spiffe://theorg.asyla.org/d06/observability/{s}"
-           for s in ("loki-gateway", "emporia-collector", "scrape-proxy")}   # HOLDERS' order
+           for s in ("alert-relay", "loki-gateway", "emporia-collector", "scrape-proxy")}   # HOLDERS' order
 IMAGE_ID = "sha256:" + "5" * 64   # the stand-in d06's `image-id` answers with, for each holder
 D05 = "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/workload-identity.sh holder-image"
 GET_IDS = [f"d06 {SCRIPT} image-id {s}" for s in HOLDERS]
@@ -477,7 +496,7 @@ def holder_cases() -> list[bool]:
     """HOLDERS against the files it repeats: the holder table d05 gets, compose.yml and IDENTITIES."""
     table = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())["holders"]
     here = [(h["service"], h["spiffe_id"]) for h in table if (h["host"], h["stack"]) == ("d06", "observability")]
-    compose = (dr.HERE / "compose.yml").read_text()
+    compose = STAND_IN_COMPOSE.read_text()   # compose.yml, a placeholder pin made a test-only one
     images = dr.compose_images(dr.HERE / "compose.yml")
     return [
         check("holders: each with its SPIFFE id as d05's spiffe-roles.json has it",
@@ -1830,22 +1849,22 @@ def gateway_cases() -> list[bool]:
 
 
 def relay_records_cases() -> list[bool]:
-    """alert-relay's token reads its SMTP login, the Watchdog's ping URL, the Vikunja token (by its
-    full path, outside the hub's KV), the delivery check's ping URL and its Loki query account (a
-    path under the hub's own/), each named in compose.yml (the Vikunja token, the delivery ping URL
-    and the Loki account by their own settings; the Loki account by its field password, the rest
-    by value); the relay queries Loki at loki:3100; no Gitea setting is left; alerts go to Vikunja
-    project 170 (ALERT_PROJECTS); and the watchdog piece is on."""
-    records = {c: rs for c, _, rs in dr.IDENTITIES}["alert-relay"]
+    """alert-relay reads, with its SPIFFE login (asyla #1849; no IDENTITIES line), its SMTP login, the
+    Watchdog's ping URL, the Vikunja token (by its full path, outside the hub's KV), the delivery
+    check's ping URL and its Loki query account (a path under the hub's own/), each named in
+    compose.yml (the Vikunja token, the delivery ping URL and the Loki account by their own settings;
+    the Loki account by its field password, the rest by value); the relay queries Loki at loki:3100;
+    no Gitea setting is left; alerts go to Vikunja project 170 (ALERT_PROJECTS); and the watchdog
+    piece is on."""
+    records = ["smtp-relay-username", "smtp-relay-password", "observability-watchdog-ping-url",
+               VIKUNJA_TOKEN, "observability-delivery-ping-url", LOKI_ACCOUNT]
     compose = (dr.HERE / "compose.yml").read_text()
     live = [ln.strip() for ln in compose.splitlines() if not ln.lstrip().startswith("#")]
     sh = (dr.HERE / "observability.sh").read_text()
     field = {LOKI_ACCOUNT: "password"}
     return [
-        check("relay: its records are the SMTP login, the Watchdog's ping URL, the Vikunja token, "
-              "the delivery ping URL and its Loki query account",
-              records == ["smtp-relay-username", "smtp-relay-password", "observability-watchdog-ping-url",
-                          VIKUNJA_TOKEN, "observability-delivery-ping-url", LOKI_ACCOUNT]),
+        check("relay: no wrapped token is minted for it (a holder, not in IDENTITIES)",
+              "alert-relay" not in {c for c, _, _ in dr.IDENTITIES} and "alert-relay" in dict(dr.HOLDERS)),
         check("relay: compose.yml names each of its records (a secret/ one by its own path) with its field",
               all(any(ln.startswith("ALERT_RELAY_") and f'"{dr.kv_path(r)}#{field.get(r, "value")}"' in ln
                       for ln in live)
@@ -2216,8 +2235,10 @@ def stack_targets_cases() -> list[bool]:
     case(f"a replica without {ends} fails (it runs blackbox-exporter)",
          run([t for t in mine if t["labels"]["job"] not in off | {ends}] + others, replica), 1, f"{ends}: no target")
 
-    # A holder that has a job here, scrape-proxy: only a heal leaves its job out.
+    # A holder that has a job here, scrape-proxy: only a heal leaves its job out, and every other holder's
+    # (alert-relay's too, asyla #1849), so those are not counted.
     svc, heal = "scrape-proxy", {"OBSERVABILITY_HEAL": "1"}
+    held = sum(s in shell_words(sh, "SPIFFE_HOLDERS") for _, s in own)
     rest = [t for t in mine if t["labels"]["job"] != svc] + others
     for what, targets, env, needle in (
             ("down", [*rest, target(svc, "p", "down", "refused")], {}, f"{svc} p: down refused"),
@@ -2225,7 +2246,7 @@ def stack_targets_cases() -> list[bool]:
             ("without a container", [*rest, target(svc, "p")], {"GONE": f"{svc}-1"}, "")):
         case(f"a holder {what} fails", run(targets, **env), 1, needle)
         case(f"a holder {what} passes in a heal, the other jobs judged", run(targets, **env, **heal), 0,
-             f"{len(mine) - 1} targets up in {len(own) - 1} jobs")
+             f"{len(mine) - held} targets up in {len(own) - held} jobs")
         case(f"{svc} {what} fails in a heal when it is no holder", run(targets, holders="emporia-collector", **env, **heal), 1, needle)
     case("another job down fails in a heal too",
          run([t for t in mine if t["labels"]["job"] != "loki"] + others + [target("loki", "l", "down", "refused")], **heal),
@@ -2412,11 +2433,13 @@ HOLDER_READS = {
         ("openbao_login", "1", ("0", ""), 9090, "sum", 'scrape_proxy_openbao_login_current{job="scrape-proxy",mode="spiffe"}'),
         ("home_assistant_up", "1", ("0", ""), 9107, "", 'up{job="asyla-home-assistant"}')),
     "loki-gateway": (),   # no Prometheus scrapes it; check_gateway asks it itself (gateway_check_cases)
+    "alert-relay": (),    # read from its own 127.0.0.1:9111, not Prometheus (check_relay_login, relay_login_cases)
 }
 # Each holder's health check, which asks its /healthz. loki-gateway's is the program's own, which asks it when it
 # signs in by SPIFFE (theOrg loki-gateway/main.go at 40afd21, healthcheck).
 HOLDER_HEALTH = {"emporia-collector": "http://127.0.0.1:9108/healthz'", "scrape-proxy": "http://127.0.0.1:9119/healthz'",
-                 "loki-gateway": '["CMD", "/loki-gateway", "healthcheck"]'}
+                 "loki-gateway": '["CMD", "/loki-gateway", "healthcheck"]',
+                 "alert-relay": "http://127.0.0.1:9101/healthz >/dev/null"}
 PROMETHEUS_AT = {9090: "prometheus-1", 9107: "prometheus-trends-1"}   # the container whose start counts too
 
 # do_verify's contacts, stubbed: $EXPECTED are the services, all healthy but those in $BAD, which are in
@@ -2454,6 +2477,10 @@ for f in check_self_probes check_stack_targets check_theorg_rules check_vector_l
   eval "$f() { echo $f >> \"\$STUB/queries\"; }"
 done
 relay_held() { echo "$RELAY"; }
+relay_login() {
+  if [ -n "${RELAY_LATE:-}" ] && ! grep -q '^sleep$' "$STUB/queries"; then echo; return; fi
+  echo "${RELAY_LOGIN-openbao_login=1 mode=spiffe}"
+}
 started_at() { look started "$*"; }
 curl() {
   local v="" a q=""
@@ -2471,6 +2498,13 @@ curl() {
   if [ -z "$v" ]; then echo '{"data":{"result":[]}}'; else echo "{\"data\":{\"result\":[{\"value\":[0,\"$v\"]}]}}"; fi
 }
 '''
+
+
+def hex_count(text: str, value: str) -> int:
+    """How often the hex VALUE is in TEXT whole, not as a part of a longer hex run: a placeholder commit of
+    zeros is not counted again inside its digest of zeros."""
+    import re
+    return len(re.findall(rf"(?<![0-9a-f]){re.escape(value)}(?![0-9a-f])", text))
 
 
 def spiffe_cases() -> list[bool]:
@@ -2520,7 +2554,7 @@ def spiffe_cases() -> list[bool]:
             # Holders may be pinned at one commit, each with a digest of its own.
             check(f"spiffe: {svc}'s pin is written in one place in the app's folder, its image: line in compose.yml",
                   bool(m) and {n: t.count(m[2]) for n, t in files.items() if m[2] in t} == {"compose.yml": 1}
-                  and {n: t.count(m[1]) for n, t in files.items() if m[1] in t}
+                  and {n: c for n, t in files.items() if (c := hex_count(t, m[1]))}
                   == {"compose.yml": sum(f":{m[1]}@" in r for r in pin.values())}),
             check(f"spiffe: {svc} signs in by spiffe with its own role in spiffe-roles.json, and has no wrapped token",
                   "OPENBAO_IDENTITY: spiffe" in block and len(rows) == 1
@@ -2639,11 +2673,11 @@ def spiffe_cases() -> list[bool]:
                          starts(calls) == [first_up(), *holder_ups()], repr(starts(calls))))
 
     # up: nothing about a holder stops the rest, another holder included. A heal has the tokens; a build has none.
-    relay = token_vars(sh)["alert-relay"]
-    token, every = {**up_env, relay: "stand-in"}, {v: "stand-in" for v in up_env}
-    full = [first_up("alert-relay"), *holder_ups()]
+    gw_service = "prometheus-write-gateway"   # alert-relay is a holder since asyla #1849
+    token, every = {**up_env, token_vars(sh)[gw_service]: "stand-in"}, {v: "stand-in" for v in up_env}
+    full = [first_up(gw_service), *holder_ups()]
     rc, so, se, calls, _ = run("up", **token)
-    out.append(check("spiffe up: with alert-relay's token it starts with the rest, the holders after it; nothing is pulled",
+    out.append(check(f"spiffe up: with {gw_service}'s token it starts with the rest, the holders after it; nothing is pulled",
                      rc == 0 and starts(calls) == full and pulls(calls) == [] and not any(s in se for s in holders),
                      repr((rc, starts(calls), se))))
     out.append(check("spiffe up: the holders' starts alone have a time limit, 120 s each, and are run_compose's command",
@@ -2720,7 +2754,7 @@ def spiffe_cases() -> list[bool]:
     # verify: each holder's HOLDER_READS, all from samples after the start of the containers involved.
     funcs = "\n".join(shell_function(sh, n) for n in (
         "is_holder", "is_heal", "prom_values", "fresh", "trends_up", "emporia_held", "scrape_proxy_held", "wait_ready",
-        "wait_reading", "check_tokened", "check_holder_images", "check_emporia", "check_scrape_proxy", "do_verify"))
+        "wait_reading", "holder_reading", "service_failed", "check_tokened", "check_relay_login", "check_holder_images", "check_emporia", "check_scrape_proxy", "do_verify"))
     consts = "\n".join(re.findall(r"^(?:EMPORIA_WANT|SPIFFE_HOLDERS)=.*$", sh, re.M))
     good_relay = "delivery_ping_url=1 loki_password=1 vikunja_token=1"
     started, queried = {}, {}   # containers -> a start of their own; (holder, label) -> its query
@@ -2736,7 +2770,7 @@ def spiffe_cases() -> list[bool]:
     def table(rows: dict) -> str:
         return "".join(f"{k}\t{v}\n" for k, v in rows.items() if v)
 
-    def verify(change: dict = {}, heal: bool = False, expected: str = " ".join(["alert-relay", *holders, "loki"]),
+    def verify(change: dict = {}, heal: bool = False, expected: str = " ".join([*holders, "loki"]),
                pins: dict = {}, runs: dict = {}, **env: str) -> tuple[int, str, str, list[str]]:
         """do_verify with everything good but CHANGE ((holder, label): value), PINS and RUNS (holder: the image
         compose.yml names, and its container's; "": cannot be read) and the stubs' variables ENV."""
@@ -2757,7 +2791,7 @@ def spiffe_cases() -> list[bool]:
                          f"other check{' (heal)' if heal else ''}",
                          rc == 0 and se == "" and all(reading(s) in so for s in holders)
                          and all(f"[INFO] {s}: runs the image compose.yml names, {pin[s]}\n" in so for s in holders)
-                         and f"services running and healthy: alert-relay {' '.join(holders)} loki\n" in so
+                         and f"services running and healthy: {' '.join(holders)} loki\n" in so
                          and queries == ["check_self_probes", "check_stack_targets", "check_theorg_rules",
                                          "check_vector_logs", "check_gateway", "check_watchdog", "check_delivery",
                                          *queried.values()], repr((rc, so, se, queries))))
@@ -2795,7 +2829,7 @@ def spiffe_cases() -> list[bool]:
 
     # A holder's state: a heal neither waits for it nor fails; without the variable both, as any service.
     for who, svcs in some:
-        left = " ".join(["alert-relay", *(s for s in holders if s not in svcs), "loki"])
+        left = " ".join([*(s for s in holders if s not in svcs), "loki"])
         for state in ("missing", "running unhealthy", "running starting", "restarting unhealthy"):
             # Nothing is asked of a holder that is missing; the others are read all the same.
             asked = [q for (s, _), q in queried.items() if state != "missing" or s not in svcs]
@@ -2827,17 +2861,69 @@ def spiffe_cases() -> list[bool]:
 
     # Any other service is waited for and fails verify, in a heal too.
     for heal in (False, True):
-        for name, env, needle in (("loki unhealthy", {"BAD": "loki", "STATE": "running unhealthy"}, "[ERROR] loki: running unhealthy"),
-                                  ("alert-relay missing", {"BAD": "alert-relay", "STATE": "missing"}, "[ERROR] alert-relay: missing"),
-                                  ("alert-relay without a secret", {"RELAY": good_relay.replace("token=1", "token=0")},
-                                   "[ERROR] alert-relay: alert_relay_secret_present")):
+        for name, env, needle in (("loki unhealthy", {"BAD": "loki", "STATE": "running unhealthy"}, "[ERROR] loki: running unhealthy"),):
             rc, so, se, queries = verify(heal=heal, WAIT="1", **env)
             out.append(check(f"spiffe verify: {name} {'is waited for and ' if 'BAD' in env else ''}fails{' in a heal' if heal else ''}",
                              rc == 1 and needle in se and "verify failed" in se
                              and (queries[0] == "sleep") == ("BAD" in env), repr((rc, so, se, queries))))
+        # alert-relay, a holder since asyla #1849: its secrets and its SPIFFE login (127.0.0.1:9111) fail verify,
+        # and in a heal are one reading and a warning.
+        for name, env, needle in (
+                ("without a secret", {"RELAY": good_relay.replace("token=1", "token=0")}, "alert_relay_secret_present reads"),
+                ("with no login", {"RELAY_LOGIN": "openbao_login=0 mode=spiffe"},
+                 "alert_relay_openbao_login_current reads 'openbao_login=0 mode=spiffe'"),
+                ("signed in by a wrapped token", {"RELAY_LOGIN": "openbao_login=1 mode=wrapped"},
+                 "alert_relay_openbao_login_current reads 'openbao_login=1 mode=wrapped'"),
+                ("with no login gauge", {"RELAY_LOGIN": ""}, "alert_relay_openbao_login_current reads 'nothing'")):
+            rc, so, se, queries = verify(heal=heal, WAIT="1", **env)
+            out.append(check(f"spiffe verify: alert-relay {name} "
+                             + ("is one reading and a warning in a heal" if heal else "fails"),
+                             (rc == 0 and f"[WARN] alert-relay: {needle}" in se and "[ERROR]" not in se and "sleep" not in queries
+                              and "verify OK" in so) if heal else
+                             (rc == 1 and f"[ERROR] alert-relay: {needle}" in se and "verify failed" in se),
+                             repr((rc, so, se, queries))))
+        rc, so, se, queries = verify(heal=heal, RELAY_LATE="1", GRACE="5", WAIT="5")
+        out.append(check("spiffe verify: alert-relay's login that comes late "
+                         + ("is one reading and a warning in a heal" if heal else "passes"),
+                         (rc == 0 and "sleep" not in queries and "[WARN] alert-relay: alert_relay_openbao_login_current" in se)
+                         if heal else (rc == 0 and "sleep" in queries and se == ""), repr((rc, so, se, queries))))
         rc, so, se, queries = verify(heal=heal, expected="loki", REPLICA="1")
         out.append(check(f"spiffe verify: a replica has no holder and reads nothing of one{' (heal)' if heal else ''}",
                          rc == 0 and se == "" and not any("query=" in q for q in queries), repr((rc, so, se, queries))))
+    return out
+
+
+def placeholder_cases() -> list[bool]:
+    """A pin of zeros is a placeholder written before theOrg published the image (asyla #1849):
+    compose_pins stops on a zero commit or a zero digest, and main stops before any contact, in a
+    deploy and in a heal (--installed) alike. The real functions, not the stand-in compose."""
+    out, real_reg = [], "gitea.asyla.org"
+    zero_commit = f"{real_reg}/theorg/observability-alert-relay:{'0' * 40}@sha256:{'6' * 64}"
+    zero_digest = f"{real_reg}/theorg/observability-alert-relay:{PIN_REV}@sha256:{'0' * 64}"
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "compose.yml"
+        for name, ref in (("a zero commit", zero_commit), ("a zero digest", zero_digest)):
+            f.write_text(f"services:\n  alert-relay:\n    image: {ref}\n")
+            out.append(stops(f"placeholder: compose_pins on a pin with {name} stops, nothing minted",
+                             "placeholder pin", lambda: REAL_COMPOSE_PINS(f, real_reg)))
+            for argv in ([], ["--installed"]):
+                saved = (dr.compose_pins, dr.compose_images, bh.load_spec)
+                dr.compose_pins = lambda compose, registry: REAL_COMPOSE_PINS(f, registry)
+                dr.compose_images = lambda compose: REAL_COMPOSE_IMAGES(f)
+                bh.load_spec = lambda host: SPEC
+                try:
+                    rc, printed = quiet(lambda argv=argv: with_pull_env(lambda: dr.main(argv)))
+                except AssertionError as e:   # _no_contact: main went on past the pin
+                    rc, printed = None, str(e)
+                finally:
+                    dr.compose_pins, dr.compose_images, bh.load_spec = saved
+                out.append(check(f"placeholder: main {' '.join(argv) or '(deploy)'} with {name} stops before any "
+                                 "contact, exit 1",
+                                 rc == 1 and "placeholder pin" in printed and "nothing minted" in printed,
+                                 repr((rc, printed))))
+    if ZERO_PIN in REAL_COMPOSE.read_text():
+        out.append(stops("placeholder: this repo's compose.yml, while it holds the placeholder, stops",
+                         "placeholder pin", lambda: REAL_COMPOSE_PINS(REAL_COMPOSE, real_reg)))
     return out
 
 
@@ -2868,9 +2954,9 @@ results = [
           == ["--identity", "component=a,env=A_T,kv=secret/hubs/asyla/r1,kv=secret/v2/x/y"]),
     stops("identities: one with no record stops (take its line out instead)", "no KV record",
           lambda: dr.identity_args([("a", "A_T", [])])),
-    check("identities: the list is alert-relay, prometheus-write-gateway, pushgateway-gateway",
+    check("identities: the list is prometheus-write-gateway, pushgateway-gateway (alert-relay is a holder)",
           [(c, e) for c, e, _ in dr.IDENTITIES] == list(zip(
-              ["alert-relay", "prometheus-write-gateway", "pushgateway-gateway"], OBS_TOKENS, strict=True))),
+              ["prometheus-write-gateway", "pushgateway-gateway"], OBS_TOKENS, strict=True))),
     *gateway_cases(),
     *gateways_cases(),
     check("identities: every record is a plain name or an own/ path under the hub's KV, or a full secret/ "
@@ -2879,7 +2965,7 @@ results = [
               and all(s and s not in (".", "..") for s in r.split("/"))
               for _, _, rs in dr.IDENTITIES for r in rs)),
     stops("spec: an identity whose variable build_host would not send stops", "start_env_optional lacks",
-          lambda: dr.check_spec({**SPEC, "app": [{**SPEC["app"][0], "start_env_optional": OBS_TOKENS[:2]}]},
+          lambda: dr.check_spec({**SPEC, "app": [{**SPEC["app"][0], "start_env_optional": OBS_TOKENS[:1]}]},
                                 dr.IDENTITIES)),
     stops("spec: two identities with one variable stop", "each component once",
           lambda: dr.check_spec(SPEC, [("a", OBS_TOKENS[0], ["r"]), ("b", OBS_TOKENS[0], ["r"])])),
@@ -2902,6 +2988,7 @@ results = [
     *holder_cases(),
     *budget_cases(),
     *pin_cases(),
+    *placeholder_cases(),
     *heal_cases(),
     *wanted_cases(),
     *given_token_cases(),

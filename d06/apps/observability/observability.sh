@@ -5,8 +5,8 @@
 # switches can be combined. Loads ~/scripts/docker/common.env. From theOrg observability DEPLOY.md,
 # last read at main f7579118fdac5d90101a5ec6698200ae2c9d836f (README.md here says what asyla changed).
 # The images follow theOrg's `latest`; the deploy records the revision it runs (below). Pinned by
-# digest instead are those of emporia-collector, scrape-proxy and loki-gateway (compose.yml, at
-# emporia-collector, says why).
+# digest instead are those of alert-relay, loki-gateway, emporia-collector and scrape-proxy
+# (compose.yml, at emporia-collector, says why).
 #
 # No secret is in any file or volume, here or on the host, on disk or in memory (asyla SEC-5 and
 # SEC-7; the operator, 2026-11-03: secrets live only in OpenBao). Nothing here writes a value
@@ -14,15 +14,15 @@
 # sends at use over SSH stdin (build_host.py, d06/host.toml):
 # - OBSERVABILITY_REGISTRY_PULL_TOKEN (pull_token_env), for the image pulls, answered by the
 #   credential helper beside this script under a throwaway DOCKER_CONFIG;
-# - ALERT_RELAY_, PROMETHEUS_WRITE_GATEWAY_ and
+# - PROMETHEUS_WRITE_GATEWAY_ and
 #   PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN (start_env_optional): each a
 #   single-use wrapping token that deploy_role.py mints from the observability-d06 token role.
 #   Its container unwraps it once at start and holds the real token in memory, so what Docker
 #   keeps in the container's config is spent. A wrapping token lapses 300 s after it is minted, so
 #   `up` never pulls while one is here (the deploy runs `images` first).
 # A tokened service starts only when its token is here; without it, it is left as it is (VAULT_READERS).
-# emporia-collector, scrape-proxy and loki-gateway have no token: each signs in to OpenBao by its
-# SPIFFE identity (asyla #1811, #1835), so every `up` on d06 starts it when its image is here, by itself after the
+# alert-relay, loki-gateway, emporia-collector and scrape-proxy have no token: each signs in to OpenBao
+# by its SPIFFE identity (asyla #1811, #1835, #1849), so every `up` on d06 starts it when its image is here, by itself after the
 # rest. Nothing waits for it; when it does not work, `verify` fails, but not `up` and not a heal
 # (SPIFFE_HOLDERS). The socket it gets the identity over is in the external volume
 # workload-identity-agent-socket, which that `up` makes when it is absent (ensure_volume).
@@ -86,16 +86,17 @@ REPLICA_SERVICES="loki prometheus prometheus-trends prometheus-ingest alertmanag
 # (a gateway would have no account), so `up --wait` would fail or the service would sit idle.
 # Without its token a service is left as it is, running or not. Not SPIFFE_HOLDERS (below):
 # they read OpenBao too, but by their SPIFFE identity.
-VAULT_READERS="alert-relay prometheus-write-gateway pushgateway-gateway"
+VAULT_READERS="prometheus-write-gateway pushgateway-gateway"
 
 # The services that read OpenBao by their SPIFFE identity, with an image pinned by digest (as
 # deploy_role.py HOLDERS). Nothing else in the stack needs one, and `deploy_role.py --installed`,
-# the hourly heal that brings alert-relay back after its token is spent, must never wait for one or
-# fail because of one (asyla #1811). So `up` starts each by itself after the rest (start_holders),
-# and `verify` with OBSERVABILITY_HEAL=1 in the environment, which deploy_role.py sets with
-# --installed, only warns about one; without it, verify fails as for any other service.
-# loki-gateway first: the others are started after it, and what they wait for does not delay it.
-SPIFFE_HOLDERS="loki-gateway emporia-collector scrape-proxy"
+# the hourly heal, must never wait for one or fail because of one (asyla #1811). So `up` starts each
+# by itself after the rest (start_holders), and `verify` with OBSERVABILITY_HEAL=1 in the
+# environment, which deploy_role.py sets with --installed, only warns about one; without it, verify
+# fails as for any other service.
+# alert-relay first, then loki-gateway: the others are started after them, and what they wait for
+# does not delay them. The relay is how alerts leave the host (asyla #1849).
+SPIFFE_HOLDERS="alert-relay loki-gateway emporia-collector scrape-proxy"
 
 # loki-gateway's accounts (theOrg's LOKI_GATEWAY_ACCOUNTS format: name:push or name:query,
 # comma-separated), in loki-clients.toml's order (name order, as theOrg's `loki_clients.py
@@ -256,7 +257,6 @@ is_heal() {
 # The variable that carries a tokened service's wrapped token; fails for any other service.
 token_var() {
   case "$1" in
-    alert-relay) echo ALERT_RELAY_OPENBAO_WRAPPED_TOKEN ;;
     prometheus-write-gateway) echo PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN ;;
     pushgateway-gateway) echo PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN ;;
     *) return 1 ;;
@@ -894,6 +894,15 @@ relay_held() {
     | python3 -c 'import re,sys; names=set(sys.argv[1:]); print(" ".join(sorted(m[0] + "=" + format(float(m[1]), "g") for m in re.findall(r"^alert_relay_secret_present\{secret=\"(\w+)\"\} (\S+)$", sys.stdin.read(), re.M) if m[0] in names)))' "$@"
 }
 
+# alert-relay's OpenBao login as "openbao_login=N mode=M" (alert_relay_openbao_login_current on
+# 127.0.0.1:9111; theOrg alert-relay/relay.py LOGIN_CURRENT, observability PR 403): N is 1 while it
+# holds a token whose lease has not ended, M how it got it (spiffe, or wrapped for a container from
+# before asyla #1849). Read from the running relay itself, so no Prometheus scrape is waited for.
+relay_login() {
+  curl -sf --max-time 10 http://127.0.0.1:9111/metrics \
+    | python3 -c 'import re,sys; print(" ".join("openbao_login=%s mode=%s" % (format(float(v), "g"), k) for k, v in re.findall(r"^alert_relay_openbao_login_current\{mode=\"(\w+)\"\} (\S+)$", sys.stdin.read(), re.M)))'
+}
+
 # alert-relay's Watchdog pings since it started, as "sent=N error=M"
 # (alert_relay_watchdog_pings_total on 127.0.0.1:9111; theOrg alert-relay/relay.py watchdog_ping):
 # sent counts the pings the check's endpoint answered 2xx, error those it did not or that never
@@ -975,6 +984,19 @@ wait_reading() {
   done
 }
 
+# wait_reading for service $1's reading: WANT ($2) and the reader "${@:3}". In a heal a holder
+# (SPIFFE_HOLDERS) gets one reading and no wait. The last reading is in GOT.
+holder_reading() {
+  local svc="$1" want="$2"
+  shift 2
+  if is_heal && is_holder "$svc"; then
+    GOT="$("$@" 2>/dev/null)" || GOT=""
+    [[ "$GOT" =~ ^($want)$ ]]
+  else
+    wait_reading "$want" "$@"
+  fi
+}
+
 # That alert-relay, when its container exists (it may not be deployed, and a replica has none), read
 # its secrets, not only that it is healthy. The gateways' are check_gateway's, emporia-collector's
 # check_emporia's and scrape-proxy's check_scrape_proxy's. alert_relay_secret_present (its own metrics,
@@ -985,9 +1007,10 @@ wait_reading() {
 # the reading (Python's sorted), so want is sorted the same way (C collation): vikunja_token comes
 # after smtp_username. That the token reads project 170 (the ALERT_PROJECTS default) and the check
 # took a ping is check_delivery's; that a logql query returns lines is alert-test's.
-# It starts the one wait of VERIFY_WAIT_S (TOKENED_DEADLINE) that it shares with check_emporia and
-# check_scrape_proxy, whose first scrapes come within a minute (scrape_interval 60s); each has at
-# least SCRAPE_GRACE_S.
+# It starts the one wait of VERIFY_WAIT_S (TOKENED_DEADLINE) that it shares with check_relay_login,
+# check_emporia and check_scrape_proxy, whose first scrapes come within a minute (scrape_interval
+# 60s); each has at least SCRAPE_GRACE_S. alert-relay is a holder (SPIFFE_HOLDERS): in a heal one
+# reading, and a warning.
 check_tokened() {
   local rc=0 names="delivery_ping_url loki_password vikunja_token" want
   if [ -n "$ALERT_EMAIL_TO" ]; then names="$names smtp_password smtp_username"; fi
@@ -998,20 +1021,36 @@ check_tokened() {
   TOKENED_DEADLINE=$(( $(date +%s) + VERIFY_WAIT_S ))
   if [ "$(service_state alert-relay)" != missing ]; then
     # shellcheck disable=SC2086 # one word per secret
-    if wait_reading "$want" relay_held $names; then
+    if holder_reading alert-relay "$want" relay_held $names; then
       info "alert-relay: alert_relay_secret_present $GOT"
     else
-      echo "[ERROR] alert-relay: alert_relay_secret_present reads '${GOT:-nothing}', not $want" >&2; rc=1
+      service_failed alert-relay "alert_relay_secret_present reads '${GOT:-nothing}', not $want" || rc=1
     fi
   fi
   return "$rc"
+}
+
+# That alert-relay, when its container exists (a replica has none), holds an OpenBao login it got by
+# its SPIFFE identity whose lease has not ended (relay_login). It keeps every secret it read, so
+# check_tokened alone would pass after the login is gone; its /healthz (the healthcheck) turns 503
+# only 15 minutes after that. A container from before asyla #1849 reads mode=wrapped. With the same
+# wait as check_tokened, and in a heal one reading and a warning, as check_scrape_proxy.
+check_relay_login() {
+  local want="openbao_login=1 mode=spiffe"
+  if [ "$(service_state alert-relay)" = missing ]; then return 0; fi
+  if holder_reading alert-relay "$want" relay_login; then
+    info "alert-relay: alert_relay_openbao_login_current $GOT (signed in by SPIFFE, its lease not ended)"
+  else
+    service_failed alert-relay "alert_relay_openbao_login_current reads '${GOT:-nothing}', not $want"
+  fi
 }
 
 # That each holder's container (SPIFFE_HOLDERS) was made from the image compose.yml names. When
 # start_holders could not recreate one, the old container still runs and passes every other check, and
 # deploy_role.py would then take the running image off d05's list. The reference has the digest, so
 # equal means the pin. Settings are not compared: a container from before the SPIFFE sign-in shows in
-# check_emporia and check_scrape_proxy (no login in that mode). In a heal a warning.
+# check_relay_login, check_emporia and check_scrape_proxy (no SPIFFE login in that mode). In a heal a
+# warning.
 check_holder_images() {
   local svc want got rc=0
   if is_replica; then return 0; fi
@@ -1075,7 +1114,9 @@ check_scrape_proxy() {
 # running relay has sent at least one ping the check's endpoint took. A healthchecks.io check that
 # never got a ping stays "new" and never alerts, so that first ping is what arms it. It may come up
 # to WATCHDOG_WAIT_S after the later start of alertmanager-1 and alert-relay-1; a verify run later
-# reads once. check_tokened has already said whether the relay holds the URL.
+# reads once, and so does a heal, for which no ping is only a warning (alert-relay is a holder,
+# SPIFFE_HOLDERS; the watchdog piece is Alertmanager's and fails a heal too). check_tokened has
+# already said whether the relay holds the URL.
 check_watchdog() {
   local since deadline got
   [ "$(service_state alert-relay)" != missing ] || return 0
@@ -1090,8 +1131,8 @@ check_watchdog() {
   fi
   info "alertmanager: watchdog piece on (receiver watchdog loaded: the Watchdog goes to alert-relay's /watchdog)"
   since="$(started_at alertmanager-1 alert-relay-1)" || {
-    echo "[ERROR] alert-relay: no start time for alertmanager-1 and alert-relay-1" >&2
-    return 1
+    service_failed alert-relay "no start time for alertmanager-1 and alert-relay-1"
+    return
   }
   deadline=$(( ${since%.*} + WATCHDOG_WAIT_S ))
   while :; do
@@ -1100,11 +1141,10 @@ check_watchdog() {
       info "alert-relay: Watchdog pings since it started: $got (sent: the check's endpoint answered 2xx)"
       return 0
     fi
-    [ "$(date +%s)" -lt "$deadline" ] || break
+    if { is_heal && is_holder alert-relay; } || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
     sleep 5
   done
-  echo "[ERROR] alert-relay: Watchdog pings since it started read '${got:-nothing}', not sent 1 or more within ${WATCHDOG_WAIT_S}s of the later start of alertmanager-1 and alert-relay-1" >&2
-  return 1
+  service_failed alert-relay "Watchdog pings since it started read '${got:-nothing}', not sent 1 or more within ${WATCHDOG_WAIT_S}s of the later start of alertmanager-1 and alert-relay-1"
 }
 
 # The delivery check's ping (theOrg DEPLOY.md, "Watching the watcher"), where alert-relay runs:
@@ -1117,17 +1157,18 @@ check_watchdog() {
 # runs the self-test as it starts when it holds the check's URL (check_tokened has said whether it
 # does), then daily, and a passing one pings success. A healthchecks.io check that never got a ping stays "new" and never
 # alerts, so that first ping arms it. It may come up to DELIVERY_WAIT_S after alert-relay-1
-# started; a verify run later reads once. A failure of any of those is counted for good, so it
-# fails at once.
+# started; a verify run later reads once, and so does a heal, for which any of this is only a
+# warning (alert-relay is a holder, SPIFFE_HOLDERS). A failure of any of those is counted for good,
+# so it fails at once.
 # The counters cover the relay's whole life: once one failure is counted, every later standalone
-# verify fails until alert-relay is recreated. A deploy always recreates it (it passes a new
-# wrapped token), so once the cause is fixed, redeploy to clear it.
+# verify fails until alert-relay is recreated. Since it signs in by its SPIFFE identity (asyla
+# #1849) a deploy recreates it only when its pin or settings change: no new wrapped token does.
 check_delivery() {
   local since deadline got
   [ "$(service_state alert-relay)" != missing ] || return 0
   since="$(started_at alert-relay-1)" || {
-    echo "[ERROR] alert-relay: no start time for alert-relay-1" >&2
-    return 1
+    service_failed alert-relay "no start time for alert-relay-1"
+    return
   }
   deadline=$(( ${since%.*} + DELIVERY_WAIT_S ))
   while :; do
@@ -1137,14 +1178,13 @@ check_delivery() {
       return 0
     fi
     if [[ "$got" =~ selftest_failed=[1-9]|fail_sent=[1-9]|fail_error=[1-9]|vikunja_failures=[1-9] ]]; then
-      echo "[ERROR] alert-relay: delivery since it started reads '$got': a failed Vikunja self-test or a ping to the delivery check's /fail (sent or errored), or a failed delivery to Vikunja (alert-relay-1's log says why: 'delivery self-test', 'delivery ping', 'vikunja alert delivery failed', 'vikunja task search failed', 'could not deliver'). The counters last as long as the container: redeploy to clear them once the cause is fixed" >&2
-      return 1
+      service_failed alert-relay "delivery since it started reads '$got': a failed Vikunja self-test or a ping to the delivery check's /fail (sent or errored), or a failed delivery to Vikunja (alert-relay-1's log says why: 'delivery self-test', 'delivery ping', 'vikunja alert delivery failed', 'vikunja task search failed', 'could not deliver'). The counters last as long as the container: a new alert-relay-1 clears them once the cause is fixed"
+      return
     fi
-    [ "$(date +%s)" -lt "$deadline" ] || break
+    if { is_heal && is_holder alert-relay; } || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
     sleep 5
   done
-  echo "[ERROR] alert-relay: delivery since it started reads '${got:-nothing}', not selftest_ok and success_sent 1 or more within ${DELIVERY_WAIT_S}s of alert-relay-1's start (alert-relay-1's log says why: 'delivery ping: off', 'delivery self-test', 'delivery ping')" >&2
-  return 1
+  service_failed alert-relay "delivery since it started reads '${got:-nothing}', not selftest_ok and success_sent 1 or more within ${DELIVERY_WAIT_S}s of alert-relay-1's start (alert-relay-1's log says why: 'delivery ping: off', 'delivery self-test', 'delivery ping')"
 }
 
 # The lines Vector's container-log pipeline put in Loki in the last 10 minutes (theOrg
@@ -1256,7 +1296,8 @@ check_gateway() {
 # docker-state-exporter, the trends retention, the blackbox self-probes, every operations
 # Prometheus target up (ingest-federate too; OTHER_STACK_JOBS only present), theOrg's rules
 # loaded (check_theorg_rules), Vector's container logs in Loki (not on a replica: no
-# Vector), the secrets read from OpenBao (check_tokened), each gateway's open /ready and its
+# Vector), the secrets read from OpenBao (check_tokened) and alert-relay's SPIFFE login
+# (check_relay_login), each gateway's open /ready and its
 # refusal of a request with no account, and loki-gateway's /healthz (check_gateway), the
 # Watchdog's ping (check_watchdog), alert-relay's Vikunja self-test and delivery ping
 # (check_delivery), each holder's image (check_holder_images) and what it read with its login
@@ -1321,6 +1362,7 @@ do_verify() {
   check_theorg_rules || rc=1
   if ! is_replica; then check_vector_logs || rc=1; fi
   check_tokened || rc=1
+  check_relay_login || rc=1
   check_gateway || rc=1
   check_watchdog || rc=1
   check_delivery || rc=1
@@ -1593,7 +1635,7 @@ usage() {
   echo "             Vector's container logs in Loki, the secrets read from OpenBao (with its SPIFFE" >&2
   echo "             identity, on the image compose.yml names, by each of $SPIFFE_HOLDERS), each" >&2
   echo "             gateway's /ready 200 and its 401 with no account, loki-gateway's /healthz 200" >&2
-  echo "             (its login), the Watchdog's healthchecks.io ping, and" >&2
+  echo "             (its login), alert-relay's current SPIFFE login, the Watchdog's healthchecks.io ping, and" >&2
   echo "             alert-relay's Vikunja self-test and delivery check ping. With OBSERVABILITY_HEAL=1" >&2
   echo "             in the environment, $SPIFFE_HOLDERS not working is a warning" >&2
   echo "  alert-test - On $SERVING_HOST: one test line into Loki and one info alert (no email) whose" >&2

@@ -44,8 +44,8 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    OPENBAO_TOKEN, VAULT_TOKEN and BAO_ROOT_TOKEN are removed from it. With
    OBSERVABILITY_DEPLOY_VAULT_TOKEN set (below), that token instead: no hub sign-in.
 6. `vault_identity.py --token-role observability-d06` with one --identity per IDENTITIES line
-   (one wrapped token for each of the components alert-relay, prometheus-write-gateway and
-   pushgateway-gateway; each of these two gateways' records are every account of its registry,
+   (one wrapped token for each of the components prometheus-write-gateway and
+   pushgateway-gateway; each gateway's records are every account of its registry,
    prometheus-write-clients.toml and pushgateway-clients.toml; a component that the role does not
    have stops the mint here with nothing started), which then runs
    `build_host.py d06 build --only apps --app observability --apply`: build_host
@@ -201,8 +201,10 @@ VERIFY_TIMEOUT = 1800   # s: verify waits up to VERIFY_WAIT_S (300 s) per wait, 
 # The services that sign in to OpenBao by their SPIFFE identity (no wrapped token, so no IDENTITIES
 # line), each with the SPIFFE id secrets-vault gives it: the same as in hostid/spiffe-roles.json on
 # HOLDER_HOST, whose SPIRE gives the identity only to the images listed there (steps 4 and 8).
-# loki-gateway first: in a heal they share HEAL_BUDGET, and it matters most.
+# alert-relay first, then loki-gateway: in a heal they share HEAL_BUDGET, and the relay is how alerts
+# leave the host (asyla #1849).
 HOLDERS = [
+    ("alert-relay", "spiffe://theorg.asyla.org/d06/observability/alert-relay"),
     ("loki-gateway", "spiffe://theorg.asyla.org/d06/observability/loki-gateway"),
     ("emporia-collector", "spiffe://theorg.asyla.org/d06/observability/emporia-collector"),
     ("scrape-proxy", "spiffe://theorg.asyla.org/d06/observability/scrape-proxy"),
@@ -234,16 +236,7 @@ def loki_client_names(registry: Path) -> list[str]:
 
 
 IDENTITIES = [
-    # The SMTP login, the Watchdog's ping URL (on: observability.sh ALERT_WATCHDOG_PING), the
-    # Vikunja token for alert tasks in project 170 (user svc-alert-relay-d06's, outside KV:
-    # secrets-vault#46, 5a75b93, grants token role observability-d06 read on it), the delivery
-    # check's ping URL, and its Loki query account for log lines (own/loki-clients/alert-relay,
-    # created by loki_accounts.py; compose.yml). The minting tool reads each record, so a record
-    # not stored stops the deploy before the stack.
-    ("alert-relay", "ALERT_RELAY_OPENBAO_WRAPPED_TOKEN",
-     ["smtp-relay-username", "smtp-relay-password", "observability-watchdog-ping-url",
-      "secret/v2/vikunja/alert-tokens/svc-alert-relay-d06", "observability-delivery-ping-url",
-      "own/loki-clients/alert-relay"]),
+    # alert-relay is in HOLDERS (asyla #1849): its records are its SPIFFE role's policy's.
     # theOrg's loki-gateway image in its two push-only modes (asyla #1268 items 3 and 4), each with its
     # own registry and prefix, so no password is shared across modes: remote write's accounts
     # (prometheus-write-clients.toml) and the pushgateway's (pushgateway-clients.toml). One record per
@@ -283,11 +276,15 @@ def stack_registry(script: Path) -> str:
 def compose_pins(compose: Path, registry: str) -> list[str]:
     """The theOrg images this repo's compose.yml pins by digest, as it writes them. Each must be
     REGISTRY/REPO:<40-hex theOrg commit>@sha256:<64 hex>, else Stop: the commit is what its
-    provenance is compared with."""
+    provenance is compared with. A commit or digest of zeros alone is a placeholder written before
+    theOrg published the image (asyla #1849): Stop, in a heal (--installed) too."""
     pins = sorted({r for r in IMAGE_LINE.findall(compose.read_text()) if THEORG_REF.search(r) and "@" in r})
     for r in pins:
-        if not PIN_REF.fullmatch(r) or split_ref(r)[0] != registry:
+        if not (m := PIN_REF.fullmatch(r)) or split_ref(r)[0] != registry:
             raise Stop(f"{compose}: {r[:300]} is not {registry}/REPO:<40-hex commit>@sha256:<64 hex>; nothing minted")
+        if not m[1].strip("0") or not m[2].removeprefix("sha256:").strip("0"):
+            raise Stop(f"{compose}: {r} is a placeholder pin (zeros), not a published theOrg image: write the"
+                       " commit and digest theOrg published (README.md); nothing minted")
     return pins
 
 
