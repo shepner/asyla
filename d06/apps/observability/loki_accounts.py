@@ -89,7 +89,7 @@ sys.path.insert(0, str(HERE))
 import deploy_role as dr  # noqa: E402
 
 # Each gateway's registry and the prefix its records go under (compose.yml LOKI_CLIENTS_KV_PREFIX
-# of that gateway; deploy_role.py IDENTITIES reads the same files), in provision order.
+# of that gateway; deploy_role.py IDENTITIES reads the two metrics gateways' files), in provision order.
 REGISTRIES = {
     "loki": (HERE / "loki-clients.toml", f"{dr.KV}/own/loki-clients"),
     "prometheus-write": (HERE / "prometheus-write-clients.toml", f"{dr.KV}/own/prometheus-write-clients"),

@@ -44,11 +44,10 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    OPENBAO_TOKEN, VAULT_TOKEN and BAO_ROOT_TOKEN are removed from it. With
    OBSERVABILITY_DEPLOY_VAULT_TOKEN set (below), that token instead: no hub sign-in.
 6. `vault_identity.py --token-role observability-d06` with one --identity per IDENTITIES line
-   (one wrapped token for each of the components alert-relay, loki-gateway,
-   prometheus-write-gateway and pushgateway-gateway; each gateway's records are every account of
-   its registry, loki-clients.toml, prometheus-write-clients.toml and pushgateway-clients.toml;
-   the role grants loki-gateway's since theorg #1276, and until it has the other two components
-   the mint stops here with nothing started), which then runs
+   (one wrapped token for each of the components alert-relay, prometheus-write-gateway and
+   pushgateway-gateway; each of these two gateways' records are every account of its registry,
+   prometheus-write-clients.toml and pushgateway-clients.toml; a component that the role does not
+   have stops the mint here with nothing started), which then runs
    `build_host.py d06 build --only apps --app observability --apply`: build_host
    sends each wrapping token to `observability.sh up` over SSH stdin, as a start_env_optional
    name of d06/host.toml. A mint that fails (a missing record, a policy that does not take) exits
@@ -205,6 +204,7 @@ VERIFY_TIMEOUT = 1800   # s: verify waits up to VERIFY_WAIT_S (300 s) per wait, 
 HOLDERS = [
     ("emporia-collector", "spiffe://theorg.asyla.org/d06/observability/emporia-collector"),
     ("scrape-proxy", "spiffe://theorg.asyla.org/d06/observability/scrape-proxy"),
+    ("loki-gateway", "spiffe://theorg.asyla.org/d06/observability/loki-gateway"),
 ]
 HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # d05's `holder-image` first waits for the app's lock (a run of the host certificate's timer holds it
@@ -243,16 +243,12 @@ IDENTITIES = [
      ["smtp-relay-username", "smtp-relay-password", "observability-watchdog-ping-url",
       "secret/v2/vikunja/alert-tokens/svc-alert-relay-d06", "observability-delivery-ping-url",
       "own/loki-clients/alert-relay"]),
-    # Every Loki account's password, for the gateway to check (compose.yml loki-gateway, asyla
-    # #1268): one record per [clients.<name>] of loki-clients.toml beside this file, so the two
-    # never drift. Each is created by loki_accounts.py first; the token role needs a loki-gateway
-    # component reading them (theorg #1276), else the mint stops the deploy before the stack.
-    ("loki-gateway", "LOKI_GATEWAY_OPENBAO_WRAPPED_TOKEN",
-     [f"own/loki-clients/{name}" for name in loki_client_names(HERE / "loki-clients.toml")]),
-    # The same gateway in its two push-only modes (asyla #1268 items 3 and 4), each with its own
-    # registry and prefix, so no password is shared across modes: remote write's accounts
-    # (prometheus-write-clients.toml) and the pushgateway's (pushgateway-clients.toml). Each needs
-    # its own component in the token role, as loki-gateway does, else the mint stops the deploy.
+    # theOrg's loki-gateway image in its two push-only modes (asyla #1268 items 3 and 4), each with its
+    # own registry and prefix, so no password is shared across modes: remote write's accounts
+    # (prometheus-write-clients.toml) and the pushgateway's (pushgateway-clients.toml). One record per
+    # [clients.<name>] of the file beside this one, so the two never drift. Each is created by
+    # loki_accounts.py first, and each gateway needs its own component in the token role, else the
+    # mint stops the deploy. loki-gateway itself (Loki's accounts) is in HOLDERS.
     ("prometheus-write-gateway", "PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN",
      [f"own/prometheus-write-clients/{name}"
       for name in loki_client_names(HERE / "prometheus-write-clients.toml")]),
