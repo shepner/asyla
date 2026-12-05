@@ -44,7 +44,7 @@ env_file() {   # env_file DOCKER_DL DOCKER_D1
   printf 'DOCKER_DL=%s\nDOCKER_D1=%s\n' "$1" "$2" > "$T/home/scripts/docker/common.env"
 }
 env_file "$T/dl" "$T/nas"
-cp "$SRC"/{compose.yml,identity-platform.sh,mirror-stage.sh} "$T/app/"
+cp "$SRC"/{compose.yml,compose.keycloak-spiffe.yml,identity-platform.sh,mirror-stage.sh} "$T/app/"
 ROOT="$T/dl/IdentityPlatform"
 MIR="$T/nas/IdentityPlatform/mirror"
 SW="$ROOT/cutover-state"
@@ -56,7 +56,7 @@ IMG="$(grep -m 1 '^KC_DB_IMAGE=' "$SRC/identity-platform.sh" | cut -d '"' -f 2)"
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 { set +x; } 2>/dev/null
-echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s# --project-directory [^ ]*##; s#$STUB_T#T#g" >> "$STUB_LOG"
+echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s#-f [^ ]*/compose.keycloak-spiffe.yml#-f compose.keycloak-spiffe.yml#; s# --project-directory [^ ]*##; s#$STUB_T#T#g" >> "$STUB_LOG"
 st="$STUB_T/st"
 d=""
 for a in "$@"; do case "$a" in *:/t) d="${a%:/t}" ;; *:/t:ro) d="${a%:/t:ro}" ;; esac; done
@@ -223,7 +223,7 @@ no_act() { ! docker_lines | grep -qE ' run | stop | rm |image inspect'; }
 only() {   # only DIR NAMES: DIR holds exactly NAMES (ls -A, one line)
   [ -d "$1" ] && [ "$(ls -A "$1" | LC_ALL=C sort | tr '\n' ' ')" = "$2" ]
 }
-C="docker compose -f compose.yml"
+C="docker compose -f compose.yml -f compose.keycloak-spiffe.yml"
 R="T/dl/IdentityPlatform"
 pair() {   # pair DIR: the root find then the root ls of one dir (T-relative), as logged
   printf '%s\n' \

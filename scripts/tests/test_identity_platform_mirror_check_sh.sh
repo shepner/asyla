@@ -34,7 +34,7 @@ bad() { echo "FAIL $1${2:+: $2}"; fail=1; }
 
 mkdir -p "$T/home/scripts/docker" "$T/bin" "$T/app" "$T/dl" "$T/nas"
 printf 'DOCKER_DL=%s\nDOCKER_D1=%s\n' "$T/dl" "$T/nas" > "$T/home/scripts/docker/common.env"
-cp "$SRC"/{compose.yml,identity-platform.sh,mirror-stage.sh} "$T/app/"
+cp "$SRC"/{compose.yml,compose.keycloak-spiffe.yml,identity-platform.sh,mirror-stage.sh} "$T/app/"
 ROOT="$T/dl/IdentityPlatform"
 SW="$ROOT/cutover-state"
 WORD="stand-in-db-word-$$"     # keycloak-db's stand-in value; only in $T/dbword and the checks
@@ -47,7 +47,7 @@ KCDB="$(sed -n 's/^KC_DB_IMAGE="\(.*\)"$/\1/p' "$SRC/identity-platform.sh")"
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 { set +x; } 2>/dev/null
-echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s# --project-directory [^ ]*##; s#$STUB_T#T#g" >> "$STUB_LOG"
+echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s#-f [^ ]*/compose.keycloak-spiffe.yml#-f compose.keycloak-spiffe.yml#; s# --project-directory [^ ]*##; s#$STUB_T#T#g" >> "$STUB_LOG"
 env >> "$STUB_T/envdump"
 d=""
 case "$*" in
@@ -183,7 +183,7 @@ only_summary_or_empty() { [ -z "$(ls -A "$1" | grep -vx summary.txt)" ]; }
 run --; echo "$OUT" | grep -q '^  mirror-check ' && ok "usage lists mirror-check" || bad "usage" "$OUT"
 
 # --- the happy path: exact calls ---
-C="docker compose -f compose.yml"
+C="docker compose -f compose.yml -f compose.keycloak-spiffe.yml"
 CAT="docker run --rm --pull never --network none --user 0:0 --entrypoint cat"
 FIND="docker run --rm --network none --pull never --user 0:0 --entrypoint find"
 P="T/dl/IdentityPlatform"
@@ -337,7 +337,7 @@ gate() {   # gate SWITCH "MARKERS" MISSING|pass: markers written over a setup wi
   for m in mirror-restored-openldap mirror-restored-keycloak; do
     case " $2 " in *" $m "*) ;; *) rm -f "$SW/$m" ;; esac
   done
-  run -- "$1"; rc=$?
+  run ${GATE_ENV:-} -- "$1"; rc=$?
   if [ "$3" = pass ]; then pat="$1: refused: "; else pat="$1: refused: mirror-path marker missing or invalid: $3"; fi
   [ "$rc" -eq 3 ] && echo "$OUT" | grep -qF -- "$pat" && { [ "$3" != pass ] || ! echo "$OUT" | grep -q 'marker missing'; } \
     && ! grep -qE ' up | run |exec -i' "$T/log" \
@@ -350,7 +350,9 @@ gate start-openldap "mirror-restored-keycloak mirror-checked" "mirror-restored-o
 gate start-openldap "mirror-restored-openldap mirror-checked" "mirror-restored-keycloak"
 gate start-openldap "$MP" pass
 gate start-keycloak "$MP" "started-openldap"
-gate start-keycloak "$MP started-openldap" pass
+# start-keycloak reads no value (theOrg #1716: keycloak gets its password through SecretSpec), so no
+# empty stdin refuses it after the gate: keycloak-db not healthy (GATE_ENV, run's ENV) does.
+GATE_ENV=STUB_HEALTH=starting gate start-keycloak "$MP started-openldap" pass
 gate configure "$MP started-openldap" "started-keycloak"
 gate configure "$MP started-openldap started-keycloak" pass
 gate check-reset-off "$MP started-openldap started-keycloak" "configured"

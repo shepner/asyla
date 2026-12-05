@@ -38,7 +38,7 @@ bad() { echo "FAIL $1${2:+: $2}"; fail=1; }
 
 mkdir -p "$T/home/scripts/docker" "$T/bin" "$T/app" "$T/dl" "$T/nas"
 printf 'DOCKER_DL=%s\nDOCKER_D1=%s\n' "$T/dl" "$T/nas" > "$T/home/scripts/docker/common.env"
-cp "$SRC"/{compose.yml,identity-platform.sh,mirror-stage.sh} "$T/app/"
+cp "$SRC"/{compose.yml,compose.keycloak-spiffe.yml,identity-platform.sh,mirror-stage.sh} "$T/app/"
 ROOT="$T/dl/IdentityPlatform"
 MIR="$T/nas/IdentityPlatform/mirror"
 WORD="stand-in-db-word-$$"     # keycloak-db's stand-in value; only in $T/dbword and the checks
@@ -50,7 +50,7 @@ TAG="stand-in-tag"
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 { set +x; } 2>/dev/null
-echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s# --project-directory [^ ]*##; s#$STUB_T#T#g" >> "$STUB_LOG"
+echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s#-f [^ ]*/compose.keycloak-spiffe.yml#-f compose.keycloak-spiffe.yml#; s# --project-directory [^ ]*##; s#$STUB_T#T#g" >> "$STUB_LOG"
 env >> "$STUB_T/envdump"
 case "$*" in
   *"--profile ops run --rm -T openldap-backup backup") exit "${STUB_OL_BACKUP_RC:-0}" ;;
@@ -221,7 +221,7 @@ grep -qE '^\s*backup\)' "$SRC/identity-platform.sh" && ok "run_cmd has the backu
 run --; echo "$OUT" | grep -q '^  backup ' && ok "usage lists backup" || bad "usage has no backup line"
 
 # --- the happy path: exact calls ---
-C="docker compose -f compose.yml"
+C="docker compose -f compose.yml -f compose.keycloak-spiffe.yml"
 IMG="gitea.asyla.org/theorg/identity-platform"
 U="$(id -u) $(id -g)"
 EXPECT="$C --profile ops run --rm -T openldap-backup backup
