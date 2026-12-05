@@ -41,9 +41,7 @@ dr.http_get = _no_contact
 
 TAG = "f7579118fdac5d90101a5ec6698200ae2c9d836f"
 REV = "a" * 40   # a stand-in revision
-OBS_TOKENS = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN",
-              "PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN",
-              "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN"]
+OBS_TOKENS = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN"]
 PULL = "stand-in-pull"
 HUB_STAND_IN = "stand-in-hub"
 OTHER_STAND_IN = "stand-in-other"
@@ -73,8 +71,17 @@ SPEC = {"host": "d06", "apps_tree": "d06",
                  "start_env_optional": list(OBS_TOKENS)}]}
 SCRIPT = "~/scripts/d06/apps/observability/observability.sh"
 HOLDERS = {s: f"spiffe://theorg.asyla.org/d06/observability/{s}"
-           for s in ("loki-gateway", "emporia-collector", "scrape-proxy")}   # HOLDERS' order
+           for s in ("loki-gateway", "prometheus-write-gateway", "pushgateway-gateway",
+                     "emporia-collector", "scrape-proxy")}   # HOLDERS' order
 IMAGE_ID = "sha256:" + "5" * 64   # the stand-in d06's `image-id` answers with, for each holder
+
+
+def holder_repo(svc: str) -> str:
+    """The theOrg repository of a holder's image: the gateways all run loki-gateway's program, each in its
+    own mode (GATEWAYS), and every other holder has an image named after it."""
+    return "observability-loki-gateway" if svc in {c for c, *_ in GATEWAYS} else f"observability-{svc}"
+
+
 D05 = "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/workload-identity.sh holder-image"
 GET_IDS = [f"d06 {SCRIPT} image-id {s}" for s in HOLDERS]
 ADDS, ONLYS = ([f"d05 {D05} {how} {i} {IMAGE_ID}" for i in HOLDERS.values()] for how in ("add", "only"))
@@ -565,7 +572,7 @@ def main_cases() -> list[bool]:
     try:
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--dry-run"])))
         out.append(check("dry run: the plan has each pin, each holder and both of its d05 steps, with a failure's end",
-                         len(pin) == len(HOLDERS) and all(p in printed for p in pin) and all(
+                         len(pin) == len({holder_repo(s) for s in HOLDERS}) and all(p in printed for p in pin) and all(
                              f"4. d06: {SCRIPT} image-id {s}:" in printed
                              and f"   d05: {D05} add {i} I (no token; at most 285 s); a failure: exit 1, nothing minted" in printed
                              and f"8. d05: {D05} only {i} I (no token; at most 90 s), after a verify that passed; "
@@ -597,8 +604,9 @@ def main_cases() -> list[bool]:
                          rc == 0 and seen.get("verify") == ("d06", f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify")
                          and "verifies" in printed and REV in printed,
                          repr((rc, seen.get("verify"), printed))))
-        pinned = "".join(f" (observability-{s} pinned at {dr.pin_commit(p)[:12]})"
-                         for s, p in zip(sorted(HOLDERS), pin, strict=True))
+        # One per pin, not per holder: holders that share an image (the gateways) share its pin.
+        pinned = "".join(f" ({r} pinned at {dr.pin_commit(p)[:12]})"
+                         for r, p in zip(sorted({holder_repo(s) for s in HOLDERS}), pin, strict=True))
         out.append(check("run: the last line counts the identities and the holders and has each pin's commit",
                          f"observability started on d06 with {len(OBS_TOKENS)} vault identities and {len(HOLDERS)} SPIFFE "
                          f"holder(s) at theOrg observability {REV}{pinned}, and verifies"
@@ -1217,8 +1225,9 @@ def pin_cases() -> list[bool]:
     real = dr.compose_pins(dr.HERE / "compose.yml", "gitea.asyla.org")
     of = {dr.image_repo(r): (r, dr.PIN_REF.fullmatch(r)) for r in real}
     out = [
-        check("pin: compose.yml has one for each holder and no other, with its commit and digest",
-              len(real) == len(HOLDERS) and set(of) == {f"observability-{s}" for s in HOLDERS}
+        check("pin: compose.yml has one for each holder's repository and no other, with its commit and digest "
+              "(the gateways that are holders share one)",
+              len(real) == len(of) and set(of) == {holder_repo(s) for s in HOLDERS}
               and all(m and dr.pin_commit(r) == m[1] and dr.split_ref(r) == ("gitea.asyla.org", f"theorg/{n}")
                       and dr.image_name(r) == f"{n}:{m[1]}" for n, (r, m) in of.items()), repr(real)),
     ]
@@ -1596,8 +1605,8 @@ WANT_EXTERNAL = {
 
 
 def gateways_cases() -> list[bool]:
-    """The three gateways: each registry matches its accounts literal, its compose block and, but for
-    loki-gateway, its IDENTITIES line; the networks, who joins each, internal and external; the ingest Prometheus, its
+    """The three gateways: each registry matches its accounts literal, its compose block and, for one that is not
+    a holder (none since asyla #1848), its IDENTITIES line; the networks, who joins each, internal and external; the ingest Prometheus, its
     federation and the remote-write gateway's healthcheck; the pushgateway with no port; no gateway
     on a replica; restart's network check."""
     import re
@@ -2060,9 +2069,10 @@ def gateway_check_cases() -> list[bool]:
     and check_gateway in a local bash with docker a fake on PATH. /ready 200 and an anonymous write
     401 pass; an anonymous write 200 fails; check_gateway wants prometheus-write-gateway's /ready
     200, with prometheus-ingest's container or without, and fails on 502. The fake gets wget's
-    --method and --body-data for the write, and neither for /ready. loki-gateway, a holder (asyla
-    #1835), must answer 200 on /healthz too, which the other two are not asked; whatever fails for it
-    fails a normal verify and only warns in a heal, where the other two still fail."""
+    --method and --body-data for the write, and neither for /ready. A holder (SPIFFE_HOLDERS; loki-gateway
+    since asyla #1835, the other two since #1848) must answer 200 on /healthz too, which a gateway with a wrapped
+    token (none now; after a back-out) is not asked; whatever fails for a holder fails a normal verify and only
+    warns in a heal, where a tokened one still fails."""
     sh = (dr.HERE / "observability.sh").read_text()
     funcs = gateway_functions(sh)
 
@@ -2080,63 +2090,87 @@ def gateway_check_cases() -> list[bool]:
         return p.returncode, p.stdout, p.stderr, calls
 
     wget = "exec vector-1 wget -S -O /dev/null -T 10 -t 1"
+    # Each gateway's anonymous request (check_gateway), and what the fake is asked for it: a holder's /healthz too.
+    probe = {"loki-gateway": ("GET", "/loki/api/v1/labels"), "prometheus-write-gateway": ("POST", "/api/v1/write"),
+             "pushgateway-gateway": ("PUT", "/metrics/job/verify")}
+
+    def asked(g: str) -> list[str]:
+        method, path = probe[g]
+        how = "" if method == "GET" else f"--method={method} --body-data= "
+        return [f"{wget} http://{g}:3100/ready", *([f"{wget} http://{g}:3100/healthz"] if g in HOLDERS else []),
+                f"{wget} {how}http://{g}:3100{path}"]
+
     gw = "prometheus-write-gateway"
-    want = [f"{wget} http://{gw}:3100/ready", f"{wget} --method=POST --body-data= http://{gw}:3100/api/v1/write"]
-    out = []
-    rc, so, se, calls = run(f"check_one_gateway {gw} 200 POST /api/v1/write", "200", "401")
+    want = asked(gw)
+    out = [check("gateway check: probe names every gateway", set(probe) == {c for c, *_ in GATEWAYS}, repr(probe))]
+    rc, so, se, calls = run(f"check_one_gateway {gw} 200 POST /api/v1/write", "200", "401", STUB_HEALTHZ="200")
     out.append(check("gateway check: /ready 200 and an anonymous write 401 pass",
                      rc == 0 and f"{gw}: /ready 200 with no account" in so
                      and f"{gw}: POST /api/v1/write with no account 401" in so, f"rc={rc} out={so!r} err={se!r}"))
-    out.append(check("gateway check: the fake gets no --method for /ready, --method=POST --body-data= for the write",
-                     calls == want, repr(calls)))
-    rc, so, se, calls = run(f"check_one_gateway {gw} 200 POST /api/v1/write", "200", "200")
+    out.append(check("gateway check: the fake gets no --method for /ready (nor a holder's /healthz), --method=POST "
+                     "--body-data= for the write", calls == want, repr(calls)))
+    rc, so, se, calls = run(f"check_one_gateway {gw} 200 POST /api/v1/write", "200", "200", STUB_HEALTHZ="200")
     out.append(check("gateway check: an anonymous write 200 fails",
                      rc == 1 and f"{gw}: POST /api/v1/write with no account answers '200', not 401" in se,
                      f"rc={rc} out={so!r} err={se!r}"))
-    rc, so, se, calls = run("check_gateway", "200", "401", f"{gw} prometheus-ingest")
+    rc, so, se, calls = run("check_gateway", "200", "401", f"{gw} prometheus-ingest", STUB_HEALTHZ="200")
     out.append(check("gateway check: check_gateway passes prometheus-write-gateway's /ready 200 and anonymous write 401",
                      rc == 0 and f"{gw}: /ready 200 with no account" in so and calls == want,
                      f"rc={rc} out={so!r} err={se!r} calls={calls}"))
     for services in (f"{gw} prometheus-ingest", gw):
-        rc, so, se, calls = run("check_gateway", "502", "401", services)
+        rc, so, se, calls = run("check_gateway", "502", "401", services, STUB_HEALTHZ="200")
         out.append(check(f"gateway check: check_gateway fails prometheus-write-gateway's /ready 502 "
                          f"({'with' if 'ingest' in services else 'without'} a prometheus-ingest container)",
                          rc == 1 and f"{gw}: /ready answers '502', not 200" in se and "not started" not in so,
                          f"rc={rc} out={so!r} err={se!r}"))
 
-    # loki-gateway beside the other two, in a normal verify and in a heal.
-    lg, every, query = "loki-gateway", " ".join(c for c, *_ in GATEWAYS), "GET /loki/api/v1/labels with no account"
-    rest = [f"{wget} http://{gw}:3100/ready", want[1], f"{wget} http://pushgateway-gateway:3100/ready",
-            f"{wget} --method=PUT --body-data= http://pushgateway-gateway:3100/metrics/job/verify"]
+    # The gateways together, in a normal verify and in a heal. A holder (SPIFFE_HOLDERS) is asked its /healthz too, and
+    # whatever fails for it only warns in a heal; a gateway with a wrapped token still fails a heal.
+    every = " ".join(c for c, *_ in GATEWAYS)
+    holders = [c for c, *_ in GATEWAYS if c in HOLDERS]
+    tokened = [c for c, *_ in GATEWAYS if c not in HOLDERS]
+    out.append(check("gateway check: loki-gateway is a holder", "loki-gateway" in holders, repr(holders)))
     for how, heal in (("a normal verify", {}), ("a heal", {"OBSERVABILITY_HEAL": "1"})):
         rc, so, se, calls = run("check_gateway", "200", "401", every, STUB_HEALTHZ="200", **heal)
-        out.append(check(f"gateway check: all three good pass {how}; loki-gateway alone is asked for /healthz",
-                         rc == 0 and se == "" and f"{lg}: /healthz 200 with no account" in so
-                         and calls == [f"{wget} http://{lg}:3100{p}" for p in ("/ready", "/healthz", "/loki/api/v1/labels")]
-                         + rest, f"rc={rc} out={so!r} err={se!r} calls={calls}"))
-        # (what, /ready, the query, /healthz, what is said of each failure)
-        for what, ready, write, healthz, says in (
-                ("/healthz 404 (it signs in with a wrapped token)", "200", "401", "404", ["/healthz answers '404', not 200"]),
-                ("/healthz 503 (no login for too long)", "200", "401", "503", ["/healthz answers '503', not 200"]),
-                ("/healthz with no answer", "200", "401", "", ["/healthz answers 'nothing', not 200"]),
-                ("/ready 502", "502", "401", "200", ["/ready answers '502', not 200"]),
-                ("an anonymous query 200", "200", "200", "200", [f"{query} answers '200', not 401"]),
-                ("no answer at all (it waits for its login or an account)", "", "", "",
-                 ["/ready answers 'nothing', not 200", "/healthz answers 'nothing', not 200",
-                  f"{query} answers 'nothing', not 401"])):
-            rc, so, se, calls = run("check_gateway", ready, write, lg, STUB_HEALTHZ=healthz, **heal)
-            lines = se.splitlines()
-            out.append(check(f"gateway check: loki-gateway's {what} {'only warns in' if heal else 'fails'} {how}",
-                             rc == (0 if heal else 1) and len(lines) == len(says) and len(calls) == 3
-                             and all(ln.startswith(f"[{'WARN' if heal else 'ERROR'}] {lg}: {s}") for ln, s in zip(lines, says))
-                             and all(ln.endswith("(a heal does not fail for it)") == bool(heal) for ln in lines),
-                             f"rc={rc} out={so!r} err={se!r}"))
-        for other in (c for c, *_ in GATEWAYS if c != lg):
-            rc, so, se, calls = run("check_gateway", "502", "401", f"{lg} {other}", STUB_HEALTHZ="200", **heal)
-            out.append(check(f"gateway check: {other}'s /ready 502 fails {how}, also when loki-gateway's does",
-                             rc == 1 and f"[ERROR] {other}: /ready answers '502', not 200" in se
-                             and f"[{'WARN' if heal else 'ERROR'}] {lg}: /ready answers '502'" in se,
-                             f"rc={rc} out={so!r} err={se!r}"))
+        out.append(check(f"gateway check: all three good pass {how}; the holders alone ({', '.join(holders)}) are asked "
+                         "for /healthz",
+                         rc == 0 and se == "" and all(f"{g}: /healthz 200 with no account" in so for g in holders)
+                         and calls == [c for g, *_ in GATEWAYS for c in asked(g)],
+                         f"rc={rc} out={so!r} err={se!r} calls={calls}"))
+        for g in holders:
+            query = "{} {} with no account".format(*probe[g])
+            # (what, /ready, the anonymous request, /healthz, what is said of each failure)
+            for what, ready, write, healthz, says in (
+                    ("/healthz 404 (it signs in with a wrapped token)", "200", "401", "404", ["/healthz answers '404', not 200"]),
+                    ("/healthz 503 (no login for too long)", "200", "401", "503", ["/healthz answers '503', not 200"]),
+                    ("/healthz with no answer", "200", "401", "", ["/healthz answers 'nothing', not 200"]),
+                    ("/ready 502", "502", "401", "200", ["/ready answers '502', not 200"]),
+                    ("an anonymous request 200", "200", "200", "200", [f"{query} answers '200', not 401"]),
+                    ("no answer at all (it waits for its login or an account)", "", "", "",
+                     ["/ready answers 'nothing', not 200", "/healthz answers 'nothing', not 200",
+                      f"{query} answers 'nothing', not 401"])):
+                rc, so, se, calls = run("check_gateway", ready, write, g, STUB_HEALTHZ=healthz, **heal)
+                lines = se.splitlines()
+                out.append(check(f"gateway check: {g}'s {what} {'only warns in' if heal else 'fails'} {how}",
+                                 rc == (0 if heal else 1) and len(lines) == len(says) and calls == asked(g)
+                                 and all(ln.startswith(f"[{'WARN' if heal else 'ERROR'}] {g}: {s}") for ln, s in zip(lines, says))
+                                 and all(ln.endswith("(a heal does not fail for it)") == bool(heal) for ln in lines),
+                                 f"rc={rc} out={so!r} err={se!r}"))
+            # No gateway has a wrapped token since asyla #1848, so this runs no case; it serves a back-out.
+            for other in tokened:
+                rc, so, se, calls = run("check_gateway", "502", "401", f"{g} {other}", STUB_HEALTHZ="200", **heal)
+                out.append(check(f"gateway check: {other}'s /ready 502 fails {how}, also when {g}'s does",
+                                 rc == 1 and f"[ERROR] {other}: /ready answers '502', not 200" in se
+                                 and f"[{'WARN' if heal else 'ERROR'}] {g}: /ready answers '502'" in se,
+                                 f"rc={rc} out={so!r} err={se!r}"))
+        # All three at once: each is named, and only a tokened one (if any) fails a heal.
+        rc, so, se, calls = run("check_gateway", "502", "401", every, STUB_HEALTHZ="200", **heal)
+        out.append(check(f"gateway check: every gateway's /ready 502 at once names each in {how}, and "
+                         f"{'fails only for a tokened one' if heal else 'fails'}",
+                         rc == (1 if tokened or not heal else 0) and calls == [c for g, *_ in GATEWAYS for c in asked(g)]
+                         and all(f"[{'WARN' if heal else 'ERROR'}] {g}: /ready answers '502', not 200" in se for g in holders)
+                         and all(f"[ERROR] {g}: /ready answers '502', not 200" in se for g in tokened),
+                         f"rc={rc} out={so!r} err={se!r}"))
     return out
 
 
@@ -2158,18 +2192,20 @@ def service_state_cases() -> list[bool]:
     """observability.sh's own service_state, run offline with docker a fake on PATH: a missing
     container (an empty line on stdout, then exit 1) is exactly "missing", a running one is its
     state (verify failed on d06 when "missing" came out as "\\nmissing"); and check_gateway with the
-    real service_state checks a running prometheus-write-gateway (/ready 200) and skips a missing one."""
+    real service_state checks a running prometheus-write-gateway (/ready 200, and /healthz 200 as it is a SPIFFE holder)
+    and skips a missing one."""
     sh = (dr.HERE / "observability.sh").read_text()
     funcs = shell_function(sh, "service_state") + "\n" + gateway_functions(sh)
 
-    def run(call: str, running: str, ready: str = "200", write: str = "401") -> tuple[int, str, str, list[str]]:
+    def run(call: str, running: str, ready: str = "200", write: str = "401",
+            healthz: str = "200") -> tuple[int, str, str, list[str]]:
         with tempfile.TemporaryDirectory() as stub:
             fake = Path(stub, "bin", "docker")
             fake.parent.mkdir()
             fake.write_text(FAKE_DOCKER_INSPECT)
             fake.chmod(0o755)
             env = {"PATH": f"{fake.parent}:{os.environ['PATH']}", "STUB": stub, "STUB_RUNNING": running,
-                   "STUB_READY": ready, "STUB_WRITE": write}
+                   "STUB_READY": ready, "STUB_WRITE": write, "STUB_HEALTHZ": healthz}
             p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{funcs}\ninfo() {{ echo \"[INFO] $*\"; }}\n{call}"],
                          env=env, capture_output=True, text=True, timeout=60)
             calls = Path(stub, "docker").read_text().splitlines() if Path(stub, "docker").exists() else []
@@ -2177,7 +2213,8 @@ def service_state_cases() -> list[bool]:
 
     gw = "prometheus-write-gateway"
     wget = "exec vector-1 wget -S -O /dev/null -T 10 -t 1"
-    want = [f"{wget} http://{gw}:3100/ready", f"{wget} --method=POST --body-data= http://{gw}:3100/api/v1/write"]
+    want = [f"{wget} http://{gw}:3100/ready", *([f"{wget} http://{gw}:3100/healthz"] if gw in HOLDERS else []),
+            f"{wget} --method=POST --body-data= http://{gw}:3100/api/v1/write"]
     out = []
     rc, so, se, _ = run("service_state prometheus-ingest", gw)
     out.append(check("service_state: a missing container (empty line, then exit 1) is exactly missing",
@@ -2186,8 +2223,10 @@ def service_state_cases() -> list[bool]:
     out.append(check("service_state: a running container is its state, running healthy",
                      rc == 0 and so == "running healthy\n", f"rc={rc} out={so!r} err={se!r}"))
     rc, so, se, calls = run("check_gateway", f"{gw} prometheus-ingest")
-    out.append(check("service_state: check_gateway with prometheus-write-gateway running wants /ready 200 and passes",
+    out.append(check("service_state: check_gateway with prometheus-write-gateway running wants /ready 200 (and a "
+                     "holder's /healthz 200) and passes",
                      rc == 0 and f"{gw}: /ready 200 with no account" in so
+                     and (gw not in HOLDERS or f"{gw}: /healthz 200 with no account" in so)
                      and calls == want, f"rc={rc} out={so!r} err={se!r} calls={calls}"))
     rc, so, se, calls = run("check_gateway", "")
     out.append(check("service_state: check_gateway with no gateway container checks nothing and passes",
@@ -2462,11 +2501,15 @@ HOLDER_READS = {
         ("openbao_login", "1", ("0", ""), 9090, "sum", 'scrape_proxy_openbao_login_current{job="scrape-proxy",mode="spiffe"}'),
         ("home_assistant_up", "1", ("0", ""), 9107, "", 'up{job="asyla-home-assistant"}')),
     "loki-gateway": (),   # no Prometheus scrapes it; check_gateway asks it itself (gateway_check_cases)
+    "prometheus-write-gateway": (),   # as loki-gateway
+    "pushgateway-gateway": (),   # as loki-gateway
 }
 # Each holder's health check, which asks its /healthz. loki-gateway's is the program's own, which asks it when it
 # signs in by SPIFFE (theOrg loki-gateway/main.go at 40afd21, healthcheck).
 HOLDER_HEALTH = {"emporia-collector": "http://127.0.0.1:9108/healthz'", "scrape-proxy": "http://127.0.0.1:9119/healthz'",
-                 "loki-gateway": '["CMD", "/loki-gateway", "healthcheck"]'}
+                 "loki-gateway": '["CMD", "/loki-gateway", "healthcheck"]',
+                 "prometheus-write-gateway": '["CMD", "/loki-gateway", "healthcheck"]',
+                 "pushgateway-gateway": '["CMD", "/loki-gateway", "healthcheck"]'}
 PROMETHEUS_AT = {9090: "prometheus-1", 9107: "prometheus-trends-1"}   # the container whose start counts too
 
 # do_verify's contacts, stubbed: $EXPECTED are the services, all healthy but those in $BAD, which are in
@@ -2551,7 +2594,7 @@ def spiffe_cases() -> list[bool]:
               [(s, h) for s, b in blocks.items() for h in holders if s != h and any(ln in (f"{h}:", f"- {h}") for ln in b)] == []),
         check("spiffe: no holder is a vault reader or a replica service",
               bool(readers) and bool(replica) and not set(holders) & set(readers + replica), repr((readers, replica))),
-        check("spiffe: every other theOrg image follows OBSERVABILITY_TAG, also the two gateways' of loki-gateway's repository",
+        check("spiffe: every theOrg image but the holders' follows OBSERVABILITY_TAG, also a gateway's that is no holder",
               {s for s, r in ref.items() if r == f"{registry}/theorg/observability-loki-gateway:${{OBSERVABILITY_TAG:?}}"}
               == {c for c, *_ in GATEWAYS if c not in holders} and len(GATEWAYS) == 3 and all(r.endswith(":${OBSERVABILITY_TAG:?}") and "@" not in r for s, r in ref.items()
                   if s not in holders and r.startswith(f"{registry}/"))
@@ -2563,13 +2606,15 @@ def spiffe_cases() -> list[bool]:
     ]
     files = {p.name: p.read_text() for p in dr.HERE.iterdir() if p.is_file()}
     for svc, block in ((s, blocks[s]) for s in holders):
-        m = re.fullmatch(re.escape(f"{registry}/theorg/observability-{svc}") + r":([0-9a-f]{40})@(sha256:[0-9a-f]{64})", pin[svc])
+        m = re.fullmatch(re.escape(f"{registry}/theorg/{holder_repo(svc)}") + r":([0-9a-f]{40})@(sha256:[0-9a-f]{64})", pin[svc])
         rows = [h for h in spiffe["holders"] if (h["host"], h["stack"], h["service"]) == ("d06", "observability", svc)]
         out += [
             check(f"spiffe: {svc}'s image is pinned, repo:<40-hex commit>@sha256:<64 hex>", bool(m), pin[svc]),
-            # Holders may be pinned at one commit, each with a digest of its own.
+            # Holders may be pinned at one commit, each with a digest of its own; holders of one repository (the
+            # gateways) share one pin, so its digest is in each of their image: lines and nowhere else.
             check(f"spiffe: {svc}'s pin is written in one place in the app's folder, its image: line in compose.yml",
-                  bool(m) and {n: t.count(m[2]) for n, t in files.items() if m[2] in t} == {"compose.yml": 1}
+                  bool(m) and {n: t.count(m[2]) for n, t in files.items() if m[2] in t}
+                  == {"compose.yml": sum(r == pin[svc] for r in pin.values())}
                   and {n: t.count(m[1]) for n, t in files.items() if m[1] in t}
                   == {"compose.yml": sum(f":{m[1]}@" in r for r in pin.values())}),
             check(f"spiffe: {svc} signs in by spiffe with its own role in spiffe-roles.json, and has no wrapped token",
@@ -2628,7 +2673,16 @@ def spiffe_cases() -> list[bool]:
         """The images on the host without those of the services SVCS."""
         return {r: i for r, i in here.items() if r not in {real[s] for s in svcs}}
 
-    some = [(s, [s]) for s in holders] + [("every holder", holders)]   # each alone, then all together
+    # The holders of each image alone (the gateways share loki-gateway's pin, so its image goes missing for all of
+    # them), then all together.
+    shared = {}
+    for s in holders:
+        shared.setdefault(pin[s], []).append(s)
+    some = [(" and ".join(svcs), svcs) for svcs in shared.values()] + [("every holder", holders)]
+
+    def images_of(svcs: list[str]) -> list[str]:
+        """The images of the holders SVCS, each once, in SPIFFE_HOLDERS' order."""
+        return list(dict.fromkeys(pin[s] for s in svcs))
 
     # images: a pinned one only when it is absent; every `latest` one each time.
     latest = sorted({r for s, r in real.items() if r.startswith(f"{registry}/theorg/") and s not in holders})
@@ -2636,7 +2690,7 @@ def spiffe_cases() -> list[bool]:
         rc, so, se, calls, _ = run("images", images=without(*absent))
         pulled = sorted(c.removeprefix("pull --quiet ") for c in calls if c.startswith("pull "))
         out.append(check(f"spiffe images: of the pinned images only an absent one is pulled ({who}); each latest one is; "
-                         "all are listed", rc == 0 and pulled == sorted([*latest, *(pin[s] for s in absent)])
+                         "all are listed", rc == 0 and pulled == sorted([*latest, *images_of(absent)])
                          and so.split() == sorted(set(real.values())), repr((rc, pulled, so, se))))
 
     # digests: REF as compose.yml has it, with the digests of its own repository only.
@@ -2723,10 +2777,12 @@ def spiffe_cases() -> list[bool]:
                 ("no pull token: nothing is pulled", {}, "", [], holder_ups(svcs))):
             rc, so, se, calls, _ = run("up", images=without(*svcs), pull=pull, **up_env, **env)
             out.append(check(f"spiffe up: no wrapped token and only the image of {who} missing: {name}",
-                             rc == 0 and pulls(calls) == [f"pull --quiet {pin[s]}" for s in want_pulls]
+                             rc == 0 and pulls(calls) == [f"pull --quiet {r}" for r in images_of(want_pulls)]
                              and starts(calls) == [first_up(), *want_ups]
                              and [s for s in holders if f"[WARN] pulling {pin[s]} failed" in se]
-                             == (svcs if "FAIL_CALLS" in env else []), repr((rc, pulls(calls), starts(calls), se))))
+                             == (svcs if "FAIL_CALLS" in env else [])
+                             and se.count("[WARN] pulling ") == (len(images_of(svcs)) if "FAIL_CALLS" in env else 0),
+                             repr((rc, pulls(calls), starts(calls), se))))
         rc, so, se, calls, _ = run("restart", images=without(*svcs), **every)   # `down` would remove a running holder
         out.append(check(f"spiffe restart: the image of {who} missing: refused before down, and named",
                          rc == 1 and [s for s in holders if pin[s] in se] == svcs and "not taking the stack down" in se
@@ -2918,9 +2974,8 @@ results = [
           == ["--identity", "component=a,env=A_T,kv=secret/hubs/asyla/r1,kv=secret/v2/x/y"]),
     stops("identities: one with no record stops (take its line out instead)", "no KV record",
           lambda: dr.identity_args([("a", "A_T", [])])),
-    check("identities: the list is alert-relay, prometheus-write-gateway, pushgateway-gateway",
-          [(c, e) for c, e, _ in dr.IDENTITIES] == list(zip(
-              ["alert-relay", "prometheus-write-gateway", "pushgateway-gateway"], OBS_TOKENS, strict=True))),
+    check("identities: the list is alert-relay alone",
+          [(c, e) for c, e, _ in dr.IDENTITIES] == list(zip(["alert-relay"], OBS_TOKENS, strict=True))),
     *gateway_cases(),
     *gateways_cases(),
     check("identities: every record is a plain name or an own/ path under the hub's KV, or a full secret/ "
@@ -2929,7 +2984,7 @@ results = [
               and all(s and s not in (".", "..") for s in r.split("/"))
               for _, _, rs in dr.IDENTITIES for r in rs)),
     stops("spec: an identity whose variable build_host would not send stops", "start_env_optional lacks",
-          lambda: dr.check_spec({**SPEC, "app": [{**SPEC["app"][0], "start_env_optional": OBS_TOKENS[:2]}]},
+          lambda: dr.check_spec({**SPEC, "app": [{**SPEC["app"][0], "start_env_optional": OBS_TOKENS[:-1]}]},
                                 dr.IDENTITIES)),
     stops("spec: two identities with one variable stop", "each component once",
           lambda: dr.check_spec(SPEC, [("a", OBS_TOKENS[0], ["r"]), ("b", OBS_TOKENS[0], ["r"])])),
