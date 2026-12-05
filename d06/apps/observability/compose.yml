@@ -53,6 +53,12 @@
 #   compose.emporia-spiffe.yml at 1901222, compose.scrape-proxy-spiffe.yml and
 #   compose.loki-gateway-spiffe.yml at 40afd21, folded in). So they come back by themselves after a
 #   reboot.
+# - the Docker socket behind a read-only proxy (theOrg compose.docker-ro-proxy.yml at 08ae3c6, folded
+#   in, in place of compose.docker-socket.yml; theOrg #1824, asyla #1844): docker-ro-proxy-1 mounts
+#   the socket, and docker-state-exporter and Vector reach the Docker API through it on the internal
+#   network docker-ro, each limited to the GET calls its socket-proxy.allow.get label names.
+#   communications' Vector joins docker-ro too. cadvisor-1 still mounts the socket (the operator's
+#   choice on theOrg #1824 is pending).
 #
 # On: alert tasks (alert-relay files each alert as a task in Vikunja project 170, asyla's child of
 # theOrg's Alerts project, or 169, theOrg's, for an alert whose alert_repo names theOrg;
@@ -584,14 +590,61 @@ services:
     networks:
       - observability-net
 
-  # With the Docker socket (folded in from compose.docker-socket.yml): this stack's own logs to Loki
-  # over plain HTTP inside observability-net (theOrg vector-docker-logs.toml at f757911 has no tls
-  # block and names no CA file), and its CHRONICLE_EPISODE lines to memory-system's Vector
+  # The only container of this stack that mounts the Docker socket, apart from cadvisor-1 (theOrg
+  # compose.docker-ro-proxy.yml at 08ae3c6, folded in; theOrg #1824, asyla #1844). A socket mounted
+  # :ro still gives its holder the whole Docker API, so a reader could start a container that passes
+  # for a SPIFFE holder (SPIRE's docker attestor selects by labels and image id), or act on d06 as
+  # root. wollomatic/socket-proxy, upstream and unmodified, pinned by its multi-arch index digest
+  # (linux/amd64 among its platforms), so observability.sh pulls it only when missing, as the
+  # pushgateway and cadvisor. Its own allowlists are empty and -allowfrom is its default
+  # (127.0.0.1, the health check): a caller gets only what its own socket-proxy.allow.get label
+  # names, read by its address on docker-ro (-proxycontainername; the two names must stay equal).
+  # Any method but GET answers 405, a GET outside the label 403, each logged at WARN as
+  # "blocked request". What it does not change: a reader still sees every container's inspect
+  # output, environment included, and Vector every container's logs. Its name filter is not
+  # anchored, so no other container's name on d06 may contain docker-ro-proxy-1; one malformed
+  # socket-proxy.allow.* label on docker-ro makes it refuse every reader (theOrg DEPLOY.md at
+  # 08ae3c6, "Docker socket behind a read-only proxy"; README.md here, same heading).
+  # The user is nobody with the socket's group (DOCKER_SOCKET_GID, read by observability.sh from
+  # /var/run/docker.sock at each deploy).
+  docker-ro-proxy:
+    image: ghcr.io/wollomatic/socket-proxy:1.14.0@sha256:b9e5b7e320287ea329229c9cbe9c2f78492befe408c4510c6c76cd897696fa88
+    container_name: docker-ro-proxy-1
+    command:
+      - -loglevel=INFO
+      - -listenip=0.0.0.0
+      - -proxycontainername=docker-ro-proxy-1
+      - -allowhealthcheck
+    user: "65534:${DOCKER_SOCKET_GID:?set DOCKER_SOCKET_GID to the group id of /var/run/docker.sock}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD", "/healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - docker-ro
+
+  # Vector's container-log pipeline (theOrg's compose.docker-socket.yml, now
+  # compose.docker-ro-proxy.yml at 08ae3c6, folded in): this stack's own logs to Loki over plain
+  # HTTP inside observability-net (theOrg vector-docker-logs.toml at f757911 has no tls block and
+  # names no CA file), and its CHRONICLE_EPISODE lines to memory-system's Vector
   # (CHRONICLE_VECTOR_ADDRESS). observability.sh verify reads the lines back from loki:3100.
-  # The socket bind matches theOrg's compose.docker-socket.yml. Its :ro does not make the Docker
-  # API read-only: whatever connects to the socket has the whole API. Vector's only inputs are
-  # internal_metrics and docker_logs limited to compose project observability (theOrg vector.toml,
-  # vector-docker-logs.toml). A socket proxy would be theOrg's change.
+  # Vector's only inputs are internal_metrics and docker_logs limited to compose project
+  # observability (theOrg vector.toml, vector-docker-logs.toml). No socket: it reads the Docker API
+  # through docker-ro-proxy (DOCKER_HOST, which vector-docker-logs.toml reads since theOrg 08ae3c6;
+  # an older image ignores it, finds no socket and ships nothing). Its label is theOrg's, the calls
+  # Vector's docker_logs source makes (seen in theOrg's tests/docker_ro_proxy_lab.py). Through the
+  # proxy, vector-entrypoint.sh starts Vector only once GET /containers/json answers: until then it
+  # logs "waiting for the Docker API", serves no metrics, and ScrapeTargetFailing fires for job
+  # vector after 10 minutes. depends_on orders a deploy; after a reboot restart policies ignore it,
+  # which is why the entrypoint waits.
   vector:
     image: gitea.asyla.org/theorg/observability-vector:${OBSERVABILITY_TAG:?}
     container_name: vector-1
@@ -602,10 +655,11 @@ services:
     depends_on:
       loki:
         condition: service_healthy
+      docker-ro-proxy:
+        condition: service_healthy
     user: root
     volumes:
       - vector-disk-buffer:/var/lib/vector
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       VECTOR_LOG: info
       LOKI_ADDRESS: loki:3100
@@ -614,6 +668,9 @@ services:
       # was off on d06 at 7572365 (that sink named /etc/loki-ca/root_ca.crt; Vector refused to
       # start).
       VECTOR_DOCKER_LOGS: "true"
+      DOCKER_HOST: tcp://docker-ro-proxy-1:2375
+    labels:
+      socket-proxy.allow.get: '(/v1\.[0-9]+)?/(events|containers/json|containers/[0-9a-f]{64}/(json|logs))'
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:9598/metrics >/dev/null || exit 1"]
       interval: 30s
@@ -623,17 +680,27 @@ services:
     restart: unless-stopped
     networks:
       - observability-net
+      - docker-ro
 
   # Container lifecycle metrics for every container on this daemon (theOrg's
-  # compose.docker-socket.yml, folded in; published on 127.0.0.1 only). Its socket bind is theOrg's
-  # too: the :ro does not make the Docker API read-only (as for vector, above).
+  # compose.docker-socket.yml, now compose.docker-ro-proxy.yml at 08ae3c6, folded in; published on
+  # 127.0.0.1 only). No socket: docker.from_env() reads DOCKER_HOST, and the label is theOrg's, the
+  # calls docker-py 7 makes (GET /version, /containers/json, /containers/<id>/json). When the proxy
+  # is down or refuses, a scrape still answers, with no container series, so `up` stays 1 and
+  # theOrg's DockerStateExporterDown is quiet: asyla's DockerStateExporterBlind
+  # (prometheus/rules/asyla-docker-state.yml) fires instead.
   docker-state-exporter:
     image: gitea.asyla.org/theorg/observability-docker-state-exporter:${OBSERVABILITY_TAG:?}
     container_name: docker-state-exporter-1
     ports:
       - "127.0.0.1:9099:9099"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      DOCKER_HOST: tcp://docker-ro-proxy-1:2375
+    labels:
+      socket-proxy.allow.get: '(/v1\.[0-9]+)?/(version|containers/json|containers/[0-9a-f]{64}/json)'
+    depends_on:
+      docker-ro-proxy:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:9099/metrics >/dev/null || exit 1"]
       interval: 30s
@@ -643,6 +710,7 @@ services:
     restart: unless-stopped
     networks:
       - observability-net
+      - docker-ro
 
   # Probes (theOrg's compose.blackbox.yml, folded in). Not published: anything that reaches /probe
   # can make it connect anywhere this host can. Prometheus's blackbox-selftest job probes
@@ -740,7 +808,7 @@ volumes:
 networks:
   observability-net:
     driver: bridge
-  # The three networks below are external, so compose neither makes nor removes them:
+  # The four networks below are external, so compose neither makes nor removes them:
   # observability.sh (ensure_networks) creates each before every `up`, with or without any
   # wrapped token and on a replica too, as an internal bridge (no egress), and refuses one that
   # is not internal. `down` leaves them. A network made outside compose is used as it is, so
@@ -762,4 +830,12 @@ networks:
   # anything here.
   push:
     name: observability-push
+    external: true
+  # docker-ro-proxy and its readers only: docker-state-exporter and Vector here, and communications'
+  # Vector (its compose.yml joins it by this name), so anything on it can ask the proxy. theOrg's
+  # compose.docker-ro-proxy.yml has compose create it; here it is external like the three above,
+  # made by ensure_networks, so `down` here never tries to remove it from under communications'
+  # Vector, and communications' deploy finds it from the first observability deploy on.
+  docker-ro:
+    name: docker-ro
     external: true

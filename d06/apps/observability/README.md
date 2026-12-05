@@ -15,17 +15,21 @@ the images disagree. It prints that revision and passes it to `verify`. The imag
 [SPIFFE holders](#spiffe-holders) do not follow `latest`: they are pinned by digest in `compose.yml`
 ([A new version of a pinned image](#a-new-version-of-a-pinned-image)).
 
-- `compose.yml`: theOrg's `docker-compose.yml` with `compose.docker-socket.yml`,
-  `compose.blackbox.yml` and `compose.cadvisor.yml` (at 7c200a7, asyla #1694) folded in (the
-  Docker-socket, blackbox and cAdvisor pieces are on; [cAdvisor](#cadvisor-asyla-1694)). `MONITOR_THEORG`
+- `compose.yml`: theOrg's `docker-compose.yml` with `compose.docker-ro-proxy.yml` (at 08ae3c6, in
+  place of `compose.docker-socket.yml`, asyla #1844), `compose.blackbox.yml` and
+  `compose.cadvisor.yml` (at 7c200a7, asyla #1694) folded in (the read-only Docker proxy, blackbox
+  and cAdvisor pieces are on; [Docker socket behind a read-only proxy](#docker-socket-behind-a-read-only-proxy-asyla-1844),
+  [cAdvisor](#cadvisor-asyla-1694)). `MONITOR_THEORG`
   is on ("theOrg's rules" below), with `THEORG_SCRAPE=false`, so theOrg's `scrape-theorg/`
   jobs are not here (communications' `chat-api` is); credential-probe and the Ollama log are theOrg's, not here. Project,
   container, volume and network names are theOrg's. No build sections.
 - `observability.sh`: `up`, `down`, `restart`, `verify`, `update`, `pull`, `images`, `logs`,
   `status`, `digests`, `image-id`, `alert-test`. It names the tag (`latest`), sets the settings, creates the
   data directories and keeps the start order. A replica (a host with `[replica] of = "d06"`) runs
-  only the services with nothing to reach off the host (cadvisor among them): no alert-relay, emporia-collector,
+  only the services with nothing to reach off the host (docker-ro-proxy and cadvisor among them): no alert-relay, emporia-collector,
   scrape-proxy, Vector or any of the three gateways.
+- `docker_ro_check.sh`: the d06 checks of the read-only Docker proxy, `status`, `probe` and
+  `restart` ([Docker socket behind a read-only proxy](#docker-socket-behind-a-read-only-proxy-asyla-1844)).
 - `deploy_role.py`: the deploy (below): pulls, tells d05 the holders' images, mints alert-relay's
   wrapped token, starts the stack.
 - `loki_accounts.py` and the three account registries, created once in OpenBao (Secrets, below):
@@ -74,14 +78,18 @@ the images disagree. It prints that revision and passes it to `verify`. The imag
   resolves to its gateway's `loki-edge` address. `prometheus.asyla.org` refuses the write paths
   (`/api/v1/write`, `/api/v1/otlp`), so the operations Prometheus takes no write through Caddy.
   The proxy entries belong to the asyla `internal-access` repo (`hosts/d06/Caddyfile`).
-- Networks: beside `observability-net`, three external networks, each `internal` (no egress):
+- Networks: beside `observability-net`, four external networks, each `internal` (no egress):
   `observability-loki-edge` (`loki-edge`, above); `observability-ingest` (`ingest`), where
   prometheus-ingest's receiver takes writes, joined only by prometheus-write-gateway, the
   operations Prometheus and prometheus-ingest; `observability-push` (`push`), where anything on it
   can push to or wipe the pushgateway, joined only by pushgateway-gateway, the operations
   Prometheus (which scrapes the pushgateway there) and the pushgateway, which is no longer on
-  `observability-net`. Being external, compose never makes or removes them: `observability.sh`
-  makes all three before every `up` (`ensure_networks`), with or without a wrapped token and
+  `observability-net`; `docker-ro` (asyla #1844), where docker-ro-proxy serves the Docker API,
+  joined only by the proxy, docker-state-exporter, Vector and communications' Vector, which shares
+  it as it shares `observability-net`
+  ([Docker socket behind a read-only proxy](#docker-socket-behind-a-read-only-proxy-asyla-1844)).
+  Being external, compose never makes or removes them: `observability.sh`
+  makes all four before every `up` (`ensure_networks`), with or without alert-relay's token and
   on a replica too (compose needs every external network a started service joins: the operations
   Prometheus joins `ingest` and `push`), and refuses one that exists and is not internal (compose
   would use it as it is). internal-access makes `observability-loki-edge` the same way from
@@ -265,7 +273,7 @@ cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_
 ```
 
 It pulls first (`observability.sh images`: every theOrg image, so a newer `latest` replaces the one
-d06 has; pushgateway and cadvisor, pinned by version, and the holders' pinned images only when missing), then reads the theOrg revision R the
+d06 has; pushgateway and cadvisor, pinned by version, socket-proxy, pinned by digest, and the holders' pinned images only when missing), then reads the theOrg revision R the
 images were built from (`observability.sh digests`, then the registry's provenance attestation of
 each digest, every answer hash-checked against its digest; each digest must name exactly one commit,
 the images must agree, every theOrg image and the provenance source must be on `REGISTRY`, and R must
@@ -589,7 +597,8 @@ refused; theOrg `alert-relay/relay.py` `record_delivery`, `record_selftest`), th
 Watchdog goes to alert-relay's `/watchdog` every 5 to 6 minutes, and the relay pings the
 healthchecks.io check with `observability-watchdog-ping-url`; `""` turns it off), the trends Home
 Assistant job (through scrape-proxy), emporia-collector, and Vector's container-log pipeline
-(`VECTOR_DOCKER_LOGS`, with the Docker socket mounted as theOrg's `compose.docker-socket.yml` does):
+(`VECTOR_DOCKER_LOGS`, reading the Docker API through docker-ro-proxy as theOrg's
+`compose.docker-ro-proxy.yml` does, in place of its `compose.docker-socket.yml`):
 this stack's own container logs to Loki over plain HTTP inside `observability-net`, and their
 `CHRONICLE_EPISODE` lines to memory-system's Vector on the Mini. At 7572365 it was off, because its
 Loki sink named `/etc/loki-ca/root_ca.crt`; at f757911 no Vector file names a CA or has a tls block.
@@ -605,13 +614,15 @@ check it were the relay to query through the gateway. At b5bd228 the only theOrg
 `loki-rules/selftest.yml` (`LokiRulerSelfTest`), so today lines appear for the self-tests
 (`alert-test`, below) and any later rule with one.
 
-The Docker socket is bound into `vector-1` and `docker-state-exporter-1` as theOrg's
-`compose.docker-socket.yml` binds it, and into `cadvisor-1` with containerd's socket directory and
-`/` at `/rootfs`, all read-only, as theOrg's `compose.cadvisor.yml` binds them
-([cAdvisor](#cadvisor-asyla-1694)). The bind's `:ro` does not make the Docker API read-only:
-whatever can connect to the socket has the whole API. Vector's only inputs are `internal_metrics`
-and `docker_logs` limited to compose project `observability` (theOrg `vector.toml` and
-`vector-docker-logs.toml` at f757911). A socket proxy in front of it would be theOrg's change.
+`vector-1` and `docker-state-exporter-1` no longer mount the Docker socket: they read the Docker
+API through `docker-ro-proxy-1`, which lets each make only the GET calls its label names (theOrg's
+`compose.docker-ro-proxy.yml` at 08ae3c6; [Docker socket behind a read-only
+proxy](#docker-socket-behind-a-read-only-proxy-asyla-1844)). The proxy mounts the socket, and
+`cadvisor-1` still does, with containerd's socket directory and `/` at `/rootfs`, all read-only, as
+theOrg's `compose.cadvisor.yml` binds them ([cAdvisor](#cadvisor-asyla-1694)). The bind's `:ro`
+does not make the Docker API read-only: whatever can connect to the socket has the whole API.
+Vector's only inputs are `internal_metrics` and `docker_logs` limited to compose project
+`observability` (theOrg `vector.toml` and `vector-docker-logs.toml` at f757911).
 
 The delivery ping and the Vikunja token go on together. Holding the ping URL without a token that
 can read project 170, the relay's self-test fails at its first start and pings the check's
@@ -718,10 +729,12 @@ target", but not a service theOrg adds that `compose.yml` lacks), and what `chec
 `check_watchdog` and `check_delivery` read against theOrg at R: the relay's metric names
 (`alert-relay/relay.py`) and the watchdog piece's receiver name and route
 (`alertmanager-pieces/watchdog/`). `verify` checks the services
-are healthy, Prometheus is healthy with one Alertmanager, `docker_container_running` on `9099`,
+are healthy (`docker-ro-proxy-1` among them: it has a health check), Prometheus is healthy with one
+Alertmanager, `docker_container_running` on `9099` (read through the proxy),
 the trends retention is a size, the three blackbox self-probes, every target of the operations
 Prometheus (below), and (not on a replica) that Vector's container logs reach Loki: lines labelled
-`forwarder="vector-observability"` in the last 10 minutes, read from inside the network
+`forwarder="vector-observability"` since `vector-1` started, 10 minutes at most (so a recreated Vector
+must ship its own; the last 10 minutes when its start time cannot be read), read from inside the network
 (`vector-1`'s wget to `loki:3100`). Each waits up to `VERIFY_WAIT_S`, the targets up to
 `SCRAPE_GRACE_S` after the self-probes. For alert-relay and the gateways, each
 when its container exists, it then checks that the service read its secrets. alert-relay has one more wait of
@@ -851,6 +864,146 @@ and `STACK_JOBS` misses is still checked (S from `prometheus-1` alone); a job it
 target". The trends Prometheus's targets are not checked (Known limits: three of its jobs read 0
 from d06).
 
+## Docker socket behind a read-only proxy (asyla #1844)
+
+`docker-state-exporter-1`, `vector-1` and communications' `communications-vector-1` do not mount
+`/var/run/docker.sock`. They read the Docker API through `docker-ro-proxy-1` (theOrg #1824; theOrg
+observability `DEPLOY.md` at 08ae3c6, "Docker socket behind a read-only proxy"; theOrg
+communications `DEPLOY.md` at 696e155, "Volumes"). Why: a socket mounted `:ro` still gives the
+whole Docker API. A reader could start a container that passes for a [SPIFFE holder](#spiffe-holders)
+(SPIRE selects by compose labels and image id), or act on d06 as root.
+
+The proxy is service `docker-ro-proxy` in `compose.yml`: `ghcr.io/wollomatic/socket-proxy:1.14.0`,
+upstream and unmodified, pinned by digest
+(`sha256:b9e5b7e320287ea329229c9cbe9c2f78492befe408c4510c6c76cd897696fa88`) and pulled only when
+missing, as the pushgateway and cadvisor are. It runs as user 65534 with the socket's group,
+`DOCKER_SOCKET_GID`, which `observability.sh` reads with `stat` at each run. It is read-only, has
+every capability dropped and `no-new-privileges`, and its health check is `/healthcheck`. It serves
+only on `docker-ro`, an internal bridge that is external in `compose.yml`: `ensure_networks` makes
+it, as it makes the other three (Networks, above). A replica runs the proxy with the exporter.
+
+Each reader has `DOCKER_HOST=tcp://docker-ro-proxy-1:2375` and theOrg's label
+`socket-proxy.allow.get`, the GET paths it may call, each with an optional `/v1.NN` prefix:
+
+| Reader | Paths it may GET |
+| --- | --- |
+| `docker-state-exporter-1` | `/version`, `/containers/json`, `/containers/<id>/json` |
+| `vector-1`, `communications-vector-1` | `/containers/json`, `/containers/<id>/json`, `/containers/<id>/logs`, `/events` |
+
+Any other method answers 405 and any other GET 403. The proxy logs each at WARN as "blocked
+request". Compose's `depends_on` (`service_healthy`) starts the proxy before it recreates a reader,
+so each reader keeps the socket until its own recreate.
+
+What it does not change:
+
+- A reader still sees every container's inspect output, environment included. Vector still reads
+  every container's logs.
+- `cadvisor-1` keeps the socket: the operator's choice is pending on theOrg #1824. Its
+  `/:/rootfs:ro` mount also exposes `/run/docker.sock`, and d06's storage is `overlayfs`, the
+  containerd store ([cAdvisor](#cadvisor-asyla-1694)).
+- The SPIRE agent keeps the socket: its docker attestor reads it (`d06/apps/workload-identity-agent`).
+
+### When the proxy is down or refuses
+
+Vector, in both stacks, starts only once `GET /containers/json` answers through the proxy
+(theOrg's `vector-entrypoint.sh`). Until then it logs "waiting for the Docker API" and serves no
+metrics, so `ScrapeTargetFailing` fires for job `vector` after 10 minutes. communications' Vector is
+not scraped: its wait shows only in its log and as missing Loki lines (`forwarder="vector-communications"`).
+
+docker-state-exporter still answers its scrape, with no `docker_container_*` series. So `up` stays
+1 and theOrg's `DockerStateExporterDown` (`up == 0`) is quiet. `ContainerUnhealthy` cannot fire for
+the proxy either, since the exporter reads through it. asyla's own `DockerStateExporterBlind`
+covers this (`prometheus/rules/asyla-docker-state.yml`, test
+`prometheus/tests/asyla-docker-state_test.yml`; severity `urgent`, `alert_repo`
+`asyla/asyla-hosts`): `up{job="docker-state-exporter"}` is 1 with no `docker_container_running`
+series for 10 minutes. Its `runbook_url` is this section. When it fires, check `docker-ro-proxy-1`
+(`docker ps`, its health, `docker logs docker-ro-proxy-1` for "blocked request") and the exporter's
+own log ("scrape failed"), then run `docker_ro_check.sh status` (below). The rule's test, from this
+repo's root (the rule file's header):
+
+```sh
+docker run --rm -v "$PWD/d06/apps/observability/prometheus:/r:ro" -w /r/tests --entrypoint promtool prom/prometheus:v2.55.1 test rules asyla-docker-state_test.yml
+```
+
+### Limits of the proxy
+
+- Its name filter is not anchored: no other container name on d06 may contain `docker-ro-proxy-1`.
+- One malformed `socket-proxy.allow.*` label on any container on `docker-ro` makes it refuse every
+  reader.
+- After a reboot or a Docker restart, restart policies ignore `depends_on`, so a reader can start
+  before the proxy is healthy. Vector waits (above); the exporter's scrapes are empty until the
+  proxy answers.
+- communications' Vector stays at 696e155 or later (`COMMS_VECTOR_TAG`, Vector 0.56). Vector 0.40
+  never reopened its events stream after a proxy restart (`communications.sh`).
+
+### Checks
+
+`docker_ro_check.sh` runs on d06 with no secret. From the workstation, in this repo's root:
+
+```sh
+ssh -i ~/.ssh/docker_rsa docker@d06 bash -s -- status < d06/apps/observability/docker_ro_check.sh
+```
+
+Put `probe` or `restart` in place of `status` for the others (the script's header):
+
+- `status [SINCE]`, read-only: who mounts the socket, each reader's settings, the `docker-ro`
+  network, the exporter's series, Loki lines of both stacks and the proxy's refusals since SINCE
+  (Unix time; default: when `docker-ro-proxy-1` started). It exits 1 on a failure. Only the proxy,
+  the SPIRE agent and `cadvisor-1` may mount the socket.
+- `probe`: a throwaway container on `docker-ro` with Vector's label asks the proxy
+  `GET /containers/json` (200), `POST /containers/create` (405) and `GET /containers/<id>/export`
+  (403), then is removed.
+- `restart`: `docker restart docker-ro-proxy-1`, then waits for it to be healthy and for new Loki
+  lines from both stacks from the moment it is healthy again (lines from before the proxy stopped
+  prove nothing).
+
+### Rollout
+
+Observability first: it makes `docker-ro` and starts the proxy. Then communications, whose `up`
+starts vector only when both `observability_observability-net` and `docker-ro` exist; otherwise it
+warns and says to deploy observability first. Before the communications deploy, the operator saves
+theOrg's keep pattern with `696e155` in Gitea's web page
+([Registry retention](../../../d04/apps/gitea/README.md#registry-retention)), as for a new pin.
+
+In one sitting ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy)):
+
+1. Merge, and install the scripts on d06.
+2. [Deploy](#deploy) observability.
+3. Deploy communications with `build_host.py` (its `[[app]]` in `d06/host.toml`: `start = ["pull", "up"]`).
+   It takes the pull token and every `start_env` value from its own environment and fails naming
+   one that is unset (`scripts/build_host.py`, its "App environment" header), so the command names
+   them all. The Staff workers' NATS users (`start_env_optional`) are left out: on 2026-12-05 d06's
+   `users.conf` named `webhook-mq` alone, so none is provisioned, and a deploy without them changes
+   no NATS user. Name a pair here once identity-platform has provisioned it (`d06/host.toml`, above
+   that `[[app]]`).
+
+   ```sh
+   cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD COMMS_CHAT_API_TOKEN COMMS_VIKUNJA_WEBHOOK_SECRET COMMS_CHAT_OIDC_CLIENT_SECRET -- python3 projects/asyla-hosts/scripts/build_host.py d06 build --only apps --app communications --apply
+   ```
+
+4. `docker_ro_check.sh status`, then `probe`, then `restart` (Checks, above).
+5. `status` again after an hour.
+
+### Back out (asyla #1844)
+
+Back out communications first, then observability: never remove the proxy while communications'
+Vector still reads through it. This lists the commits to revert, in the order of the list, with
+`observability` or `communications` in place of `SERVICE` (in the root of this repo):
+
+```sh
+git log --oneline --no-merges --grep 'asyla #1844, SERVICE' -- d06 scripts
+```
+
+The general commits (asyla #1844 with no part named: the alert rule, the Gitea keep entry and
+`docker_ro_check.sh`) stay. Each back-out: revert, merge, then at once install the scripts on d06
+and deploy that stack. Observability: the commands in [A merge is the decision to
+deploy](#a-merge-is-the-decision-to-deploy) and [Deploy](#deploy); its `up` passes
+`--remove-orphans` (`observability.sh`), so it removes `docker-ro-proxy-1`. Communications: the
+command in Rollout, step 3; its vector goes back to the socket and `beff7c55`'s tag.
+
+`docker-ro` stays after a back-out: it is internal and harmless. Remove it by hand with
+`docker network rm docker-ro` only when nothing is on it.
+
 ## A new version of a pinned image
 
 A [holder](#spiffe-holders) does not follow `latest`. SPIRE gives its identity only to the image ids that d05 lists, so a `latest`
@@ -957,6 +1110,8 @@ name. Never move only the image back: an image from before SPIFFE does not know 
 
 - No backup yet. A lost `/mnt/docker/Observability` is lost; the app has no `restore` switch
   (`restore = false` in `host.toml`).
+- `cadvisor-1` and the SPIRE agent still mount the Docker socket ([Docker socket behind a
+  read-only proxy](#docker-socket-behind-a-read-only-proxy-asyla-1844)).
 - Reach from d06 was read from the host, not from inside a container (2026-11-03):
   `vault.asyla.org` and `homeassistant.asyla.org` answered 200, `smtp.gmail.com:587` was open.
 - The trends Prometheus starts empty on d06. theOrg re-runs its `emporia-history` to fill it.

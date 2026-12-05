@@ -48,7 +48,8 @@ fi
 # docker: logs each call (paths shortened). A compose call given a second -f logs that file's
 # lines (the generated override) and the NATS_PW_<i> it would hand nats. `ps -q ... nats` prints
 # an id when STUB_RUNNING; `network inspect` fails for ticketing_net when STUB_NO_TICKETING and
-# for any other network when STUB_NO_OBS; images are all present.
+# for any other network when STUB_NO_OBS (docker-ro also when STUB_NO_DOCKER_RO); images are all
+# present.
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s#-f [^ ]*/nats-users.override.yml#-f OVERRIDE#; s#-f [^ ]*/compose.no-ticketing.yml#-f NO_TICKETING#; s# --project-directory [^ ]*##" >> "$STUB_LOG"
@@ -64,6 +65,7 @@ case "$*" in
   *"config --images"*) echo "img:1" ;;
   "image inspect"*) exit 0 ;;
   "network inspect ticketing_net"*) [ -z "${STUB_NO_TICKETING:-}" ] ;;
+  "network inspect docker-ro"*) [ -z "${STUB_NO_OBS:-}" ] && [ -z "${STUB_NO_DOCKER_RO:-}" ] ;;
   "network inspect"*) [ -z "${STUB_NO_OBS:-}" ] ;;
   *"ps -q --status running nats"*) if [ -n "${STUB_RUNNING:-}" ]; then echo abc; fi ;;
   # The mail relay: STUB_RELAY_IDS (space-separated) are its containers, STUB_RELAY_STATE and
@@ -245,6 +247,13 @@ if run_up "${START6[@]}" STUB_NO_OBS=1 && ! has "$LOG" "up -d vector" && has "$L
     && has "$OUT" "vector not started"; then
   ok "no observability network: vector is left out with a warning"
 else bad "no observability network: vector is left out with a warning" "$OUT"; fi
+
+# 7b. observability's network present, docker-ro missing: vector is not started, the rest is, and
+# up names docker-ro.
+if run_up "${START6[@]}" STUB_NO_DOCKER_RO=1 && ! has "$LOG" "up -d vector" && has "$LOG" "webhook-to-mq-vikunja" \
+    && has "$OUT" "vector not started: network docker-ro does not exist"; then
+  ok "no docker-ro network: vector is left out with a warning"
+else bad "no docker-ro network: vector is left out with a warning" "$OUT"; fi
 
 # 8. ticketing's network present: webhook-to-mq-vikunja starts from compose.yml alone (both networks).
 if run_up "${START6[@]}" && ! has "$OUT" "does not exist" && ! has "$LOG" "NO_TICKETING" \
