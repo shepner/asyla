@@ -1,0 +1,30 @@
+# asyla's guard on d06's container-state monitoring behind the read-only Docker proxy (asyla #1844),
+# evaluated by d06's operations Prometheus beside theOrg's alerts/containers.yml. Only *.yml rule
+# files belong here (asyla-hw.yml, at its top: why); the test is ../tests/asyla-docker-state_test.yml.
+#
+# Why: docker-state-exporter reads the Docker API through docker-ro-proxy-1 (compose.yml,
+# docker-ro-proxy). When the proxy is stopped, unhealthy or refuses a call, the exporter's scrape
+# still answers, with no docker_container_* series (theOrg export_state.py at 08ae3c6, collect():
+# any failure counts docker_state_exporter_scrape_errors_total and yields nothing). Then `up` stays
+# 1, so theOrg's DockerStateExporterDown (up == 0) is quiet, and so is every container lifecycle
+# alert, the proxy's own ContainerDown and ContainerUnhealthy among them. A working scrape always has
+# at least one series: the exporter's own container.
+#
+# Check before a deploy (README.md, "Docker socket behind a read-only proxy"):
+#   docker run --rm -v "$PWD/d06/apps/observability/prometheus:/r:ro" -w /r/tests --entrypoint promtool prom/prometheus:v2.55.1 test rules asyla-docker-state_test.yml
+groups:
+  - name: asyla-docker-state
+    rules:
+      - alert: DockerStateExporterBlind
+        expr: >
+          up{job="docker-state-exporter"} == 1
+          unless on (job, instance) docker_container_running{job="docker-state-exporter"}
+        for: 10m
+        labels:
+          severity: urgent
+          alert_repo: asyla/asyla-hosts
+          name: "{{ $labels.host }}:docker-state:blind"
+        annotations:
+          summary: "{{ $labels.host }}: container-state monitoring is blind (no container series for 10 minutes)"
+          description: "docker-state-exporter answers its scrape but reads no container from the Docker API, so no container lifecycle alert can fire. On d06 it reads through docker-ro-proxy-1: check that container (docker ps, its health, `docker logs docker-ro-proxy-1` for blocked request) and the exporter's own log (scrape failed)."
+          runbook_url: https://gitlab.com/asyla/asyla-hosts/-/blob/master/d06/apps/observability/README.md#docker-socket-behind-a-read-only-proxy-asyla-1844
