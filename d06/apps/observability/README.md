@@ -196,7 +196,7 @@ Until it can read every account, every push and query through `loki.asyla.org` f
 
 1. Take it out of `loki-clients.toml` and `LOKI_GATEWAY_ACCOUNTS`. Merge, install the scripts on d06 and deploy. The scripts matter: the
    names come from d06's own `observability.sh`, and a deploy does not notice an old one.
-2. On d06, this must not list the account any more (it prints names, no password):
+2. On d06, this must print one line, and the account must not be in it (it prints names, no password):
 
    ```sh
    docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' loki-gateway-1 | grep '^LOKI_GATEWAY_ACCOUNTS='
