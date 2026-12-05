@@ -11,8 +11,8 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    theOrg image, so a newer `latest` replaces the one d06 has (a third-party image, pinned by
    version, only when missing). The installed script must list theOrg images of the tag this
    repo's observability.sh names (`latest`, or a theOrg sha a commit pins), each on its REGISTRY.
-   Exempt is an image this repo's compose.yml pins (REPO:<theOrg commit>@sha256:<digest>: the
-   emporia-collector, asyla #1811): d06 must list exactly that reference, and `images` pulls it
+   Exempt is an image this repo's compose.yml pins (REPO:<theOrg commit>@sha256:<digest>: those of
+   HOLDERS, asyla #1811, #1835): d06 must list exactly that reference, and `images` pulls it
    only when it is missing. Any other pin, or none, is another scripts tree: exit 1, nothing minted.
 2. revision: the theOrg observability commit R the pulled images were built from. `observability.sh
    digests` on d06 (no token) gives the registry digest each theOrg image was pulled by (the same
@@ -44,7 +44,7 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    OPENBAO_TOKEN, VAULT_TOKEN and BAO_ROOT_TOKEN are removed from it. With
    OBSERVABILITY_DEPLOY_VAULT_TOKEN set (below), that token instead: no hub sign-in.
 6. `vault_identity.py --token-role observability-d06` with one --identity per IDENTITIES line
-   (one wrapped token for each of the five components scrape-proxy, alert-relay, loki-gateway,
+   (one wrapped token for each of the components alert-relay, loki-gateway,
    prometheus-write-gateway and pushgateway-gateway; each gateway's records are every account of
    its registry, loki-clients.toml, prometheus-write-clients.toml and pushgateway-clients.toml;
    the role grants loki-gateway's since theorg #1276, and until it has the other two components
@@ -90,11 +90,12 @@ image or d05. It starts the holder if it can, and never waits for it or fails be
   is read and does not name the commit in the pin's tag stops here too, and so does step 3 when that
   commit is not on origin/main. The images that follow the tag are read as ever.
 - step 7: `verify` gets OBSERVABILITY_HEAL=1: it warns about a holder and fails for everything else.
-  With a scripts tree on d06 older than that, a heal brings the tokens back but may be reported as
-  failed: the old `up` leaves the collector alone without its token, and the old `verify` fails while
-  it loops.
+  With a scripts tree on d06 from before a service became a holder, a heal brings the other tokens
+  back but may be reported as failed: the old `up` leaves that service alone without its token, and
+  the old `verify` fails while it loops.
 - step 4 comes last, after a verify that passed, so the alerts never wait for d05 (`image-id` and
-  `add` can take minutes). Every failure is a WARNING. The id is normally on d05's list already, from
+  `add` can take minutes), and all holders together have 120 s (HEAL_BUDGET); one for which nothing is
+  left is skipped. Every failure is a WARNING. The id is normally on d05's list already, from
   the deploy that brought the image; a holder that was refused for it tries again by itself.
 - step 8 never runs: a heal has not shown that the holder works with this image, so d05 keeps every
   id it has.
@@ -133,6 +134,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -198,6 +200,7 @@ VERIFY_TIMEOUT = 1800   # s: verify waits up to VERIFY_WAIT_S (300 s) per wait, 
 # HOLDER_HOST, whose SPIRE gives the identity only to the images listed there (steps 4 and 8).
 HOLDERS = [
     ("emporia-collector", "spiffe://theorg.asyla.org/d06/observability/emporia-collector"),
+    ("scrape-proxy", "spiffe://theorg.asyla.org/d06/observability/scrape-proxy"),
 ]
 HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # d05's `holder-image` first waits for the app's lock (a run of the host certificate's timer holds it
@@ -205,17 +208,20 @@ HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # waits up to 180 s for SPIRE's server (workload-identity.sh CONTROLLER_WAIT; its last round may end
 # 13 s later: a 3 s sleep and a 10 s docker exec). So `add` takes 60 + 193 = 253 s at most and `only`
 # 60 s, each and some 30 s for SSH (its connect timeout is 10 s) and the writing: the script's own
-# [ERROR] line always comes before this end. Both together are at most 375 s of the 1500 s
-# host-maintenance gives a whole deploy. A heal has `add` alone, last, and cuts it short (HEAL_TIMEOUT):
+# [ERROR] line always comes before this end. These are for each holder. A failed `add` ends the run, so
+# at most one `add` reaches its limit; a failed `only` does not, so each holder's may. host-maintenance
+# gives a whole deploy 1500 s. A heal has `add` alone, last, and cuts it short (HEAL_TIMEOUT):
 # the alerts are back by then, the id is normally listed already (then `add` takes seconds), and a heal
-# killed by its caller's time limit would count as failed. What is cut on d05 goes on there.
+# killed by its caller's time limit would count as failed. What is cut on d05 goes on there. So that more
+# holders do not make a heal longer, all of them share HEAL_BUDGET.
 HOLDER_LOCK_WAIT = 60
 HOLDER_TIMEOUT = {"add": 285, "only": 90}   # s
-HEAL_TIMEOUT = 60   # s: each of image-id and add in a heal
+HEAL_TIMEOUT = 60   # s: each of image-id and add in a heal, at most
+HEAL_BUDGET = 120   # s: all of them together, for every holder; one for which nothing is left is skipped
 
 # (component, the variable observability.sh up receives its wrapping token in, KV records): a
 # record is a name under KV, or a full mount-first path when it starts with "secret/" (kv_path).
-# Plain paths: vault_identity.py kv= takes no #field. One line per component: five wrapped tokens.
+# Plain paths: vault_identity.py kv= takes no #field. One line per component, each with its own wrapped token.
 def loki_client_names(registry: Path) -> list[str]:
     """The account names of a gateway registry in loki-clients.toml's format (its [clients.<name>]
     tables), in the file's order."""
@@ -223,7 +229,6 @@ def loki_client_names(registry: Path) -> list[str]:
 
 
 IDENTITIES = [
-    ("scrape-proxy", "SCRAPE_PROXY_OPENBAO_WRAPPED_TOKEN", ["home-assistant-prometheus-token"]),
     # The SMTP login, the Watchdog's ping URL (on: observability.sh ALERT_WATCHDOG_PING), the
     # Vikunja token for alert tasks in project 170 (user svc-alert-relay-d06's, outside KV:
     # secrets-vault#46, 5a75b93, grants token role observability-d06 read on it), the delivery
@@ -851,17 +856,29 @@ def holders_not_held(images: dict[str, str], pins: list[str], held: list[str]) -
 def add_holder_images(spec: dict, installed: bool, not_held: set[str]) -> dict[str, str]:
     """Step 4: {SPIFFE id: image id} of each holder whose image on the host is on d05's list and known
     to SPIRE. Before the mint a failure is a Stop, nothing minted; with INSTALLED this runs after the
-    verify, a failure is a WARNING, and the holder is not in the answer. A service in NOT_HELD is
+    verify, a failure is a WARNING, and the holder is not in the answer; all holders together then have
+    HEAL_BUDGET, and one for which nothing is left is a WARNING too. A service in NOT_HELD is
     skipped: its image is not the pinned one, so no id of it goes to d05."""
     added = {}
+    end = time.monotonic() + HEAL_BUDGET
+
+    def limit(deploy: int) -> int:
+        """The time limit of one call: DEPLOY, or in a heal HEAL_TIMEOUT or what is left of the budget."""
+        if not installed:
+            return deploy
+        left = int(end - time.monotonic())
+        if left < 1:
+            raise Stop(f"d05's list not asked: nothing is left of the {HEAL_BUDGET} s that a heal has for all holders")
+        return min(HEAL_TIMEOUT, left)
+
     for service, spiffe_id in HOLDERS:
         if service in not_held:
             print(f"  {service}: skipped, because {spec['host']} does not have its pinned image (the WARNING above)")
             continue
         try:
-            image = holder_image_id(spec, service, HEAL_TIMEOUT if installed else DIGESTS_TIMEOUT)
+            image = holder_image_id(spec, service, limit(DIGESTS_TIMEOUT))
             print(f"  {service}: image {image} on {spec['host']}; {HOLDER_HOST} may give it {spiffe_id}")
-            holder_image("add", spiffe_id, image, HEAL_TIMEOUT if installed else HOLDER_TIMEOUT["add"])
+            holder_image("add", spiffe_id, image, limit(HOLDER_TIMEOUT["add"]))
         except Stop as e:
             if not installed:
                 raise Stop(f"{e}; nothing minted, nothing started")
@@ -997,7 +1014,8 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
     def show_add() -> None:
         for service, spiffe_id in HOLDERS:
             print(f"4. {spec['host']}: {script} image-id {service}: the image id I of the SPIFFE holder {service}"
-                  + (" (a heal: only now, after a verify that passed)" if installed else ""))
+                  + (f" (a heal: only now, after a verify that passed; all holders together at most {HEAL_BUDGET} s)"
+                     if installed else ""))
             limit = HEAL_TIMEOUT if installed else HOLDER_TIMEOUT["add"]
             print(f"   {HOLDER_HOST}: {lock} add {spiffe_id} I (no token; at most {limit} s); a failure: "
                   + ("a WARNING" if installed else "exit 1, nothing minted"))

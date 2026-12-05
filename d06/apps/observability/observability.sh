@@ -4,8 +4,9 @@
 # observability.sh [switch ...], e.g. up|down|restart|verify|update|pull|images|logs|status;
 # switches can be combined. Loads ~/scripts/docker/common.env. From theOrg observability DEPLOY.md,
 # last read at main f7579118fdac5d90101a5ec6698200ae2c9d836f (README.md here says what asyla changed).
-# The images follow theOrg's `latest`; the deploy records the revision it runs (below). One is
-# pinned by digest instead, emporia-collector's (compose.yml, at that service, says why).
+# The images follow theOrg's `latest`; the deploy records the revision it runs (below). Pinned by
+# digest instead are those of emporia-collector and scrape-proxy (compose.yml, at emporia-collector,
+# says why).
 #
 # No secret is in any file or volume, here or on the host, on disk or in memory (asyla SEC-5 and
 # SEC-7; the operator, 2026-11-03: secrets live only in OpenBao). Nothing here writes a value
@@ -13,18 +14,18 @@
 # sends at use over SSH stdin (build_host.py, d06/host.toml):
 # - OBSERVABILITY_REGISTRY_PULL_TOKEN (pull_token_env), for the image pulls, answered by the
 #   credential helper beside this script under a throwaway DOCKER_CONFIG;
-# - ALERT_RELAY_, SCRAPE_PROXY_, LOKI_GATEWAY_, PROMETHEUS_WRITE_GATEWAY_ and
+# - ALERT_RELAY_, LOKI_GATEWAY_, PROMETHEUS_WRITE_GATEWAY_ and
 #   PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN (start_env_optional): each a
 #   single-use wrapping token that deploy_role.py mints from the observability-d06 token role.
 #   Its container unwraps it once at start and holds the real token in memory, so what Docker
 #   keeps in the container's config is spent. A wrapping token lapses 300 s after it is minted, so
 #   `up` never pulls while one is here (the deploy runs `images` first).
 # A tokened service starts only when its token is here; without it, it is left as it is (VAULT_READERS).
-# emporia-collector has no token: it signs in to OpenBao by its SPIFFE identity (asyla #1811), so
-# every `up` on d06 starts it when its image is here, by itself after the rest. Nothing waits for it;
-# when it does not work, `verify` fails, but not `up` and not a heal (SPIFFE_HOLDERS). The socket it
-# gets the identity over is in the external volume workload-identity-agent-socket, which that `up`
-# makes when it is absent (ensure_volume).
+# emporia-collector and scrape-proxy have no token: each signs in to OpenBao by its SPIFFE identity
+# (asyla #1811, #1835), so every `up` on d06 starts it when its image is here, by itself after the
+# rest. Nothing waits for it; when it does not work, `verify` fails, but not `up` and not a heal
+# (SPIFFE_HOLDERS). The socket it gets the identity over is in the external volume
+# workload-identity-agent-socket, which that `up` makes when it is absent (ensure_volume).
 # `image-id SERVICE` prints the id of the image that service's container runs from here: d05 lists it,
 # and SPIRE gives the identity to no other (deploy_role.py). No token, no pull.
 # Every `up` (and restart's, before its down) first makes the external networks
@@ -61,8 +62,8 @@ OBSERVABILITY_ROOT="$DOCKER_DL/Observability"
 # in the registry (`digests`): every image must name the same one, revision R, recorded in the
 # deploy's output and given to verify as OBSERVABILITY_REVISION. A pin by hand on this host:
 # OBSERVABILITY_TAG_OVERRIDE=<sha>; a pin through the deploy: a commit that sets the default below
-# to a theOrg sha whose images are published (README.md, Deploy). Neither moves emporia-collector's
-# image: its pin is in compose.yml, and it has its own revision.
+# to a theOrg sha whose images are published (README.md, Deploy). Neither moves an image
+# of SPIFFE_HOLDERS: its pin is in compose.yml, and it has its own revision.
 OBSERVABILITY_TAG="${OBSERVABILITY_TAG_OVERRIDE:-latest}"
 REGISTRY="gitea.asyla.org"
 # Already pulled for the stack, here and on a replica; also the throwaway container that sets the
@@ -83,9 +84,9 @@ REPLICA_SERVICES="loki prometheus prometheus-trends prometheus-ingest alertmanag
 # The services that read OpenBao in-process through the single-use wrapped token in the variable
 # token_var names. Each starts only when its token is here: started without one, it serves nothing
 # (loki-gateway would have no account), so `up --wait` would fail or the service would sit idle.
-# Without its token a service is left as it is, running or not. Not emporia-collector: it reads
-# OpenBao too, but by its SPIFFE identity.
-VAULT_READERS="alert-relay scrape-proxy loki-gateway prometheus-write-gateway pushgateway-gateway"
+# Without its token a service is left as it is, running or not. Not SPIFFE_HOLDERS (below):
+# they read OpenBao too, but by their SPIFFE identity.
+VAULT_READERS="alert-relay loki-gateway prometheus-write-gateway pushgateway-gateway"
 
 # The services that read OpenBao by their SPIFFE identity, with an image pinned by digest (as
 # deploy_role.py HOLDERS). Nothing else in the stack needs one, and `deploy_role.py --installed`,
@@ -93,7 +94,7 @@ VAULT_READERS="alert-relay scrape-proxy loki-gateway prometheus-write-gateway pu
 # fail because of one (asyla #1811). So `up` starts each by itself after the rest (start_holders),
 # and `verify` with OBSERVABILITY_HEAL=1 in the environment, which deploy_role.py sets with
 # --installed, only warns about one; without it, verify fails as for any other service.
-SPIFFE_HOLDERS="emporia-collector"
+SPIFFE_HOLDERS="emporia-collector scrape-proxy"
 
 # loki-gateway's accounts (theOrg's LOKI_GATEWAY_ACCOUNTS format: name:push or name:query,
 # comma-separated), in loki-clients.toml's order (name order, as theOrg's `loki_clients.py
@@ -255,7 +256,6 @@ is_heal() {
 token_var() {
   case "$1" in
     alert-relay) echo ALERT_RELAY_OPENBAO_WRAPPED_TOKEN ;;
-    scrape-proxy) echo SCRAPE_PROXY_OPENBAO_WRAPPED_TOKEN ;;
     loki-gateway) echo LOKI_GATEWAY_OPENBAO_WRAPPED_TOKEN ;;
     prometheus-write-gateway) echo PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN ;;
     pushgateway-gateway) echo PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN ;;
@@ -414,7 +414,7 @@ holder_images_ready() {
 }
 
 # Pull every theOrg image the stack names ($REGISTRY/theorg/...), so a newer `latest` replaces the
-# one here (never kept because it is present); one pinned by digest (emporia-collector's) only when
+# one here (never kept because it is present); one pinned by digest (SPIFFE_HOLDERS') only when
 # it is missing: it cannot change, and a registry that no longer has it must not stop a deploy. A
 # third-party image (pinned by version: pushgateway, cadvisor) also only when it is missing. Then
 # list them all: deploy_role.py's pull before it mints the wrapped tokens, and build_host.py's
@@ -534,19 +534,19 @@ ensure_networks() {
   done
 }
 
-# The external volume compose.yml gives emporia-collector: the directory with the socket of the
-# host's SPIRE agent, which the app workload-identity-agent owns and normally makes. Made here only
+# The external volume compose.yml gives each holder (SPIFFE_HOLDERS): the directory with the socket of
+# the host's SPIRE agent, which the app workload-identity-agent owns and normally makes. Made here only
 # when it is absent: a rebuilt d06 is not enrolled yet (a person approves that), so the agent's app
-# has started nothing and made no volume, and compose then refuses to start the collector. An empty
-# one is enough: the collector starts without a login and tries again, and the agent's app uses this
+# has started nothing and made no volume, and compose then refuses to start a holder. An empty
+# one is enough: a holder starts without a login and tries again, and the agent's app uses this
 # volume later (its compose warns that it did not make it). Serving host only: no replica service
-# mounts it. Never removed here. One that cannot be made stops only the collector.
+# mounts it. Never removed here. One that cannot be made stops only the holders.
 SOCKET_VOLUME="workload-identity-agent-socket"
 ensure_volume() {
   if docker volume inspect "$SOCKET_VOLUME" >/dev/null 2>&1; then return 0; fi
-  info "volume $SOCKET_VOLUME: creating (the app workload-identity-agent has not made it; emporia-collector has no login until that app's agent runs)"
+  info "volume $SOCKET_VOLUME: creating (the app workload-identity-agent has not made it; no login until that app's agent runs: $SPIFFE_HOLDERS)"
   docker volume create "$SOCKET_VOLUME" >/dev/null \
-    || warn "cannot create volume $SOCKET_VOLUME; emporia-collector cannot start without it"
+    || warn "cannot create volume $SOCKET_VOLUME; cannot start without it: $SPIFFE_HOLDERS"
 }
 
 # Each holder (SPIFFE_HOLDERS) by itself, after the rest of the stack: not waited for, and whatever
@@ -738,7 +738,8 @@ check_self_probes() {
 # exit 1. health is that scrape's outcome, which Prometheus also writes as up (1 when up). S: the
 # later .State.StartedAt of prometheus-1 and the job's service (STACK_JOBS; prometheus-1 alone for
 # a job not listed there). A listed job whose service is not expected here (a replica's, or a
-# tokened service never deployed: expected_services) is left out: its target cannot be up. The jobs
+# tokened service never deployed: expected_services) is left out: its target cannot be up. In a heal
+# the job of a holder (SPIFFE_HOLDERS) is left out too, up or down: a heal never fails for one. The jobs
 # of OTHER_STACK_JOBS must have a target at each instance listed for them and at no other, but
 # their health is another stack's: not judged.
 stack_targets() {
@@ -748,7 +749,7 @@ stack_targets() {
   base="$(started_at prometheus-1)" || return 1
   for entry in $STACK_JOBS; do
     job="${entry%%:*}"; svc="${entry#*:}"
-    if [[ "$expected" != *" $svc "* ]]; then args+=("$job=-"); continue; fi
+    if [[ "$expected" != *" $svc "* ]] || { is_heal && is_holder "$svc"; }; then args+=("$job=-"); continue; fi
     since="$(started_at prometheus-1 "$svc-1")" || return 1
     args+=("$job=$since")
   done
@@ -867,6 +868,23 @@ emporia_held() {
   echo "openbao_login=${login:-none} openbao_failure=${failure:-none} channel_info=${channels:-none}"
 }
 
+# scrape-proxy as "openbao_login=N home_assistant_up=N" ("none" for no such sample), from samples
+# taken after scrape-proxy-1 and the Prometheus that took them started. It serves /metrics before its
+# login and retries that forever (theOrg scrape-proxy/proxy.py and spiffe_identity.py at 40afd21), so
+# up{job="scrape-proxy"} 1 proves neither. The first is the operations Prometheus's
+# scrape_proxy_openbao_login_current{mode="spiffe"}: 0 until the first login by the SPIFFE identity,
+# then 1 while its lease runs; no series when the proxy does not sign in that way. The second is the
+# trends job it serves (theOrg trends/scrape/asyla-home-assistant.yml): it answers 503 while it cannot
+# read the Home Assistant token and 502 when Home Assistant refuses it, which Prometheus records as
+# up 0. The login alone says nothing about the role's policy, this does.
+scrape_proxy_held() {
+  local since login up
+  since="$(started_at scrape-proxy-1 prometheus-1)" || return 1
+  login="$(prom_values 9090 "sum$(fresh 'scrape_proxy_openbao_login_current{job="scrape-proxy",mode="spiffe"}' "$since")")" || return 1
+  up="$(trends_up asyla-home-assistant scrape-proxy-1)" || return 1
+  echo "openbao_login=${login:-none} home_assistant_up=${up:-none}"
+}
+
 # alert-relay's alert_relay_secret_present for the secrets "$@", as "secret=value ..." (sorted),
 # from its own metrics on 127.0.0.1:9111 (theOrg alert-relay/relay.py; compose.yml publishes it
 # there). The running relay's own gauges: it reads each secret once at start, so the reading is of
@@ -957,23 +975,19 @@ wait_reading() {
   done
 }
 
-# That scrape-proxy and alert-relay, each when its container exists (it may not be deployed, and a
-# replica has none), read their secrets (scrape-proxy: and used them, from samples taken after it
-# and the trends Prometheus started), not only that they are healthy. The gateways' are
-# check_gateway's, emporia-collector's check_emporia's:
-# - scrape-proxy: the trends job it serves (theOrg trends/scrape/asyla-home-assistant.yml) reads
-#   up 1. It answers 503 without its vault token and 502 when Home Assistant refuses the token,
-#   which Prometheus records as up 0 (theOrg scrape-proxy/proxy.py);
-# - alert-relay: alert_relay_secret_present (its own metrics, live) 1 for the delivery check's ping
-#   URL, the Vikunja token (vikunja_token: ALERT_RELAY_VIKUNJA_KV in compose.yml) and the Loki
-#   query password (loki_password: ALERT_RELAY_LOKI_KV; without it the relay fetches no log
-#   lines), for its SMTP login with ALERT_EMAIL_TO set and for the Watchdog's ping URL with
-#   ALERT_WATCHDOG_PING set. relay_held sorts the reading (Python's sorted), so want is sorted the
-#   same way (C collation): vikunja_token comes after smtp_username. That the token reads project
-#   170 (the ALERT_PROJECTS default) and the check took a ping is check_delivery's; that a logql
-#   query returns lines is alert-test's.
-# The first scrape comes within a minute (scrape_interval 60s): one wait of VERIFY_WAIT_S for all,
-# and at least SCRAPE_GRACE_S for each.
+# That alert-relay, when its container exists (it may not be deployed, and a replica has none), read
+# its secrets, not only that it is healthy. The gateways' are check_gateway's, emporia-collector's
+# check_emporia's and scrape-proxy's check_scrape_proxy's. alert_relay_secret_present (its own metrics,
+# live) is 1 for the delivery check's ping URL, the Vikunja token (vikunja_token:
+# ALERT_RELAY_VIKUNJA_KV in compose.yml) and the Loki query password (loki_password:
+# ALERT_RELAY_LOKI_KV; without it the relay fetches no log lines), for its SMTP login with
+# ALERT_EMAIL_TO set and for the Watchdog's ping URL with ALERT_WATCHDOG_PING set. relay_held sorts
+# the reading (Python's sorted), so want is sorted the same way (C collation): vikunja_token comes
+# after smtp_username. That the token reads project 170 (the ALERT_PROJECTS default) and the check
+# took a ping is check_delivery's; that a logql query returns lines is alert-test's.
+# It starts the one wait of VERIFY_WAIT_S (TOKENED_DEADLINE) that it shares with check_emporia and
+# check_scrape_proxy, whose first scrapes come within a minute (scrape_interval 60s); each has at
+# least SCRAPE_GRACE_S.
 check_tokened() {
   local rc=0 names="delivery_ping_url loki_password vikunja_token" want
   if [ -n "$ALERT_EMAIL_TO" ]; then names="$names smtp_password smtp_username"; fi
@@ -982,13 +996,6 @@ check_tokened() {
   want="$(printf '%s=1\n' $names | LC_ALL=C sort | tr '\n' ' ')"
   want="${want% }"
   TOKENED_DEADLINE=$(( $(date +%s) + VERIFY_WAIT_S ))
-  if [ "$(service_state scrape-proxy)" != missing ]; then
-    if wait_reading 1 trends_up asyla-home-assistant scrape-proxy-1; then
-      info "scrape-proxy: trends up{job=\"asyla-home-assistant\"} 1, scraped after it started (Home Assistant took the token it read)"
-    else
-      echo "[ERROR] scrape-proxy: trends up{job=\"asyla-home-assistant\"} scraped after it started reads '${GOT:-nothing}', not 1" >&2; rc=1
-    fi
-  fi
   if [ "$(service_state alert-relay)" != missing ]; then
     # shellcheck disable=SC2086 # one word per secret
     if wait_reading "$want" relay_held $names; then
@@ -1004,7 +1011,7 @@ check_tokened() {
 # start_holders could not recreate one, the old container still runs and passes every other check, and
 # deploy_role.py would then take the running image off d05's list. The reference has the digest, so
 # equal means the pin. Settings are not compared: a container from before the SPIFFE sign-in shows in
-# check_emporia (no login in that mode). In a heal a warning.
+# check_emporia and check_scrape_proxy (no login in that mode). In a heal a warning.
 check_holder_images() {
   local svc want got rc=0
   if is_replica; then return 0; fi
@@ -1042,6 +1049,25 @@ check_emporia() {
     return 1
   fi
   info "emporia-collector: trends $GOT, scraped after it started (signed in by SPIFFE, OpenBao read, Emporia login, channels)"
+}
+
+# That scrape-proxy, when its container exists (a replica has none), signed in to OpenBao by its SPIFFE
+# identity and that Home Assistant takes the token it read there (scrape_proxy_held). Last, with the
+# same wait, and in a heal one reading and a warning, as check_emporia.
+check_scrape_proxy() {
+  local want="openbao_login=1 home_assistant_up=1"
+  if [ "$(service_state scrape-proxy)" = missing ]; then return 0; fi
+  if is_heal; then
+    GOT="$(scrape_proxy_held 2>/dev/null)" || GOT=""
+    if [ "$GOT" != "$want" ]; then
+      warn "scrape-proxy: scraped after it started reads '${GOT:-nothing}', not (yet) $want (a heal does not fail for it)"
+      return 0
+    fi
+  elif ! wait_reading "$want" scrape_proxy_held; then
+    echo "[ERROR] scrape-proxy: scraped after it started reads '${GOT:-nothing}', not $want" >&2
+    return 1
+  fi
+  info "scrape-proxy: $GOT, scraped after it started (signed in by SPIFFE, OpenBao read, Home Assistant took the token)"
 }
 
 # The Watchdog's dead-man ping (theOrg DEPLOY.md, "Watching the watcher"), where alert-relay runs
@@ -1217,9 +1243,9 @@ check_gateway() {
 # Vector), the secrets read from OpenBao (check_tokened), each gateway's open /ready and its
 # refusal of a request with no account (check_gateway), the
 # Watchdog's ping (check_watchdog), alert-relay's Vikunja self-test and delivery ping
-# (check_delivery), emporia-collector's image (check_holder_images) and its login (check_emporia). In a
-# heal (OBSERVABILITY_HEAL=1) a holder that does not work is only a warning (SPIFFE_HOLDERS). The pieces
-# that are off (compose.yml's header) have nothing to check.
+# (check_delivery), each holder's image (check_holder_images) and what it read with its login
+# (check_emporia, check_scrape_proxy). In a heal (OBSERVABILITY_HEAL=1) a holder that does not work is
+# only a warning (SPIFFE_HOLDERS). The pieces that are off (compose.yml's header) have nothing to check.
 do_verify() {
   local rc=0 svc state n body off good=""
   if [[ "${OBSERVABILITY_REVISION:-}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -1284,6 +1310,7 @@ do_verify() {
   check_delivery || rc=1
   check_holder_images || rc=1
   check_emporia || rc=1
+  check_scrape_proxy || rc=1
 
   if [ "$rc" -eq 0 ]; then info "verify OK"; else echo "[ERROR] verify failed" >&2; fi
   return "$rc"
@@ -1547,8 +1574,8 @@ usage() {
   echo "             Prometheus on ingest, docker-state-exporter, trends retention, the blackbox" >&2
   echo "             self-probes, every operations Prometheus target up (ingest-federate too; chat-api" >&2
   echo "             only present), theOrg's chat-api rule group loaded," >&2
-  echo "             Vector's container logs in Loki, the secrets read from OpenBao (by" >&2
-  echo "             emporia-collector with its SPIFFE identity, on the image compose.yml names), each" >&2
+  echo "             Vector's container logs in Loki, the secrets read from OpenBao (with its SPIFFE" >&2
+  echo "             identity, on the image compose.yml names, by each of $SPIFFE_HOLDERS), each" >&2
   echo "             gateway's /ready 200 and its 401 with no account, the Watchdog's" >&2
   echo "             healthchecks.io ping, and" >&2
   echo "             alert-relay's Vikunja self-test and delivery check ping. With OBSERVABILITY_HEAL=1" >&2

@@ -5,7 +5,7 @@
 # f7579118fdac5d90101a5ec6698200ae2c9d836f (#327; design 4 since #311; DEPLOY.md at that sha),
 # and compose.cadvisor.yml at 7c200a7 (observability#395; theOrg #1669, asyla #1694).
 # The images follow theOrg's `latest`; the revision is read from the images' provenance at deploy.
-# One is pinned instead, emporia-collector's (its service below says why).
+# Pinned instead are those of emporia-collector and scrape-proxy (at emporia-collector below: why).
 # Project, container names, volume names and the network are theOrg's. asyla's choices:
 # - the Docker-socket, blackbox and cAdvisor pieces are folded in; credential-probe and the Ollama
 #   log are not here. MONITOR_THEORG is on (theOrg's rules, on the Mini's series federated from
@@ -34,22 +34,23 @@
 #   here as the other pieces are; the pushgateway's 127.0.0.1:9091 publish is dropped (nothing on
 #   d06 used it);
 # - no build sections: theOrg's published images of OBSERVABILITY_TAG (observability.sh: latest),
-#   and emporia-collector's pinned one;
+#   and the pinned ones of emporia-collector and scrape-proxy;
 # - no port on every address: every port on 127.0.0.1 only (Alertmanager on 9093,
 #   docker-state-exporter on 9099); the pushgateway has none (nothing on d06 pushes to it);
 # - Loki, the three Prometheus and Alertmanager keep their data on d06's local data disk, as named
 #   volumes bound to OBSERVABILITY_ROOT (theOrg decision asyla-network-monitoring §8: never NFS);
 # - no secret is in any file, volume or container environment (asyla SEC-5 and SEC-7; the
-#   operator, 2026-11-03: secrets live only in OpenBao). alert-relay, scrape-proxy and the three
+#   operator, 2026-11-03: secrets live only in OpenBao). alert-relay and the three
 #   gateways each read theirs from OpenBao in-process with their own token:
 #   deploy_role.py (beside this file) mints it from the observability-d06 token role and passes it
 #   response-wrapped, single use, in <NAME>_OPENBAO_WRAPPED_TOKEN. Each container spends it at
 #   start, so what Docker keeps is a spent wrapping token. The *_KV settings name asyla's records
 #   (the role's policies, secrets-vault policies/hubs.toml). A tokened service starts only with its
 #   token (observability.sh); after a reboot or a Docker restart it loops until the next deploy;
-# - emporia-collector reads its login from OpenBao in-process too, but signs in by its SPIFFE
-#   identity, with no token (asyla #1811; theOrg compose.emporia-spiffe.yml at 1901222, folded in).
-#   So it comes back by itself after a reboot.
+# - emporia-collector and scrape-proxy read theirs from OpenBao in-process too, but sign in by their
+#   SPIFFE identity, with no token (asyla #1811, #1835; theOrg compose.emporia-spiffe.yml at 1901222
+#   and compose.scrape-proxy-spiffe.yml at 40afd21, folded in). So they come back by themselves after
+#   a reboot.
 #
 # On: alert tasks (alert-relay files each alert as a task in Vikunja project 170, asyla's child of
 # theOrg's Alerts project, or 169, theOrg's, for an alert whose alert_repo names theOrg;
@@ -482,8 +483,9 @@ services:
   # The image is pinned to one build, not `latest`: SPIRE gives the identity only to the image id
   # that d05 lists (d05/apps/workload-identity, image-digests.json), so a `latest` that moved by
   # itself would lose its login. Docker reads the digest only; the tag names theOrg's commit, which
-  # deploy_role.py compares with the image's provenance. This line is the only place the pin is
-  # written. A new version is a commit here (README.md).
+  # deploy_role.py compares with the image's provenance. The `image:` line is the only place a pin is
+  # written. A new version is a commit here (README.md). The same holds for every service here that
+  # signs in by its SPIFFE identity.
   emporia-collector:
     image: gitea.asyla.org/theorg/observability-emporia-collector:19012224e30a1cfa1b53fc42c1d21d95f23e07cf@sha256:b2a8b053facbf210d39405b54febbc0b64528ba9424caac6273fb49aa7e9a741
     container_name: emporia-collector-1
@@ -516,14 +518,23 @@ services:
   # is in a file (scrape-proxy/proxy.py). It reads the token from OpenBao in-process:
   # HOME_ASSISTANT_TOKEN_KV is a plain path, the field HOME_ASSISTANT_TOKEN_FIELD (default value).
   # Port 9119 is not published: only observability-net reaches it.
+  # It signs in by its SPIFFE identity (theOrg compose.scrape-proxy-spiffe.yml at 40afd21; asyla
+  # #1835). What emporia-collector's comment says of that holds here too: the socket, the start, the
+  # pin, and no OPENBAO_WRAPPED_TOKEN (with both the proxy exits 2). After a start it answers 503 for
+  # Home Assistant until its login; once it has read the token, it needs no login for that.
   scrape-proxy:
-    image: gitea.asyla.org/theorg/observability-scrape-proxy:${OBSERVABILITY_TAG:?}
+    image: gitea.asyla.org/theorg/observability-scrape-proxy:40afd21b0975e66b9ed69ca3b35c682a77c776db@sha256:519512161804631b916b85b530ad993ce87f7c4c8243d41c158a230a84c309e8
     container_name: scrape-proxy-1
     environment:
-      OPENBAO_WRAPPED_TOKEN: ${SCRAPE_PROXY_OPENBAO_WRAPPED_TOKEN:-}
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
+      OPENBAO_IDENTITY: spiffe
+      # d05/apps/workload-identity/hostid/spiffe-roles.json, this service's role.
+      OPENBAO_SPIFFE_ROLE: spiffe-observability-scrape-proxy
       HOME_ASSISTANT_URL: ${HOME_ASSISTANT_URL:?}
       HOME_ASSISTANT_TOKEN_KV: secret/hubs/asyla/home-assistant-prometheus-token
+    volumes:
+      # The directory, not the socket: the agent replaces api.sock whenever it starts.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
     read_only: true
     cap_drop:
       - ALL
