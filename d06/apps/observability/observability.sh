@@ -94,7 +94,8 @@ VAULT_READERS="alert-relay prometheus-write-gateway pushgateway-gateway"
 # fail because of one (asyla #1811). So `up` starts each by itself after the rest (start_holders),
 # and `verify` with OBSERVABILITY_HEAL=1 in the environment, which deploy_role.py sets with
 # --installed, only warns about one; without it, verify fails as for any other service.
-SPIFFE_HOLDERS="emporia-collector scrape-proxy loki-gateway"
+# loki-gateway first: the others are started after it, and what they wait for does not delay it.
+SPIFFE_HOLDERS="loki-gateway emporia-collector scrape-proxy"
 
 # loki-gateway's accounts (theOrg's LOKI_GATEWAY_ACCOUNTS format: name:push or name:query,
 # comma-separated), in loki-clients.toml's order (name order, as theOrg's `loki_clients.py

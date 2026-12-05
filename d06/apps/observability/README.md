@@ -192,6 +192,19 @@ value. `--dry-run` prints the plan and contacts nothing.
 In another order the gateway starts with an account that it cannot read. Then it waits at its start and tries again every 2.5 to 5 minutes.
 Until it can read every account, every push and query through `loki.asyla.org` fails, not only those of the new account.
 
+**Removing an account of loki-gateway**, in this order:
+
+1. Take it out of `loki-clients.toml` and `LOKI_GATEWAY_ACCOUNTS`. Merge, install the scripts on d06 and deploy. The scripts matter: the
+   names come from d06's own `observability.sh`, and a deploy does not notice an old one.
+2. On d06, this must not list the account any more (it prints names, no password):
+
+   ```sh
+   docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' loki-gateway-1 | grep '^LOKI_GATEWAY_ACCOUNTS='
+   ```
+
+3. Only then theOrg takes the record out of the policy, and the record can be deleted. Done earlier, the running gateway shows nothing,
+   but at its next start it waits for an account that it cannot read, and `loki.asyla.org` stops.
+
 **After a change of a record or of that policy**, on d06: `docker restart loki-gateway-1`, then `observability.sh verify`. Until the
 restart the gateway goes on with the accounts that it has read. So while it runs, it does not show that the policy is wrong.
 

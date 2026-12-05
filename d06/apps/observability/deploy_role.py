@@ -201,10 +201,11 @@ VERIFY_TIMEOUT = 1800   # s: verify waits up to VERIFY_WAIT_S (300 s) per wait, 
 # The services that sign in to OpenBao by their SPIFFE identity (no wrapped token, so no IDENTITIES
 # line), each with the SPIFFE id secrets-vault gives it: the same as in hostid/spiffe-roles.json on
 # HOLDER_HOST, whose SPIRE gives the identity only to the images listed there (steps 4 and 8).
+# loki-gateway first: in a heal they share HEAL_BUDGET, and it matters most.
 HOLDERS = [
+    ("loki-gateway", "spiffe://theorg.asyla.org/d06/observability/loki-gateway"),
     ("emporia-collector", "spiffe://theorg.asyla.org/d06/observability/emporia-collector"),
     ("scrape-proxy", "spiffe://theorg.asyla.org/d06/observability/scrape-proxy"),
-    ("loki-gateway", "spiffe://theorg.asyla.org/d06/observability/loki-gateway"),
 ]
 HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # d05's `holder-image` first waits for the app's lock (a run of the host certificate's timer holds it
