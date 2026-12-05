@@ -8,16 +8,15 @@ the workstation, from ~/local/asyla (the values come from the credentials capabi
 
 For a new pin (compose.yml's mail-relay image; README.md, Mail relay) or the first move, the one
 command is deploy: add, the deploy, only. Its names are d06/host.toml [[app]] communications
-pull_token_env and start_env, then the start_env_optional names (optional: each is passed when the
-capability has it, and the deploy runs without it):
+pull_token_env and start_env. Add a start_env_optional pair (the Staff workers' NATS users) only once
+its OpenBao record exists: credentials.py exec refuses a name whose record is missing, and none of
+the four existed on 2026-12-05 (asyla #1861), when d06's NATS users.conf named webhook-mq
+alone. The command:
 
     cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN \\
         COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD \\
         COMMS_CHAT_API_TOKEN COMMS_VIKUNJA_WEBHOOK_SECRET COMMS_CHAT_OIDC_CLIENT_SECRET \\
-        COMMS_MQ_USER_STAFF_WORKER_1_USERNAME COMMS_MQ_USER_STAFF_WORKER_1_PASSWORD \\
-        COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_USERNAME COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_PASSWORD \\
-        COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_USERNAME COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_PASSWORD \\
-        COMMS_MQ_USER_STAFF_QA_1_USERNAME COMMS_MQ_USER_STAFF_QA_1_PASSWORD -- \\
+        -- \\
         python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py deploy [--dry-run]
 
 add and only stay for a step-by-step run (add needs only the pull token, only needs no value):
