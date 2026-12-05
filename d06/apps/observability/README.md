@@ -473,7 +473,7 @@ monitor: its `[[status]]` entry `alert-path-drill-d06` (`mail = true`) reads
 
 `theorg/alert_path_drill.sh` is theOrg observability's `scripts/alert_path_drill.sh`, vendored
 byte-identical: `alert_path_drill.sh` is theOrg's blob `6b4d23f8fd2e59aee1c5502d5c7fe7dda5e33eaf`
-(PR 403 head addb8b9; compare `git hash-object` with `git rev-parse <commit>:scripts/alert_path_drill.sh`
+(PR 403's merge commit 3572ad8b14ca020ecf8eace649e9b1b4027a7585, the same blob as its head addb8b9; compare `git hash-object` with `git rev-parse <commit>:scripts/alert_path_drill.sh`
 in theOrg observability). Its header is the manual. Update it only by copying a later theOrg commit's
 file whole, with the blob here; `bash scripts/tests/test_d06_alert_path_drill.sh` checks both.
 
