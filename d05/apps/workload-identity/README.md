@@ -138,7 +138,8 @@ A holder is a container that may have an identity. theOrg says which, in secrets
 - **The image.** `/mnt/docker/WorkloadIdentity/hostid/image-digests.json` maps an identity to the ids of the images it may have, as
   `docker image inspect -f '{{.Id}}' IMAGE` prints them on the holder's host. **The script that updates a holder changes this file on d05, and nobody
   else does**: `holder-image add` with the new image, then it updates the holder, then `holder-image only`, which takes the old one out. For
-  `emporia-collector` that is d06's observability `deploy_role.py`. The holder's host has a new entry some 10 s after SPIRE's server.
+  `emporia-collector` that is d06's observability `deploy_role.py`; for `mail-relay`, d06's communications `relay_holder.py`
+  (asyla #1861). The holder's host has a new entry some 10 s after SPIRE's server.
   A holder's first image in the file shuts out every other image, the running one too. `up` writes the file only if it is
   missing, because the repo's empty table would take the check off every holder. `status` says when the two differ, which is normal.
   A holder that is not in the file gets its identity by its compose labels alone. One that follows `latest` cannot be in it: pin it by digest first.
@@ -146,8 +147,8 @@ A holder is a container that may have an identity. theOrg says which, in secrets
 
 `alert-relay` and `mail-relay` deliver the alerts about this stack (DEPLOY.md, "Holders"), so each moves only after an alert
 path that needs no OpenBao has been shown to work with d06's identity gone: d03's monitor of the status entry
-`alert-path-drill-d06`, drilled by `d06/apps/observability/theorg/alert_path_drill.sh` (asyla #1849). `alert-relay` moves
-after that drill has passed (asyla #1849, part 2); `mail-relay` has not moved.
+`alert-path-drill-d06`, drilled by `d06/apps/observability/theorg/alert_path_drill.sh` (asyla #1849). That drill passed on
+2026-12-05; `alert-relay` moves with asyla #1849 (part 2), and `mail-relay` after it, with asyla #1861.
 
 ## A new pin
 

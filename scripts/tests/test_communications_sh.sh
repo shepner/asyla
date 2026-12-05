@@ -10,10 +10,14 @@
 # and as a tar, mirrored owner-only and never restored; a bad STATUS, a bad sha256, no
 # public.messages and a symlink member refused; an existing mirror refused unless IMPORT_FORCE=1.
 # Then import_from_host.sh's argument handling and its ssh calls, against an ssh stub. Last, the
-# mail relay (asyla #657): started last with no --wait, its compose service (no token, no TLS or
-# key mount, 2587 on 10.0.0.65 only, 9117 never published), the root pin agreeing three ways,
-# relay-status's word for stubbed docker output, relay-arm's stdin reaching arm.py as uid 10002,
-# verify's relay check, and a bad root stopping up and restart before compose. Last, verify's
+# mail relay (asyla #657; by its SPIFFE identity since asyla #1861): started once, last, with
+# --wait, its socket volume made only when absent (a failed create or a failed wait fails up), its
+# compose service (no token, broker port or token role; the SPIFFE settings; its image pinned by
+# digest at theOrg 6ff1842a; the root file and the agent's socket directory as its only mounts, the
+# volume external; 2587 on 10.0.0.65 only, 9117 never published), no COMMS_RELAY_TAG left, the root
+# pin agreeing three ways, relay-status's word for stubbed docker output and relay-arm's stdin
+# reaching arm.py as uid 10002 (both kept for the back-out), `image-id`, verify's relay check
+# (image, login gauge, probe), and a bad root stopping up and restart before compose. Last, verify's
 # chat sign-in checks: /health's "oidc" and the issuer's discovery read from inside chat-api.
 # Nothing here reaches a registry, the vault or a host; every value is a random stand-in made at run time.
 # Run: bash scripts/tests/test_communications_sh.sh
@@ -36,6 +40,9 @@ cp "$REPO"/d06/apps/communications/{compose.yml,compose.no-ticketing.yml,docker-
 cp -R "$REPO/d06/apps/communications/theorg" "$T/app/"
 cp "${COMMUNICATIONS_SH:-$REPO/d06/apps/communications/communications.sh}" "$T/app/communications.sh"
 USERS="$T/dl/Communications/nats-runtime/users.conf"
+# The mail relay's image as the real compose.yml pins it: what the docker stub's `compose config`
+# names for mail-relay in every run below (STUB_COMPOSE_RELAY_IMAGE).
+RELAY_IMG="$(awk '/^  mail-relay:$/{f=1;next} f && /^  [a-z]/{exit} f && /^    image: /{print $2; exit}' "$REPO/d06/apps/communications/compose.yml")"
 
 # The bash the cases run (env -i PATH below has none in $T/bin). backup_lib's _backup_lock needs
 # bash 4.1 (exec {fd}>) and flock; macOS has bash 3.2 and no flock, so there it is a no-op.
@@ -63,6 +70,17 @@ if [ "$1" = compose ]; then
 fi
 case "$*" in
   *"config --images"*) echo "img:1" ;;
+  # The relay's image and start (asyla #1861): compose's resolved config names
+  # STUB_COMPOSE_RELAY_IMAGE (the real compose.yml's pin) for mail-relay; that image's local id is
+  # STUB_IMAGE_ID (exit STUB_IMAGE_RC); the container's Config.Image is STUB_RELAY_IMAGE; the
+  # socket volume is absent when STUB_NO_VOLUME, and its create exits STUB_VOLUME_CREATE_RC; the
+  # relay's waited start exits STUB_RELAY_UP_RC.
+  "compose "*" config --format json") printf '{"services":{"mail-relay":{"image":"%s"}}}\n' "${STUB_COMPOSE_RELAY_IMAGE:-}" ;;
+  "image inspect -f {{.Id}} "*) echo "${STUB_IMAGE_ID:-}"; exit "${STUB_IMAGE_RC:-0}" ;;
+  "inspect -f {{.Config.Image}} "*) echo "${STUB_RELAY_IMAGE:-}" ;;
+  "volume inspect workload-identity-agent-socket") [ -z "${STUB_NO_VOLUME:-}" ] ;;
+  "volume create workload-identity-agent-socket") exit "${STUB_VOLUME_CREATE_RC:-0}" ;;
+  "compose "*" up -d --wait --wait-timeout "*" mail-relay") exit "${STUB_RELAY_UP_RC:-0}" ;;
   "image inspect"*) exit 0 ;;
   "network inspect ticketing_net"*) [ -z "${STUB_NO_TICKETING:-}" ] ;;
   "network inspect docker-ro"*) [ -z "${STUB_NO_OBS:-}" ] && [ -z "${STUB_NO_DOCKER_RO:-}" ] ;;
@@ -90,7 +108,8 @@ case "$*" in
 esac
 EOF
 # curl (verify only): chat-api's /health answers STUB_CHAT_HEALTH, nats's /healthz
-# STUB_NATS_HEALTHZ; unset, or any other URL, is a refused connection (exit 7). -o drops the body.
+# STUB_NATS_HEALTHZ, the relay's /metrics STUB_RELAY_METRICS; unset, or any other URL, is a
+# refused connection (exit 7). -o drops the body.
 cat > "$T/bin/curl" <<'EOF'
 #!/bin/bash
 out=""; url=""
@@ -101,6 +120,7 @@ done
 case "$url" in
   */health) [ -n "${STUB_CHAT_HEALTH+x}" ] || exit 7; body="$STUB_CHAT_HEALTH" ;;
   */healthz) [ -n "${STUB_NATS_HEALTHZ+x}" ] || exit 7; body="$STUB_NATS_HEALTHZ" ;;
+  */metrics) [ -n "${STUB_RELAY_METRICS+x}" ] || exit 7; body="$STUB_RELAY_METRICS" ;;
   *) exit 7 ;;
 esac
 if [ -z "$out" ]; then printf '%s\n' "$body"; fi
@@ -148,8 +168,8 @@ START6=("${START5[@]}" COMMS_CHAT_OIDC_CLIENT_SECRET="$V_OIDC")
 run_up() {
   local rc
   : > "$T/log"
-  OUT="$(env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" "$@" \
-    bash "$T/app/communications.sh" "${CS_CMD:-up}" 2>&1)"
+  OUT="$(env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" \
+    STUB_COMPOSE_RELAY_IMAGE="$RELAY_IMG" "$@" bash "$T/app/communications.sh" "${CS_CMD:-up}" 2>&1)"
   rc=$?
   LOG="$(cat "$T/log")"
   return "$rc"
@@ -282,7 +302,7 @@ run_cs() {
   shift
   : > "$T/log"
   OUT="$(env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" \
-    ${envs[@]+"${envs[@]}"} bash "$T/app/communications.sh" "$@" 2>&1)"
+    STUB_COMPOSE_RELAY_IMAGE="$RELAY_IMG" ${envs[@]+"${envs[@]}"} bash "$T/app/communications.sh" "$@" 2>&1)"
   rc=$?
   LOG="$(cat "$T/log")"
   return "$rc"
@@ -440,40 +460,88 @@ if [ "$refused" = 0 ] && has "$OUT" "exactly one"; then
   ok "import_from_host.sh refuses a bad volume name or image, both modes, and neither, before any ssh"
 else bad "import_from_host.sh refuses a bad volume name or image, both modes, and neither" "$OUT"; fi
 
-# --- the mail relay (asyla #657) ---------------------------------------------------------------
+# --- the mail relay (asyla #657; by its SPIFFE identity, asyla #1861) -------------------------
 CS_SRC="$REPO/d06/apps/communications/communications.sh"
 [ -n "${COMMUNICATIONS_SH:-}" ] && CS_SRC="$COMMUNICATIONS_SH"
 APP_SRC="$REPO/d06/apps/communications"
 # The mail-relay service's block of compose.yml, comments dropped.
 RELAY_BLOCK="$(awk '/^  mail-relay:$/{f=1;print;next} f && /^  [a-z]|^[a-z]/{f=0} f' "$APP_SRC/compose.yml" | grep -vE '^ *#')"
+RELAY_PIN="6ff1842a27931ec34c30abda10803643d984a18c"
+SOCK_VOL="workload-identity-agent-socket"
+# The line number in LOG of the first line holding $1 (empty when none).
+log_line() { grep -nF -- "$1" <<< "$LOG" | head -n 1 | cut -d: -f1; }
 
-# R1. up starts the relay last, once, with no --wait; the script names no --wait for it either.
+# R1. up starts the relay once, last, with --wait (it signs in by its SPIFFE identity, so it is
+# waited for as the rest); the socket volume is checked before, and made only when absent.
 if run_up "${START6[@]}"; then
   relay_up="$(grep -E ' mail-relay$' <<< "$LOG")"
-  if [ "$(grep -c . <<< "$relay_up")" = 1 ] && grep -qE '^docker compose (-f [^ ]+ )+up -d mail-relay$' <<< "$relay_up" \
-      && [ "$(tail -n 1 <<< "$(grep -E '^docker compose ' <<< "$LOG")")" = "$relay_up" ] \
-      && ! grep -E -- '--wait' "$CS_SRC" | grep -qE 'RELAY_SERVICE|mail-relay'; then
-    ok "up starts mail-relay once, last, with no --wait"
-  else bad "up starts mail-relay once, last, with no --wait" "$relay_up"; fi
+  if [ "$(grep -c . <<< "$relay_up")" = 1 ] \
+      && grep -qE '^docker compose (-f [^ ]+ )+up -d --wait --wait-timeout [0-9]+ mail-relay$' <<< "$relay_up" \
+      && [ "$(tail -n 1 <<< "$(grep -E '^docker compose ' <<< "$LOG")")" = "$relay_up" ]; then
+    ok "up starts mail-relay once, last, with --wait"
+  else bad "up starts mail-relay once, last, with --wait" "$relay_up"; fi
+  vi="$(log_line "docker volume inspect $SOCK_VOL")"; ru="$(log_line "$relay_up")"
+  if [ -n "$vi" ] && [ -n "$ru" ] && [ "$vi" -lt "$ru" ] && ! has "$LOG" "docker volume create"; then
+    ok "up checks the socket volume before the relay and leaves an existing one as it is"
+  else bad "up checks the socket volume before the relay and leaves an existing one as it is" "$LOG"; fi
   placed="$T/dl/Communications/mail-relay-ca/root_ca.crt"
   if cmp -s "$placed" "$APP_SRC/theorg-v2-root.crt" && [ "$(mode "$placed")" = "-rw-r--r--" ]; then
     ok "up places the committed root at mail-relay-ca/root_ca.crt, 0644"
   else bad "up places the committed root at mail-relay-ca/root_ca.crt, 0644" "$(mode "$placed" 2>&1)"; fi
 else bad "up with the six values starts the relay" "$OUT"; fi
+if run_up "${START6[@]}" STUB_NO_VOLUME=1; then
+  vc="$(log_line "docker volume create $SOCK_VOL")"; ru="$(grep -nE ' mail-relay$' <<< "$LOG" | head -n 1 | cut -d: -f1)"
+  if [ -n "$vc" ] && [ -n "$ru" ] && [ "$vc" -lt "$ru" ] && has "$OUT" "[INFO] volume $SOCK_VOL: creating"; then
+    ok "up makes an absent socket volume, then starts the relay"
+  else bad "up makes an absent socket volume, then starts the relay" "$OUT / $LOG"; fi
+else bad "up with no socket volume makes it and starts the relay" "$OUT"; fi
+if run_up "${START6[@]}" STUB_NO_VOLUME=1 STUB_VOLUME_CREATE_RC=1; then
+  bad "up fails when the socket volume cannot be made" "$OUT"
+elif has "$OUT" "[ERROR] cannot create volume $SOCK_VOL" && ! grep -qE ' mail-relay$' <<< "$LOG"; then
+  ok "up fails with an [ERROR] when the socket volume cannot be made, before the relay's start"
+else bad "up fails with an [ERROR] when the socket volume cannot be made, before the relay's start" "$OUT / $LOG"; fi
+if run_up "${START6[@]}" STUB_RELAY_UP_RC=1; then
+  bad "up fails when the relay does not turn healthy" "$OUT"
+elif has "$OUT" "[ERROR] mail-relay did not turn healthy" && has "$OUT" "SPIRE agent"; then
+  ok "up fails with an [ERROR] naming the SPIRE agent when the relay does not turn healthy"
+else bad "up fails with an [ERROR] naming the SPIRE agent when the relay does not turn healthy" "$OUT"; fi
 
-# R2. The compose service: no token variable or value, no TLS or key mount, the root file only,
+# R2. The compose service: no token variable or value, broker port or token role; the SPIFFE
+# settings; the image pinned by digest at 6ff1842a (kept on gitea by gitea.sh's keep pattern);
+# COMMS_ROOT its only variable; the root file and the agent's socket directory, read-only, its only
+# mounts (no TLS or key); the volume external; the project named communications (SPIRE's selector);
 # restart unless-stopped, 2587 on 10.0.0.65 only, 9116 on loopback only, 9117 never published.
-tok="$(grep -iE 'token' <<< "$RELAY_BLOCK" | grep -vF 'MAIL_RELAY_TOKEN_ROLE=communications-d06')"
+tok="$(grep -iE 'token|broker' <<< "$RELAY_BLOCK")"
 vars="$(grep -oE '\$\{[A-Z_]+' <<< "$RELAY_BLOCK" | sort -u | tr '\n' ' ')"
 vols="$(awk '/^    volumes:/{f=1;next} f && /^    [a-z]/{f=0} f' <<< "$RELAY_BLOCK")"
 ports="$(awk '/^    ports:/{f=1;next} f && /^    [a-z]/{f=0} f' <<< "$RELAY_BLOCK" | tr -d ' ')"
-if [ -z "$tok" ] && [ "$vars" = '${COMMS_REGISTRY ${COMMS_RELAY_TAG ${COMMS_ROOT ' ]; then
-  ok "mail-relay: no token in its environment (MAIL_RELAY_TOKEN_ROLE only), no secret variable"
-else bad "mail-relay: no token in its environment, no secret variable" "$tok / $vars"; fi
-if [ "$vols" = '      - ${COMMS_ROOT:?}/mail-relay-ca/root_ca.crt:/etc/mail-relay/ca/root_ca.crt:ro' ] \
+img="$(sed -n 's/^    image: //p' <<< "$RELAY_BLOCK")"
+top_vols="$(awk '/^volumes:$/{f=1;next} f && /^[a-z]/{f=0} f' "$APP_SRC/compose.yml" | grep -vE '^ *#')"
+if [ -z "$tok" ] && [ "$vars" = '${COMMS_ROOT ' ]; then
+  ok "mail-relay: no token, broker port or token role; COMMS_ROOT its only variable"
+else bad "mail-relay: no token, broker port or token role; COMMS_ROOT its only variable" "$tok / $vars"; fi
+if grep -qx '      - OPENBAO_IDENTITY=spiffe' <<< "$RELAY_BLOCK" \
+    && grep -qx '      - OPENBAO_SPIFFE_ROLE=spiffe-communications-mail-relay' <<< "$RELAY_BLOCK" \
+    && [ "$(grep -c 'OPENBAO_' <<< "$RELAY_BLOCK")" = 3 ]; then
+  ok "mail-relay: OPENBAO_IDENTITY=spiffe, OPENBAO_SPIFFE_ROLE=spiffe-communications-mail-relay"
+else bad "mail-relay: OPENBAO_IDENTITY=spiffe, OPENBAO_SPIFFE_ROLE=spiffe-communications-mail-relay" "$(grep OPENBAO_ <<< "$RELAY_BLOCK")"; fi
+if [[ "$img" =~ ^gitea\.asyla\.org/theorg/communications-mail-relay:([0-9a-f]{40})@sha256:[0-9a-f]{64}$ ]] \
+    && [ "${BASH_REMATCH[1]}" = "$RELAY_PIN" ] && [ "$img" = "$RELAY_IMG" ] \
+    && grep -qF "$RELAY_PIN" "$REPO/d04/apps/gitea/gitea.sh"; then
+  ok "mail-relay: image pinned by digest at theOrg $RELAY_PIN (gitea.sh keeps the tag)"
+else bad "mail-relay: image pinned by digest at theOrg $RELAY_PIN (gitea.sh keeps the tag)" "$img"; fi
+if [ "$vols" = "      - \${COMMS_ROOT:?}/mail-relay-ca/root_ca.crt:/etc/mail-relay/ca/root_ca.crt:ro
+      - $SOCK_VOL:/run/spire/agent/public:ro" ] \
     && ! grep -qE 'tls|key' <<< "$vols" && grep -qx '    restart: unless-stopped' <<< "$RELAY_BLOCK"; then
-  ok "mail-relay: the root file read-only is its only mount (no TLS or key); restart unless-stopped"
-else bad "mail-relay: the root file is its only mount; restart unless-stopped" "$vols"; fi
+  ok "mail-relay: the root file and the agent's socket directory, read-only, its only mounts (no TLS or key); restart unless-stopped"
+else bad "mail-relay: the root file and the socket directory its only mounts; restart unless-stopped" "$vols"; fi
+if [ "$top_vols" = "  $SOCK_VOL:
+    external: true" ] && grep -qx 'name: communications' "$APP_SRC/compose.yml"; then
+  ok "compose.yml: the socket volume external, the project named communications"
+else bad "compose.yml: the socket volume external, the project named communications" "$top_vols"; fi
+if grep -qF COMMS_RELAY_TAG "$CS_SRC" "$APP_SRC/compose.yml"; then
+  bad "COMMS_RELAY_TAG appears nowhere in communications.sh or compose.yml" "$(grep -nF COMMS_RELAY_TAG "$CS_SRC" "$APP_SRC/compose.yml")"
+else ok "COMMS_RELAY_TAG appears nowhere in communications.sh or compose.yml"; fi
 if [ "$ports" = $'-"10.0.0.65:2587:2587"\n-"127.0.0.1:9116:9116"' ] \
     && ! grep -vE '^ *#' "$APP_SRC/compose.yml" | grep -qE '9117:|:9117"' \
     && [ "$(grep -vE '^ *#' "$APP_SRC/compose.yml" | grep -cE '2587')" = 1 ]; then
@@ -551,29 +619,92 @@ else ok "relay-arm combined with another switch is refused before any exec"; fi
 if grep -qE '^[^#]*set -[a-z]*x' "$CS_SRC"; then bad "communications.sh never traces (set -x)"
 else ok "communications.sh never traces (set -x)"; fi
 
-# R6. verify's relay check (the other checks fail here, with nothing listening; only the relay's
-# lines are read).
+# R6. verify's relay check, by its SPIFFE identity (asyla #1861). The other checks fail here, with
+# nothing listening; only the relay's lines are read. VC_METRICS, when set, is what the relay's
+# /metrics answers (unset: unreachable). Fatal before the probe means no probe ran.
 verify_case() {  # label want-in-OUT log-file-lines... (env words in VC_ENV)
   local label="$1" want="$2"; shift 2
   printf '%s\n' "$@" > "$LOGF"
   # shellcheck disable=SC2086
-  run_cs COMMS_WAIT_S=0 COMMS_RELAY_WAIT_S=0 ${VC_ENV:-} STUB_RELAY_LOGS="$LOGF" -- verify
+  run_cs COMMS_WAIT_S=0 COMMS_RELAY_WAIT_S=0 ${VC_ENV:-} ${VC_METRICS+"STUB_RELAY_METRICS=$VC_METRICS"} \
+    STUB_RELAY_LOGS="$LOGF" -- verify
   VC_RC=$?
   if has "$OUT" "$want"; then ok "verify: $label"; else bad "verify: $label" "$(grep -i relay <<< "$OUT")"; fi
 }
+no_probe() {  # label: the last verify_case ran no probe and failed verify
+  if has "$LOG" "/app/smoke.py" || [ "$VC_RC" = 0 ]; then bad "verify: $1: fatal, no probe" "exit $VC_RC: $LOG"
+  else ok "verify: $1: fatal, no probe"; fi
+}
+GAUGE='mail_relay_openbao_login_current{mode="spiffe"}'
+M_OK="# TYPE mail_relay_openbao_login_current gauge
+$GAUGE 1
+mail_relay_openbao_login_rounds_total{result=\"ok\"} 1.0"
+SL='2026-01-01 00:00:02 INFO OpenBao login as role spiffe-communications-mail-relay'
+HEALTHY="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=healthy STUB_RELAY_IMAGE=$RELAY_IMG"
 VC_ENV="" verify_case "no relay warns" "[WARN] mail-relay is not deployed"
-VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=unhealthy" verify_case "a waiting relay warns, not fatal" "[WARN] mail-relay is running unarmed" "$W"
-has "$LOG" "/app/smoke.py" && bad "verify: no probe of a waiting relay" "$LOG"
-VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=healthy" verify_case "a healthy relay gets smoke.py probe" "smoke.py probe (STARTTLS, verified for mail-relay.asyla.org) OK" "$W" "$L"
-has "$LOG" "docker exec r1 python3 /app/smoke.py probe --tls-name mail-relay.asyla.org" || bad "verify: the probe names mail-relay.asyla.org" "$LOG"
-VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=healthy STUB_PROBE_RC=1" verify_case "a failed probe is fatal" "[ERROR] mail-relay smoke.py probe" "$W" "$L"
-VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=unhealthy" verify_case "running, unhealthy, not waiting is fatal" "[ERROR] mail-relay is running (unhealthy)" "$W" "$L"
-VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=starting" verify_case "armed and not healthy is fatal, naming step-ca, the clock, the provisioner" "[ERROR] mail-relay is armed" "$W" "$D"
-if has "$OUT" "step-ca" && has "$OUT" "clock" && has "$OUT" "provisioner" && ! has "$OUT" "[WARN] mail-relay is running unarmed"; then
-  ok "verify: the armed error names step-ca, the clock and the provisioner, and does not warn waiting"
-else bad "verify: the armed error names step-ca, the clock and the provisioner" "$(grep -i relay <<< "$OUT")"; fi
-has "$LOG" "/app/smoke.py" && bad "verify: no probe of an armed, unhealthy relay" "$LOG"
-VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=unhealthy" verify_case "a wait after the delivered line warns again" "[WARN] mail-relay is running unarmed" "$W" "$D" "$W"
+if has "$OUT" "[ERROR] mail-relay"; then bad "verify: no relay is only a warning" "$OUT"; else ok "verify: no relay is only a warning"; fi
+VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=unhealthy" VC_METRICS="$M_OK" \
+  verify_case "a waiting relay (the wrapped mode's) is fatal, naming asyla #1861" "[ERROR] mail-relay is waiting, the wrapped mode's state" "$W"
+has "$OUT" "asyla #1861" || bad "verify: the waiting error names asyla #1861" "$OUT"
+no_probe "waiting"
+VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=starting" VC_METRICS="$M_OK" \
+  verify_case "an armed relay (the wrapped mode's) is fatal, naming asyla #1861" "[ERROR] mail-relay is armed, the wrapped mode's state" "$W" "$D"
+has "$OUT" "asyla #1861" || bad "verify: the armed error names asyla #1861" "$OUT"
+no_probe "armed"
+VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=unhealthy STUB_RELAY_IMAGE=$RELAY_IMG" VC_METRICS="$M_OK" \
+  verify_case "running and unhealthy is fatal, naming the SPIRE agent" "[ERROR] mail-relay is running (unhealthy), not healthy" "$SL"
+has "$OUT" "SPIRE agent" || bad "verify: the unhealthy error names the SPIRE agent" "$OUT"
+no_probe "running, unhealthy"
+VC_ENV="$HEALTHY" VC_METRICS="$M_OK" verify_case "healthy, compose's image, gauge 1, probe ok" \
+  "[INFO] mail-relay healthy, signed in by its SPIFFE identity ($GAUGE 1), on compose.yml's image; smoke.py probe (STARTTLS, verified for mail-relay.asyla.org) OK" "$SL" "$L"
+if has "$LOG" "docker exec r1 python3 /app/smoke.py probe --tls-name mail-relay.asyla.org" && has "$LOG" "config --format json" \
+    && ! has "$OUT" "[ERROR] mail-relay"; then
+  ok "verify: the healthy relay's image read from compose's config, its probe names mail-relay.asyla.org"
+else bad "verify: the healthy relay's image read from compose's config, its probe names mail-relay.asyla.org" "$LOG"; fi
+VC_ENV="$HEALTHY" VC_METRICS="$GAUGE 1.0" verify_case "the gauge as 1.0 passes" "[INFO] mail-relay healthy, signed in by its SPIFFE identity"
+VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=healthy STUB_RELAY_IMAGE=gitea.asyla.org/theorg/communications-mail-relay:aa1af97aba037256eb10b0de16bd5b91bcab870e" \
+  VC_METRICS="$M_OK" verify_case "another image than compose.yml's is fatal" "[ERROR] mail-relay runs the image 'gitea.asyla.org/theorg/communications-mail-relay:aa1af97a" "$SL" "$L"
+no_probe "another image"
+VC_ENV="STUB_RELAY_IDS=r1 STUB_RELAY_HEALTH=healthy" VC_METRICS="$M_OK" \
+  verify_case "no Config.Image is fatal" "[ERROR] mail-relay runs the image 'unknown'" "$SL" "$L"
+no_probe "no Config.Image"
+VC_ENV="$HEALTHY" VC_METRICS="$GAUGE 0" verify_case "gauge 0 is fatal" "[ERROR] mail-relay: $GAUGE is not 1" "$SL" "$L"
+no_probe "gauge 0"
+VC_ENV="$HEALTHY" VC_METRICS="$GAUGE 10" verify_case "gauge 10 is fatal" "[ERROR] mail-relay: $GAUGE is not 1" "$SL" "$L"
+no_probe "gauge 10"
+VC_ENV="$HEALTHY" VC_METRICS='mail_relay_openbao_login_current{mode="wrapped"} 1' \
+  verify_case "the wrapped mode's gauge is fatal" "[ERROR] mail-relay: $GAUGE is not 1" "$SL" "$L"
+no_probe "the wrapped mode's gauge"
+VC_ENV="$HEALTHY" VC_METRICS='mail_relay_openbao_login_rounds_total{result="ok"} 1.0' \
+  verify_case "no gauge is fatal" "[ERROR] mail-relay: $GAUGE is not 1" "$SL" "$L"
+no_probe "no gauge"
+VC_ENV="$HEALTHY" verify_case "unreachable metrics are fatal" "[ERROR] mail-relay: $GAUGE is not 1 on http://127.0.0.1:9116/metrics" "$SL" "$L"
+no_probe "unreachable metrics"
+VC_ENV="$HEALTHY STUB_PROBE_RC=1" VC_METRICS="$M_OK" verify_case "a failed probe is fatal" "[ERROR] mail-relay smoke.py probe --tls-name mail-relay.asyla.org failed" "$SL" "$L"
+if has "$OUT" "[INFO] mail-relay healthy"; then bad "verify: a failed probe prints no [INFO] for the relay" "$OUT"
+else ok "verify: a failed probe prints no [INFO] for the relay"; fi
+
+# R8. image-id SERVICE: alone; the id of the image compose's config names for it, local only.
+ID64="sha256:$(printf 'a%.0s' {1..64})"
+if run_cs STUB_IMAGE_ID="$ID64" -- image-id mail-relay && [ "$OUT" = "$ID64" ] \
+    && has "$LOG" "docker image inspect -f {{.Id}} $RELAY_IMG" && ! grep -qE 'pull|up -d|exec' <<< "$LOG"; then
+  ok "image-id mail-relay prints the id of compose.yml's image, and only that (no pull, start or exec)"
+else bad "image-id mail-relay prints the id of compose.yml's image" "$OUT / $LOG"; fi
+id_refused() {  # label NAME=value words... -- args...
+  local label="$1" rc; shift
+  run_cs "$@"; rc=$?
+  if [ "$rc" = 1 ] && has "$OUT" "[ERROR]" && ! grep -qE '^sha256:' <<< "$OUT"; then ok "image-id: $label: exit 1, an [ERROR], no id"
+  else bad "image-id: $label: exit 1, an [ERROR], no id" "exit $rc: $OUT"; fi
+}
+id_refused "no image here" STUB_IMAGE_ID= STUB_IMAGE_RC=1 -- image-id mail-relay
+id_refused "an id that is not sha256:<64 hex>" STUB_IMAGE_ID="sha256:abc" -- image-id mail-relay
+id_refused "an id in upper case" STUB_IMAGE_ID="sha256:$(printf 'A%.0s' {1..64})" -- image-id mail-relay
+id_refused "no service" STUB_IMAGE_ID="$ID64" -- image-id
+id_refused "two services" STUB_IMAGE_ID="$ID64" -- image-id mail-relay chat-api
+id_refused "a service compose.yml lacks" STUB_IMAGE_ID="$ID64" -- image-id no-such
+if run_cs STUB_IMAGE_ID="$ID64" -- relay-status image-id mail-relay || has "$LOG" "image inspect -f" || has "$OUT" "$ID64"; then
+  bad "image-id after another switch is refused, printing no id" "$OUT"
+else ok "image-id after another switch is refused, printing no id"; fi
 
 # V1. verify's sign-in checks. Every other check passes here (stubs), so the exit code is theirs.
 # The issuer is a file:// stand-in: its discovery document is read by the real probe, in this python.

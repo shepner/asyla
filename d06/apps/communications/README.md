@@ -17,12 +17,16 @@ theOrg's own deploy does not target d06.
 - `communications.sh`: `up`, `down`, `restart`, `backup`, `restore`, `verify`, `update`, `pull`,
   `images`, `logs`, `relay-status`; switches combine (`backup update up verify`). `up` starts in
   DEPLOY.md's order: nats, nats-exporter, comms-postgres, chat-api, webhook-to-mq-vikunja, vector,
-  then the mail relay with no wait. vector starts only
+  then the mail relay last, waited for like the rest (asyla #1861). vector starts only
   when observability's networks `observability_observability-net` and `docker-ro` both exist;
   otherwise `up` warns (for `docker-ro`: deploy observability first) and the stack's logs and
   chronicle episodes are lost until it is started again. `import PATH`
-  stands alone (C4: another host's backup into the mirror; below, Import), as does `relay-arm`
-  (the heal's wrapping token on stdin; below, Mail relay).
+  stands alone (C4: another host's backup into the mirror; below, Import), as does
+  `image-id SERVICE` (the local id of the image compose.yml names for it; d05 lists the relay's).
+  `relay-status` and `relay-arm` (the heal's wrapping token on stdin) are kept for the back-out
+  only (below, Mail relay).
+- `relay_holder.py`: runs on the workstation; puts the mail relay's image id on d05's list for its
+  SPIFFE identity (below, Mail relay).
 - `theorg-v2-root.crt`: step-ca's public root, which `up` places for the mail relay.
 - `compose.no-ticketing.yml`: added by `up` only when ticketing's network is missing (below).
 - `import_from_host.sh`: runs on the workstation; the Mini's final backup into d06's mirror (Import).
@@ -232,51 +236,108 @@ The anonymous check is theOrg's `scripts/check_nats_refuses_anonymous.sh` and
 `NATS_CONTAINER=communications-nats-1` and the chat-api image at `COMMS_TAG` as the probe image,
 from inside `communications_net`. Update them only by copying a later theOrg commit's files whole.
 
-The mail relay's check (below) is the last one: absent or waiting for its token warns, so the
-build's `verify` right after `up` passes; healthy runs theOrg's probe, which is fatal; anything
-else is fatal.
+The mail relay's check (below) is the last one (asyla #1861). Absent warns. `waiting` or `armed`,
+the wrapped mode's states, are fatal: the relay runs an image or settings from before its SPIFFE
+identity. Otherwise it waits for the relay to be healthy, then checks that it runs compose.yml's
+image, that `mail_relay_openbao_login_current{mode="spiffe"}` is 1 on `127.0.0.1:9116/metrics`,
+and that theOrg's `smoke.py probe` passes. Each of these is fatal.
 
-## Mail relay (asyla #657)
+## Mail relay (asyla #657, #1861)
 
 theOrg's SMTP submission relay, `mail-relay.asyla.org:2587` (STARTTLS and AUTH required), for
 d05's Keycloak and later callers. Written from theOrg communications DEPLOY.md "Mail relay on d06"
-at `aa1af97a` (theOrg #1097, design v3).
+at `aa1af97a` (theOrg #1097, design v3). Since asyla #1861 it signs in to OpenBao by its SPIFFE
+identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay-spiffe.yml` at
+`6ff1842a` (theOrg #1124), folded into `compose.yml`.
 
-- **Image**: `gitea.asyla.org/theorg/communications-mail-relay` at `COMMS_RELAY_TAG`, the full
-  `aa1af97a` sha, separate from `COMMS_TAG` so the chat images stay on `beff7c55`. Pin another by
-  hand with `COMMS_RELAY_TAG_OVERRIDE`. The pull uses the same pull token.
+- **Image**: pinned by digest in `compose.yml`, `gitea.asyla.org/theorg/communications-mail-relay`
+  at theOrg communications `6ff1842a27931ec34c30abda10803643d984a18c` (publish-images run 33499),
+  separate from `COMMS_TAG` so the chat images stay on `beff7c55`. Not a tag and no override:
+  SPIRE gives the relay its identity only for the image ids d05 lists, so an image that moved by
+  itself would lose it. The pull uses the same pull token.
 - **Ports**: `10.0.0.65:2587` (d06's LAN address only) and `127.0.0.1:9116` (`/metrics`,
-  `/healthz`). The token port `9117` is the relay's own loopback inside its container and is never
-  published. Its own bridge network `communications_mail_relay` (egress only: step-ca, OpenBao,
+  `/healthz`). Its own bridge network `communications_mail_relay` (egress only: step-ca, OpenBao,
   Gmail), off nats and the message store. The container is `communications-mail-relay-1`; the
   scripts find it by its compose labels (project `communications`, service `mail-relay`).
+- **Identity**: `OPENBAO_IDENTITY=spiffe` and `OPENBAO_SPIFFE_ROLE=spiffe-communications-mail-relay`
+  (secrets-vault `policies/spiffe.toml`). Its policy `communications-d06-mail-relay` has the same
+  three records as the token role `communications-d06`. The relay asks d06's SPIRE agent for a
+  JWT-SVID over the socket in the volume `workload-identity-agent-socket`, mounted read-only at
+  `/run/spire/agent/public`. The volume is external and belongs to the app
+  `workload-identity-agent`; `up` makes it, empty, only when it is absent. There is no
+  `OPENBAO_BROKER_PORT`, no `MAIL_RELAY_TOKEN_ROLE` and no wrapped token. The relay logs in by
+  itself after a restart or a d06 reboot, renews its login, and logs in again before 24 h.
+  `/healthz` turns 503 after 15 minutes without a current login, so the monitor's
+  ContainerUnhealthy reports it.
 - **No secret here**: no token in the environment or compose, no TLS or key mount. Its environment
-  is DEPLOY.md's table (`MAIL_RELAY_TLS=stepca`, the OpenBao role name `communications-d06` in
-  `MAIL_RELAY_TOKEN_ROLE`, `OPENBAO_BROKER_PORT=9117`, the root pin, and theOrg's defaults spelled out). It makes its own
-  24 h leaf from step-ca with the key in memory, and reads its records with its own token.
+  is DEPLOY.md's table (`MAIL_RELAY_TLS=stepca`, the identity settings above, the root pin, and
+  theOrg's defaults spelled out). It makes its own 24 h leaf from step-ca with the key in memory,
+  and reads its records with its own login.
 - **Root pin**: `theorg-v2-root.crt` is internal-access `hosts/d03/upstream-ca/theorg-v2-root.pem`
   (1c4446c), byte-identical to d05's copy. `up` and `restart` check it against `CA_FINGERPRINT`
   before anything is started or stopped, place it at `/mnt/docker/Communications/mail-relay-ca/root_ca.crt`
   (0644, atomic) and check the placed copy; the relay mounts that one file read-only and checks it
-  again against `MAIL_RELAY_STEPCA_ROOT_SHA256` (the same SHA-256 in lower-case hex) before it takes
-  a token. A root rotation re-pins d05 and d06 together: the file, `CA_FINGERPRINT` and the
+  again against `MAIL_RELAY_STEPCA_ROOT_SHA256` (the same SHA-256 in lower-case hex) before it
+  starts. A root rotation re-pins d05 and d06 together: the file, `CA_FINGERPRINT` and the
   compose pin in one commit (the test asserts they agree), then `up`, which recreates the relay.
-- **`relay-status`** prints one word: `absent`, `waiting` (running, and its log since this start
-  holds `wrapped token spent: waiting for the token broker` with no `listening on 2587` after it),
-  `running`, `stopped` or `restarting`. It reads the container's State and that log only, never
-  its Config.
-- **`relay-arm`** stands alone and needs no start values. It runs
-  `docker exec -i -u 10002 <relay> python3 /app/arm.py`; the script reads nothing from stdin and
-  never traces, so ssh's stdin (one line, a single-use wrapping token) goes straight to arm.py,
-  and arm.py's `ok` or `fail` and its exit code come back. uid 10002, not the relay's 10001, which
-  could read the leaf's pipes (arm.py refuses 10001).
-- **The heal**: host-maintenance `runner/heal.py`, hourly after the monitor (or a `TASK=heal`
-  pipeline), sees the relay running, unhealthy and `relay-status` `waiting`, mints a wrapped token
-  at `auth/token/create/communications-d06` (wrap TTL 300 s at most) and sends the wrapping token
-  over ssh's stdin to `relay-arm`. Until then, after a deploy, `restart` or a d06 reboot, the relay
-  is unhealthy and mail is down (up to about an hour, accepted on #1097: "Hourly heal").
+- **d05's image list**: SPIRE gives the identity to the container of compose project
+  `communications`, service `mail-relay`, only while it runs an image whose id d05's
+  `hostid/image-digests.json` lists for it (d05 `workload-identity` README, Holders).
+  `relay_holder.py` puts the id there.
+- **The deploy is `relay_holder.py deploy`**, not a plain `build_host.py` run, whenever the relay's
+  pin changes (and for the first move): a relay on an image d05 does not list gets no identity, and
+  mail stops until `add`. `deploy` runs `add`, then `build_host.py d06 build --only apps --app
+  communications --apply` with the same environment, then `only` (which first wants `verify` to
+  print `mail-relay healthy, signed in by its SPIFFE identity`; its exit 0 alone is not enough).
+  The names are host.toml's `pull_token_env` and `start_env`, then its `start_env_optional` names
+  (optional: each the capability has is passed). `--dry-run` prints the plan and contacts nothing:
+
+  ```bash
+  cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN \
+      COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD \
+      COMMS_CHAT_API_TOKEN COMMS_VIKUNJA_WEBHOOK_SECRET COMMS_CHAT_OIDC_CLIENT_SECRET \
+      COMMS_MQ_USER_STAFF_WORKER_1_USERNAME COMMS_MQ_USER_STAFF_WORKER_1_PASSWORD \
+      COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_USERNAME COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_PASSWORD \
+      COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_USERNAME COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_PASSWORD \
+      COMMS_MQ_USER_STAFF_QA_1_USERNAME COMMS_MQ_USER_STAFF_QA_1_PASSWORD -- \
+      python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py deploy
+  ```
+
+  A failed `add` builds nothing. A failed build stops before `only`: d05 then accepts both images,
+  the old one and the new one, so either runs. `add` and `only` stay for a step-by-step run
+  (`relay_holder.py add`, the build, `relay_holder.py only`; the script's docstring has the
+  commands).
+- **First move, a restart check** (theOrg communications DEPLOY.md, "Mail relay by SPIFFE
+  identity", step 4): after the deploy, `docker restart communications-mail-relay-1` once, then
+  check again, with no heal run in between: the gauge
+  `mail_relay_openbao_login_current{mode="spiffe"}` is 1 (`curl -s 127.0.0.1:9116/metrics`), the
+  relay's log since the restart has `OpenBao login as role spiffe-communications-mail-relay`, and
+  `communications.sh verify` passes its probe. This proves the relay signs in again by itself.
+- **`up` waits for the relay**: `up` (and so a deploy or `restart`) exits 1 when the relay does not
+  turn healthy in time (no SPIRE agent on d06, d05 or OpenBao down, its image not on d05's list),
+  while the rest of the stack runs; the relay keeps trying by itself.
+- **A new pin** changes three things: the image in `compose.yml` (tag and digest), the keep pattern
+  in `d04/apps/gitea` (its README) so gitea keeps the tag, and d05's list through `relay_holder.py`
+  as above.
+- **The heal leaves it alone**: host-maintenance `runner/heal.py` arms the relay only when
+  `relay-status` says `waiting`, and a relay on its SPIFFE identity never logs that wait. The heal's
+  relay branch is kept for the back-out.
+- **Deploy right after the merge**: communications is not updated by host-maintenance, but the
+  02:30 scripts update moves `compose.yml`, and the nightly backup's `pull_missing` needs every
+  image it names on d06. So deploy right after the merge, before 02:30, or that night's backup fails.
+- **`relay-status`** and **`relay-arm`** are the wrapped mode's, kept for the back-out only.
+  `relay-status` prints one word: `absent`, `waiting` (running, and its log since this start holds
+  `wrapped token spent: waiting for the token broker` with no `listening on 2587` after it),
+  `armed`, `running`, `stopped` or `restarting`. `relay-arm` hands the heal's single-use wrapping
+  token, on ssh's stdin, to `/app/arm.py` in the relay as uid 10002.
 - **Verify**: `docker exec communications-mail-relay-1 python3 /app/smoke.py probe --tls-name mail-relay.asyla.org`
   (what `verify` runs when it is healthy), and `curl -s 127.0.0.1:9116/metrics | grep mail_relay_`.
+- **Back out**: in one deploy, put back the old compose block (`COMMS_RELAY_TAG`
+  `aa1af97aba037256eb10b0de16bd5b91bcab870e`, `OPENBAO_BROKER_PORT=9117`,
+  `MAIL_RELAY_TOKEN_ROLE` set to the role `communications-d06`, no SPIFFE settings and no socket volume) and
+  `communications.sh` as it was: a `git revert` of asyla #1861's change. The next hourly heal then
+  arms the relay, so mail can be down for up to an hour. Never move only the image back: an older
+  image does not know `OPENBAO_IDENTITY`.
 - **The Mini**: theOrg's Mini relay keeps running until theOrg retires it, after d05's Keycloak
   sends through d06 (#1097 step 7). The `mail-relay.asyla.org` CNAME to d06 is set through the
   Pi-hole pipeline.

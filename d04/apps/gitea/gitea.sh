@@ -208,8 +208,9 @@ GITEA_CLEANUP_OWNERS="theOrg asyla personal"
 # release of theOrg's hostid image. The other owners' is empty. The outer parentheses are needed:
 # Gitea matches \A<pattern>\z. No single quote in it: it goes into a SQL string.
 # The eighth, 3572ad8 (alert-relay, as d06's compose.yml pins it), is theOrg observability PR 403's
-# merge (asyla #1849).
-GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|hostid-[0-9]{8}(\.[0-9]+)?)'
+# merge (asyla #1849). The ninth, 6ff1842a (mail-relay, as d06's communications compose.yml pins
+# it), is theOrg communications PR 57's merge (asyla #1861).
+GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|hostid-[0-9]{8}(\.[0-9]+)?)'
 
 gitea_sql_ro() {
   docker exec -u git gitea sqlite3 -readonly -cmd ".timeout 5000" /data/gitea/gitea.db "$1"
