@@ -93,9 +93,9 @@ image or d05. It starts the holder if it can, and never waits for it or fails be
   is read and does not name the commit in the pin's tag stops here too, and so does step 3 when that
   commit is not on origin/main. The images that follow the tag are read as ever.
 - step 7: `verify` gets OBSERVABILITY_HEAL=1: it warns about a holder and fails for everything else.
-  With a scripts tree on d06 older than that, a heal brings the tokens back but may be reported as
-  failed: the old `up` leaves a holder alone without its token, and the old `verify` fails while
-  it loops.
+  With a scripts tree on d06 from before a service became a holder, a heal brings the other tokens
+  back but may be reported as failed: the old `up` leaves that service alone without its token, and
+  the old `verify` fails while it loops.
 - step 4 comes last, after a verify that passed, so the alerts never wait for d05 (`image-id` and
   `add` can take minutes), and all holders together have 120 s (HEAL_BUDGET); one for which nothing is
   left is skipped. Every failure is a WARNING. The id is normally on d05's list already, from
