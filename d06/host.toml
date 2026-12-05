@@ -86,8 +86,8 @@ switch_env = { "sso-plan" = [] }
 # certificate `up` starts no agent and `verify` says "not enrolled", exit 0: a build ends there. It never
 # enrols, and it never installs host-certificate.timer: only `host-certificate.sh install` does, on the host,
 # once the operator has approved the schedule. Nothing to restore: a lost certificate is asked for again.
-# Before observability, whose emporia-collector, scrape-proxy and loki-gateway get their identity from
-# this agent (asyla #1811, #1835). On a host
+# Before observability, whose emporia-collector, scrape-proxy and three gateways get their identity from
+# this agent (asyla #1811, #1835, #1848). On a host
 # that is not enrolled yet observability starts all the same (observability.sh, ensure_volume).
 # switch_env (scripts/app_switch.sh): the read-only switches. A deploy is `build --only apps --app NAME --apply`,
 # which alone sends the pull token.
@@ -102,16 +102,16 @@ switch_env = { "verify" = [], "status" = [], "firewall-status" = [] }
 
 # theOrg's observability stack (d06/apps/observability, theOrg observability DEPLOY.md last read
 # at main f757911; follows latest, the revision read from the images' provenance at deploy;
-# the images of emporia-collector, scrape-proxy and loki-gateway are pinned in compose.yml). The
+# the images of emporia-collector, scrape-proxy and the three gateways are pinned in compose.yml). The
 # theorg-registry pull token reaches it for the image pulls (OBSERVABILITY_REGISTRY_PULL_TOKEN).
-# emporia-collector, scrape-proxy and loki-gateway sign in to OpenBao by their SPIFFE identity, so
-# nothing is sent for them (asyla #1811, #1835). alert-relay and the other two gateways
-# (prometheus-write-gateway, pushgateway-gateway) read their secrets from OpenBao
-# in-process: deploy_role.py (beside the app) mints each a token from the observability-d06 token role and
-# passes it response-wrapped, single use, in the start_env_optional names. No secret goes in a
-# container's environment. Optional, not start_env: a ticketing-only or full d06 build passes
-# pre-flight without them, and observability.sh leaves a tokened service as it is when its name is
-# unset or empty (its README.md, Deploy). No restore: its data has no NAS mirror yet.
+# emporia-collector, scrape-proxy and the three gateways (loki-gateway, prometheus-write-gateway,
+# pushgateway-gateway) sign in to OpenBao by their SPIFFE identity, so nothing is sent for them
+# (asyla #1811, #1835, #1848). alert-relay alone reads its secrets from OpenBao in-process with a
+# token: deploy_role.py (beside the app) mints it from the observability-d06 token role and passes it
+# response-wrapped, single use, in the start_env_optional name. No secret goes in a container's
+# environment. Optional, not start_env: a ticketing-only or full d06 build passes pre-flight without
+# it, and observability.sh leaves alert-relay as it is when the name is unset or empty (its README.md,
+# Deploy). No restore: its data has no NAS mirror yet.
 [[app]]
 name = "observability"
 verify = ["verify"]

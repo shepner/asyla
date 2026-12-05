@@ -5,8 +5,8 @@
 # f7579118fdac5d90101a5ec6698200ae2c9d836f (#327; design 4 since #311; DEPLOY.md at that sha),
 # and compose.cadvisor.yml at 7c200a7 (observability#395; theOrg #1669, asyla #1694).
 # The images follow theOrg's `latest`; the revision is read from the images' provenance at deploy.
-# Pinned instead are those of emporia-collector, scrape-proxy and loki-gateway (at emporia-collector
-# below: why).
+# Pinned instead are those of emporia-collector, scrape-proxy and the three gateways, which share one
+# pin (at emporia-collector below: why).
 # Project, container names, volume names and the network are theOrg's. asyla's choices:
 # - the Docker-socket, blackbox and cAdvisor pieces are folded in; credential-probe and the Ollama
 #   log are not here. MONITOR_THEORG is on (theOrg's rules, on the Mini's series federated from
@@ -35,23 +35,24 @@
 #   here as the other pieces are; the pushgateway's 127.0.0.1:9091 publish is dropped (nothing on
 #   d06 used it);
 # - no build sections: theOrg's published images of OBSERVABILITY_TAG (observability.sh: latest),
-#   and the pinned ones of emporia-collector, scrape-proxy and loki-gateway;
+#   and the pinned ones of emporia-collector, scrape-proxy and the three gateways;
 # - no port on every address: every port on 127.0.0.1 only (Alertmanager on 9093,
 #   docker-state-exporter on 9099); the pushgateway has none (nothing on d06 pushes to it);
 # - Loki, the three Prometheus and Alertmanager keep their data on d06's local data disk, as named
 #   volumes bound to OBSERVABILITY_ROOT (theOrg decision asyla-network-monitoring §8: never NFS);
 # - no secret is in any file, volume or container environment (asyla SEC-5 and SEC-7; the
-#   operator, 2026-11-03: secrets live only in OpenBao). alert-relay, prometheus-write-gateway and
-#   pushgateway-gateway each read theirs from OpenBao in-process with their own token:
-#   deploy_role.py (beside this file) mints it from the observability-d06 token role and passes it
-#   response-wrapped, single use, in <NAME>_OPENBAO_WRAPPED_TOKEN. Each container spends it at
-#   start, so what Docker keeps is a spent wrapping token. The *_KV settings name asyla's records
-#   (the role's policies, secrets-vault policies/hubs.toml). A tokened service starts only with its
-#   token (observability.sh); after a reboot or a Docker restart it loops until the next deploy;
-# - emporia-collector, scrape-proxy and loki-gateway read theirs from OpenBao in-process too, but sign
-#   in by their SPIFFE identity, with no token (asyla #1811, #1835; theOrg compose.emporia-spiffe.yml
-#   at 1901222, compose.scrape-proxy-spiffe.yml and compose.loki-gateway-spiffe.yml at 40afd21, folded
-#   in). So they come back by themselves after a reboot.
+#   operator, 2026-11-03: secrets live only in OpenBao). alert-relay alone reads its own from
+#   OpenBao in-process with a token: deploy_role.py (beside this file) mints it from the
+#   observability-d06 token role and passes it response-wrapped, single use, in
+#   ALERT_RELAY_OPENBAO_WRAPPED_TOKEN. The container spends it at start, so what Docker keeps is a
+#   spent wrapping token. The *_KV settings name asyla's records (the role's policies,
+#   secrets-vault policies/hubs.toml). It starts only with its token (observability.sh); after a
+#   reboot or a Docker restart it loops until the next deploy;
+# - emporia-collector, scrape-proxy and the three gateways read theirs from OpenBao in-process too,
+#   but sign in by their SPIFFE identity, with no token (asyla #1811, #1835, #1848; theOrg
+#   compose.emporia-spiffe.yml at 1901222, compose.scrape-proxy-spiffe.yml and
+#   compose.loki-gateway-spiffe.yml at 40afd21, folded in). So they come back by themselves after a
+#   reboot.
 #
 # On: alert tasks (alert-relay files each alert as a task in Vikunja project 170, asyla's child of
 # theOrg's Alerts project, or 169, theOrg's, for an alert whose alert_repo names theOrg;
@@ -219,7 +220,8 @@ services:
   # answers nobody until its login and until it has read the record of every account: one account
   # that its policy does not let it read, or whose record is not stored, keeps it waiting
   # (loki-clients.toml says the order for a new one). Once it has them, it needs no login to serve.
-  # The other two gateways run the same program from `latest`, each with a wrapped token.
+  # The other two gateways run the same program at the same pin and sign in the same way (asyla
+  # #1848), each with its own role, accounts and prefix.
   loki-gateway:
     image: gitea.asyla.org/theorg/observability-loki-gateway:40afd21b0975e66b9ed69ca3b35c682a77c776db@sha256:76aa4c92074be819e40760b290cd75729d5c4a365d4b1a9c6dd76e0bbb2ca436
     container_name: loki-gateway-1
@@ -263,7 +265,7 @@ services:
   # modes"; asyla #1268 item 3): POST /api/v1/write with a push account of
   # prometheus-write-clients.toml, forwarded to prometheus-ingest; /ready (forwarded to its
   # /-/ready) open; every other path 404, Prometheus's query, admin and federate paths included.
-  # Settings as loki-gateway's, with its own token, accounts and prefix, so no password is shared
+  # Settings as loki-gateway's, with its own SPIFFE role, accounts and prefix, so no password is shared
   # across modes. Caddy reaches it on loki-edge as prometheus-write-gateway-edge
   # (prometheus-write.asyla.org); it reaches prometheus-ingest on ingest, and OpenBao on
   # observability-net. Not on a replica: it reads production's OpenBao.
@@ -316,7 +318,7 @@ services:
   # push account of pushgateway-clients.toml, forwarded to pushgateway:9091; a path holding %2F is
   # 404 (send a slash in the @base64 form); /ready open; every other path 404, the pushgateway's
   # /metrics and its /api/v1 status and wipe paths included. Settings as loki-gateway's, with its
-  # own token, accounts and prefix. Caddy reaches it on loki-edge as pushgateway-gateway-edge
+  # own SPIFFE role, accounts and prefix. Caddy reaches it on loki-edge as pushgateway-gateway-edge
   # (pushgateway.asyla.org); it reaches the pushgateway on push, and OpenBao on observability-net.
   # Not on a replica: it reads production's OpenBao.
   # It signs in by its SPIFFE identity as loki-gateway does (asyla #1848; the same pin).
@@ -515,7 +517,8 @@ services:
   # that d05 lists (d05/apps/workload-identity, image-digests.json), so a `latest` that moved by
   # itself would lose its login. Docker reads the digest only; the tag names theOrg's commit, which
   # deploy_role.py compares with the image's provenance. The `image:` line is the only place a pin is
-  # written. A new version is a commit here (README.md). The same holds for every service here that
+  # written; the three gateways share one, so a new one is written in all three. A new version is a
+  # commit here (README.md). The same holds for every service here that
   # signs in by its SPIFFE identity.
   emporia-collector:
     image: gitea.asyla.org/theorg/observability-emporia-collector:19012224e30a1cfa1b53fc42c1d21d95f23e07cf@sha256:b2a8b053facbf210d39405b54febbc0b64528ba9424caac6273fb49aa7e9a741
@@ -739,7 +742,7 @@ networks:
     driver: bridge
   # The three networks below are external, so compose neither makes nor removes them:
   # observability.sh (ensure_networks) creates each before every `up`, with or without any
-  # gateway's token and on a replica too, as an internal bridge (no egress), and refuses one that
+  # wrapped token and on a replica too, as an internal bridge (no egress), and refuses one that
   # is not internal. `down` leaves them. A network made outside compose is used as it is, so
   # internal is checked there.
   # Caddy to the three gateways only (loki-gateway, above): Caddy forwards callers' passwords in

@@ -5,8 +5,8 @@
 # switches can be combined. Loads ~/scripts/docker/common.env. From theOrg observability DEPLOY.md,
 # last read at main f7579118fdac5d90101a5ec6698200ae2c9d836f (README.md here says what asyla changed).
 # The images follow theOrg's `latest`; the deploy records the revision it runs (below). Pinned by
-# digest instead are those of emporia-collector, scrape-proxy and loki-gateway (compose.yml, at
-# emporia-collector, says why).
+# digest instead are those of emporia-collector, scrape-proxy and the three gateways, which share one
+# (compose.yml, at emporia-collector, says why).
 #
 # No secret is in any file or volume, here or on the host, on disk or in memory (asyla SEC-5 and
 # SEC-7; the operator, 2026-11-03: secrets live only in OpenBao). Nothing here writes a value
@@ -14,22 +14,21 @@
 # sends at use over SSH stdin (build_host.py, d06/host.toml):
 # - OBSERVABILITY_REGISTRY_PULL_TOKEN (pull_token_env), for the image pulls, answered by the
 #   credential helper beside this script under a throwaway DOCKER_CONFIG;
-# - ALERT_RELAY_, PROMETHEUS_WRITE_GATEWAY_ and
-#   PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN (start_env_optional): each a
-#   single-use wrapping token that deploy_role.py mints from the observability-d06 token role.
-#   Its container unwraps it once at start and holds the real token in memory, so what Docker
-#   keeps in the container's config is spent. A wrapping token lapses 300 s after it is minted, so
-#   `up` never pulls while one is here (the deploy runs `images` first).
+# - ALERT_RELAY_OPENBAO_WRAPPED_TOKEN (start_env_optional): a single-use wrapping token that
+#   deploy_role.py mints from the observability-d06 token role. alert-relay unwraps it once at
+#   start and holds the real token in memory, so what Docker keeps in the container's config is
+#   spent. A wrapping token lapses 300 s after it is minted, so `up` never pulls while one is here
+#   (the deploy runs `images` first).
 # A tokened service starts only when its token is here; without it, it is left as it is (VAULT_READERS).
-# emporia-collector, scrape-proxy and loki-gateway have no token: each signs in to OpenBao by its
-# SPIFFE identity (asyla #1811, #1835), so every `up` on d06 starts it when its image is here, by itself after the
-# rest. Nothing waits for it; when it does not work, `verify` fails, but not `up` and not a heal
+# emporia-collector, scrape-proxy and the three gateways have no token: each signs in to OpenBao by its
+# SPIFFE identity (asyla #1811, #1835, #1848), so every `up` on d06 starts it when its image is here, by
+# itself after the rest. Nothing waits for it; when it does not work, `verify` fails, but not `up` and not a heal
 # (SPIFFE_HOLDERS). The socket it gets the identity over is in the external volume
 # workload-identity-agent-socket, which that `up` makes when it is absent (ensure_volume).
 # `image-id SERVICE` prints the id of the image that service's container runs from here: d05 lists it,
 # and SPIRE gives the identity to no other (deploy_role.py). No token, no pull.
 # Every `up` (and restart's, before its down) first makes the external networks
-# observability-loki-edge, observability-ingest and observability-push, each internal, with or without any gateway's token
+# observability-loki-edge, observability-ingest and observability-push, each internal, with or without a wrapped token
 # and on a replica too, and refuses one that is not internal (ensure_networks); `down` never
 # removes them, so d06's proxy can always start.
 # compose.yml's header says what is on and off, README.md what turns each on.
@@ -82,8 +81,8 @@ SERVING_HOST="d06"
 REPLICA_SERVICES="loki prometheus prometheus-trends prometheus-ingest alertmanager pushgateway docker-state-exporter blackbox-exporter cadvisor"
 
 # The services that read OpenBao in-process through the single-use wrapped token in the variable
-# token_var names. Each starts only when its token is here: started without one, it serves nothing
-# (a gateway would have no account), so `up --wait` would fail or the service would sit idle.
+# token_var names: alert-relay alone since asyla #1848. Each starts only when its token is here:
+# started without one, it serves nothing, so `up --wait` would fail or the service would sit idle.
 # Without its token a service is left as it is, running or not. Not SPIFFE_HOLDERS (below):
 # they read OpenBao too, but by their SPIFFE identity.
 VAULT_READERS="alert-relay"
@@ -513,7 +512,7 @@ own_dirs() {
 # forwards callers' passwords in plain text (the name is historical: it was loki-gateway's alone,
 # and now carries all three gateways' hops); observability-ingest, where anything can write to prometheus-ingest's
 # receiver; observability-push, where anything can push to or wipe the pushgateway. Each is here
-# whether or not a gateway starts (its token may be absent), so d06's proxy, which joins
+# whether or not a gateway starts (its image may be absent), so d06's proxy, which joins
 # observability-loki-edge as external, can always start, and so is each on a replica (compose needs
 # every external network a started service joins: prometheus joins ingest and push). Each is made
 # internal (no egress); one that exists but is not internal is refused, as compose would use it as
@@ -1229,11 +1228,12 @@ check_one_gateway() {
 # account check comes before the upstream). loki-gateway: a query (GET /loki/api/v1/labels);
 # prometheus-write-gateway: a write (POST /api/v1/write); pushgateway-gateway: a push
 # (PUT /metrics/job/verify). prometheus-write-gateway's /ready is prometheus-ingest's /-/ready.
-# loki-gateway is a holder (SPIFFE_HOLDERS), so its /healthz must answer 200 too. Only a gateway that
-# signs in by its SPIFFE identity has that path (theOrg loki-gateway/main.go at 40afd21; with a
-# wrapped token it is 404), and it is 503 from 15 minutes after the lease of its last login ended
-# (spiffe.go). So 200 proves how it signs in, and that its login is not older than that. In a heal
-# whatever fails for it is a warning; what fails for the other two gateways fails the heal.
+# Each gateway is a holder (SPIFFE_HOLDERS; asyla #1835, #1848), so its /healthz must answer 200 too.
+# Only a gateway that signs in by its SPIFFE identity has that path (theOrg loki-gateway/main.go at
+# 40afd21; with a wrapped token it is 404), and it is 503 from 15 minutes after the lease of its last
+# login ended (spiffe.go). So 200 proves how it signs in, and that its login is not older than that.
+# In a heal whatever fails for a holder is a warning; what fails for a gateway that is not one (after
+# a back-out) fails the heal.
 # That each Loki account gets in with its own password, for its own scope only,
 # and a pushed line reads back is theOrg's `loki_clients.py verify`, which loki_accounts.py verify
 # runs through https://loki.asyla.org from the workstation (README.md); for remote writes,
@@ -1257,7 +1257,7 @@ check_gateway() {
 # Prometheus target up (ingest-federate too; OTHER_STACK_JOBS only present), theOrg's rules
 # loaded (check_theorg_rules), Vector's container logs in Loki (not on a replica: no
 # Vector), the secrets read from OpenBao (check_tokened), each gateway's open /ready and its
-# refusal of a request with no account, and loki-gateway's /healthz (check_gateway), the
+# refusal of a request with no account, and each holder gateway's /healthz (check_gateway), the
 # Watchdog's ping (check_watchdog), alert-relay's Vikunja self-test and delivery ping
 # (check_delivery), each holder's image (check_holder_images) and what it read with its login
 # (check_emporia, check_scrape_proxy). In a heal (OBSERVABILITY_HEAL=1) a holder that does not work is
@@ -1592,8 +1592,8 @@ usage() {
   echo "             only present), theOrg's chat-api rule group loaded," >&2
   echo "             Vector's container logs in Loki, the secrets read from OpenBao (with its SPIFFE" >&2
   echo "             identity, on the image compose.yml names, by each of $SPIFFE_HOLDERS), each" >&2
-  echo "             gateway's /ready 200 and its 401 with no account, loki-gateway's /healthz 200" >&2
-  echo "             (its login), the Watchdog's healthchecks.io ping, and" >&2
+  echo "             gateway's /ready 200 and its 401 with no account, each holder gateway's /healthz" >&2
+  echo "             200 (its login), the Watchdog's healthchecks.io ping, and" >&2
   echo "             alert-relay's Vikunja self-test and delivery check ping. With OBSERVABILITY_HEAL=1" >&2
   echo "             in the environment, $SPIFFE_HOLDERS not working is a warning" >&2
   echo "  alert-test - On $SERVING_HOST: one test line into Loki and one info alert (no email) whose" >&2

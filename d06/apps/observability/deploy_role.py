@@ -12,7 +12,7 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    version, only when missing). The installed script must list theOrg images of the tag this
    repo's observability.sh names (`latest`, or a theOrg sha a commit pins), each on its REGISTRY.
    Exempt is an image this repo's compose.yml pins (REPO:<theOrg commit>@sha256:<digest>: those of
-   HOLDERS, asyla #1811, #1835): d06 must list exactly that reference, and `images` pulls it
+   HOLDERS, asyla #1811, #1835, #1848): d06 must list exactly that reference, and `images` pulls it
    only when it is missing. Any other pin, or none, is another scripts tree: exit 1, nothing minted.
 2. revision: the theOrg observability commit R the pulled images were built from. `observability.sh
    digests` on d06 (no token) gives the registry digest each theOrg image was pulled by (the same
@@ -44,10 +44,9 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    OPENBAO_TOKEN, VAULT_TOKEN and BAO_ROOT_TOKEN are removed from it. With
    OBSERVABILITY_DEPLOY_VAULT_TOKEN set (below), that token instead: no hub sign-in.
 6. `vault_identity.py --token-role observability-d06` with one --identity per IDENTITIES line
-   (one wrapped token for each of the components alert-relay, prometheus-write-gateway and
-   pushgateway-gateway; each of these two gateways' records are every account of its registry,
-   prometheus-write-clients.toml and pushgateway-clients.toml; a component that the role does not
-   have stops the mint here with nothing started), which then runs
+   (one wrapped token, for the component alert-relay: the three gateways are HOLDERS since asyla
+   #1848; a component that the role does not have stops the mint here with nothing started), which
+   then runs
    `build_host.py d06 build --only apps --app observability --apply`: build_host
    sends each wrapping token to `observability.sh up` over SSH stdin, as a start_env_optional
    name of d06/host.toml. A mint that fails (a missing record, a policy that does not take) exits
@@ -231,7 +230,8 @@ HEAL_BUDGET = 120   # s: all of them together, for every holder; one for which n
 # Plain paths: vault_identity.py kv= takes no #field. One line per component, each with its own wrapped token.
 def loki_client_names(registry: Path) -> list[str]:
     """The account names of a gateway registry in loki-clients.toml's format (its [clients.<name>]
-    tables), in the file's order."""
+    tables), in the file's order. No IDENTITIES line uses it since the gateways became HOLDERS
+    (asyla #1848); a gateway's line put back by a back-out does."""
     return list(tomllib.loads(registry.read_text()).get("clients", {}))
 
 
@@ -246,12 +246,8 @@ IDENTITIES = [
      ["smtp-relay-username", "smtp-relay-password", "observability-watchdog-ping-url",
       "secret/v2/vikunja/alert-tokens/svc-alert-relay-d06", "observability-delivery-ping-url",
       "own/loki-clients/alert-relay"]),
-    # theOrg's loki-gateway image in its two push-only modes (asyla #1268 items 3 and 4), each with its
-    # own registry and prefix, so no password is shared across modes: remote write's accounts
-    # (prometheus-write-clients.toml) and the pushgateway's (pushgateway-clients.toml). One record per
-    # [clients.<name>] of the file beside this one, so the two never drift. Each is created by
-    # loki_accounts.py first, and each gateway needs its own component in the token role, else the
-    # mint stops the deploy. loki-gateway itself (Loki's accounts) is in HOLDERS.
+    # The three gateways (theOrg's loki-gateway image) sign in by their SPIFFE identity: they are in
+    # HOLDERS, loki-gateway since asyla #1835, the other two since #1848.
 ]
 
 

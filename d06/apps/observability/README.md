@@ -26,8 +26,8 @@ the images disagree. It prints that revision and passes it to `verify`. The imag
   data directories and keeps the start order. A replica (a host with `[replica] of = "d06"`) runs
   only the services with nothing to reach off the host (cadvisor among them): no alert-relay, emporia-collector,
   scrape-proxy, Vector or any of the three gateways.
-- `deploy_role.py`: the deploy (below): pulls, tells d05 the holders' images, mints the wrapped
-  tokens, starts the stack.
+- `deploy_role.py`: the deploy (below): pulls, tells d05 the holders' images, mints alert-relay's
+  wrapped token, starts the stack.
 - `loki_accounts.py` and the three account registries, created once in OpenBao (Secrets, below):
   `loki-clients.toml`, asyla's own 14 Loki accounts for d06, which loki-gateway checks
   (alert-relay's query account, the Mini's senders and readers, theOrg's WS01 readers
@@ -81,7 +81,7 @@ the images disagree. It prints that revision and passes it to `verify`. The imag
   can push to or wipe the pushgateway, joined only by pushgateway-gateway, the operations
   Prometheus (which scrapes the pushgateway there) and the pushgateway, which is no longer on
   `observability-net`. Being external, compose never makes or removes them: `observability.sh`
-  makes all three before every `up` (`ensure_networks`), with or without any gateway's token and
+  makes all three before every `up` (`ensure_networks`), with or without a wrapped token and
   on a replica too (compose needs every external network a started service joins: the operations
   Prometheus joins `ingest` and `push`), and refuses one that exists and is not internal (compose
   would use it as it is). internal-access makes `observability-loki-edge` the same way from
@@ -99,18 +99,18 @@ environment variables that the workstation sends at use over SSH stdin (build_ho
 - `OBSERVABILITY_REGISTRY_PULL_TOKEN` (`pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"` in
   `d06/host.toml`): the `theorg-registry` read:package token for the image pulls. The credential
   helper answers Docker from it under a throwaway `DOCKER_CONFIG`; nothing is stored.
-- `ALERT_RELAY_OPENBAO_WRAPPED_TOKEN`, `PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN`,
-  `PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN`
-  (`start_env_optional` in `d06/host.toml`): each a
+- `ALERT_RELAY_OPENBAO_WRAPPED_TOKEN` (`start_env_optional` in `d06/host.toml`): a
   response-wrapped, single-use token that `deploy_role.py` mints from the `observability-d06` token
-  role (theOrg `scripts/vault_identity.py` at the images' revision). The component unwraps it once
+  role (theOrg `scripts/vault_identity.py` at the images' revision). alert-relay unwraps it once
   at start and holds the real token in memory, so what Docker keeps in the container's config is a
-  spent wrapping token. A wrapping token lapses 300 s after it is minted.
+  spent wrapping token. A wrapping token lapses 300 s after it is minted. alert-relay is the only
+  component with one: every other that reads OpenBao is a [SPIFFE holder](#spiffe-holders).
 
 ### SPIFFE holders
 
 A holder is a service that signs in to OpenBao by its SPIFFE identity. It has no token from us. The holders are in `SPIFFE_HOLDERS`
-(`observability.sh`) and `HOLDERS` (`deploy_role.py`): emporia-collector, scrape-proxy and loki-gateway.
+(`observability.sh`) and `HOLDERS` (`deploy_role.py`): loki-gateway, prometheus-write-gateway, pushgateway-gateway,
+emporia-collector and scrape-proxy (asyla #1811, #1835, #1848).
 
 A holder gets its identity, `spiffe://theorg.asyla.org/d06/observability/<service>`, from SPIRE's agent on d06 (the app
 `workload-identity-agent`), over the socket in the volume `workload-identity-agent-socket`. It signs in with it as the role
@@ -158,15 +158,16 @@ under `secret/hubs/asyla/` but alert-relay's Vikunja token:
   name with a slash goes in its `@base64` form.
 
 Each gateway has its own prefix, policy and accounts, so no password is shared across gateways, and
-for each the same tests check that `observability.sh`'s account list matches its registry. For the two
-metrics gateways they check `deploy_role.py`'s records too, which the mint reads before it makes their
-tokens. The `observability-d06` token role holds components
-`prometheus-write-gateway` and `pushgateway-gateway` since the second vault apply (2026-11-23:
-secrets-vault `7327bcb9`, vault-auth run 26910).
+for each the same tests check that `observability.sh`'s account list matches its registry. Each signs in
+by its own SPIFFE role, `spiffe-observability-<service>`, with the policy `observability-d06-<service>`
+(secrets-vault `policies/spiffe.toml`; the two metrics gateways' since secrets-vault `0442ccb`, asyla
+#1848). The `observability-d06` token role still holds components `prometheus-write-gateway` and
+`pushgateway-gateway` (since the second vault apply, 2026-11-23: secrets-vault `7327bcb9`, vault-auth run
+26910), so that a back-out works, until theOrg trims them once the move has held ([Back out](#back-out)).
 
 The gateways' account records are asyla's own: `loki_accounts.py` makes them, once, before the
-first deploy that names them, from the workstation. Without a record of a metrics gateway a deploy stops at
-the mint. Nothing stops it for loki-gateway's ("A new account of loki-gateway", below).
+first deploy that names them, from the workstation. The mint reads none of them, so nothing stops a deploy
+for a missing one; the gateway waits at its start instead ("A new account of a gateway", below).
 
 ```sh
 cd ~/local/asyla && python3 projects/asyla-hosts/d06/apps/observability/loki_accounts.py [--registry loki|prometheus-write|pushgateway|all]
@@ -182,31 +183,41 @@ the rest. For an account with no record it writes `username` and a generated `pa
 `cas=0`, so it never overwrites; a second run changes nothing (`<name>: exists`). It prints no
 value. `--dry-run` prints the plan and contacts nothing.
 
-**A new account of loki-gateway**, in this order:
+The same holds for each of the three gateways (asyla #1848). Each has its own registry, account list in `observability.sh`,
+policy, `loki_accounts.py --registry` name, container and name on Caddy:
 
-1. theOrg's secrets-vault lets the policy `observability-d06-loki-gateway` read the new record (`policies/hubs.toml`), and that is applied.
-2. Put the account into `loki-clients.toml` and into `LOKI_GATEWAY_ACCOUNTS` (`observability.sh`), on a branch. Do not merge it yet.
-3. Run `loki_accounts.py` from the checkout of that branch, as it reads the `loki-clients.toml` beside itself. It makes the record.
+| Gateway | Registry | Account list | Policy | `--registry` | Container | Name |
+| --- | --- | --- | --- | --- | --- | --- |
+| loki-gateway | `loki-clients.toml` | `LOKI_GATEWAY_ACCOUNTS` | `observability-d06-loki-gateway` | `loki` | `loki-gateway-1` | `loki.asyla.org` |
+| prometheus-write-gateway | `prometheus-write-clients.toml` | `PROMETHEUS_WRITE_GATEWAY_ACCOUNTS` | `observability-d06-prometheus-write-gateway` | `prometheus-write` | `prometheus-write-gateway-1` | `prometheus-write.asyla.org` |
+| pushgateway-gateway | `pushgateway-clients.toml` | `PUSHGATEWAY_GATEWAY_ACCOUNTS` | `observability-d06-pushgateway-gateway` | `pushgateway` | `pushgateway-gateway-1` | `pushgateway.asyla.org` |
+
+**A new account of a gateway**, in this order:
+
+1. theOrg's secrets-vault lets the gateway's policy read the new record (`policies/hubs.toml`), and that is applied.
+2. Put the account into the gateway's registry and its account list (`observability.sh`), on a branch. Do not merge it yet.
+3. Run `loki_accounts.py --registry <name>` from the checkout of that branch, as it reads the registry beside itself. It makes the record.
 4. Merge, install the scripts and deploy, in one sitting ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy)).
 
 In another order the gateway starts with an account that it cannot read. Then it waits at its start and tries again every 2.5 to 5 minutes.
-Until it can read every account, every push and query through `loki.asyla.org` fails, not only those of the new account.
+Until it can read every account, every request through its name fails, not only those of the new account.
 
-**Removing an account of loki-gateway**, in this order:
+**Removing an account of a gateway**, in this order:
 
-1. Take it out of `loki-clients.toml` and `LOKI_GATEWAY_ACCOUNTS`. Merge, install the scripts on d06 and deploy. The scripts matter: the
+1. Take it out of the registry and the account list. Merge, install the scripts on d06 and deploy. The scripts matter: the
    names come from d06's own `observability.sh`, and a deploy does not notice an old one.
-2. On d06, this must print one line, and the account must not be in it (it prints names, no password):
+2. On d06, this must print one line, and the account must not be in it (it prints names, no password). For loki-gateway:
 
    ```sh
    docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' loki-gateway-1 | grep '^LOKI_GATEWAY_ACCOUNTS='
    ```
 
+   For the other two, their container in place of `loki-gateway-1`; the variable inside each container is `LOKI_GATEWAY_ACCOUNTS` too.
 3. Only then theOrg takes the record out of the policy, and the record can be deleted. Done earlier, the running gateway shows nothing,
-   but at its next start it waits for an account that it cannot read, and `loki.asyla.org` stops.
+   but at its next start it waits for an account that it cannot read, and its name stops.
 
-**After a change of a record or of that policy**, on d06: `docker restart loki-gateway-1`, then `observability.sh verify`. Until the
-restart the gateway goes on with the accounts that it has read. So while it runs, it does not show that the policy is wrong.
+**After a change of a record or of that policy**, on d06: `docker restart` the gateway's container, then `observability.sh verify`. Until
+the restart the gateway goes on with the accounts that it has read. So while it runs, it does not show that the policy is wrong.
 
 `verify` is Loki's alone (its default registry): theOrg's `loki_clients.py verify` signs in on
 Loki's routes only and has no check for the other two modes, so their anonymous refusals are
@@ -253,7 +264,7 @@ images were built from (`observability.sh digests`, then the registry's provenan
 each digest, every answer hash-checked against its digest; each digest must name exactly one commit,
 the images must agree, every theOrg image and the provenance source must be on `REGISTRY`, and R must
 be on the theOrg clone's `origin/main`; each pinned image is checked against the commit in its own tag, below),
-then tells d05 the holders' images, then mints the wrapped tokens with theOrg's tool at
+then tells d05 the holders' images, then mints alert-relay's wrapped token with theOrg's tool at
 `TOOL_REV` (`deploy_role.py`; the tool runs with asyla's hub token, so it stays at a commit asyla
 reviewed while the images follow `latest`) and starts the stack (`build_host.py d06 build --only apps --app observability --apply`, which runs
 `observability.sh up`), then runs `OBSERVABILITY_REVISION=R observability.sh verify` on d06
@@ -300,7 +311,7 @@ Thursday at 05:00 deploys it, with nobody watching. So do these in one sitting:
 3. [Deploy](#deploy), without `--installed`.
 4. When this deploy moved a service from its token to its SPIFFE identity, and host-maintenance lists its container in `TOKENED`
    (`runner/heal.py`): merge the change there that takes it out, right after the deploy has verified. Earlier, nothing would heal it if
-   it restarted on its spent token. Later, a container that loops would start a heal each hour, which restarts alert-relay and the gateways
+   it restarted on its spent token. Later, a container that loops would start a heal each hour, which restarts alert-relay
    and does not help it.
 
 A heal between the merge of a new pin and its deploy brings the tokens back and goes on without the new pin, with a
@@ -488,17 +499,17 @@ healthy and its target up.
 
 ## Restart behaviour
 
-After a reboot of d06 or a Docker restart, the tokened services (alert-relay and the two metrics gateways) start
-again under `restart: unless-stopped` with a spent wrapping token. Each exits on it and Docker
-starts it again: they loop until the next deploy. While alert-relay loops, Alertmanager's
-deliveries fail, so no alert is filed or emailed, including the alerts about the loop. No metrics get in
-through the two gateways meanwhile. `verify` fails while one loops. After any
-reboot or Docker restart on d06, run the deploy.
+After a reboot of d06 or a Docker restart, the one tokened service, alert-relay, starts
+again under `restart: unless-stopped` with a spent wrapping token. It exits on it and Docker
+starts it again: it loops until the next deploy. While alert-relay loops, Alertmanager's
+deliveries fail, so no alert is filed or emailed, including the alerts about the loop. `verify` fails
+while it loops. After any reboot or Docker restart on d06, run the deploy.
 
 A [holder](#spiffe-holders) has no token to spend, so it does not loop: it signs in again by its SPIFFE identity once
 d06's agent runs. No heal is needed for it ([A holder without a login](#a-holder-without-a-login)). emporia-collector then
 backfills what Emporia still holds. scrape-proxy does not: the Home Assistant trends have a gap from the restart to its login.
-loki-gateway takes pushes and queries again once it has read its accounts.
+Each of the three gateways (holders since asyla #1835 and #1848) takes requests again once it has read its accounts; until
+then no logs or metrics get in through it.
 
 A reboot comes without anyone deciding it: host-maintenance's `os` rota patches d06 on Fridays
 (host-maintenance `setup/schedules.py:75-77` at f7b027c, `config/maintenance.toml:55`) and reboots
@@ -513,8 +524,8 @@ when the host says one is required (`remote/maint_host.py:301-306`). What notice
 The recovery is asyla's own heal, host-maintenance `runner/heal.py` (at 506c735): the `heal` job
 (`.gitlab-ci.yml:124-141`) runs it hourly after the `monitor` schedule, or on a web run with
 `TASK=heal`. When alert-relay loops on a
-spent token (its `TOKENED`; it does not look at the gateways, but the new tokens are for the two metrics gateways too), it runs `deploy_role.py --installed`, logging in as
-`asyla-redeploy-apps` (`runner/redeploy.py` `login()`): new tokens on the images d06 already has,
+spent token (its `TOKENED`), it runs `deploy_role.py --installed`, logging in as
+`asyla-redeploy-apps` (`runner/redeploy.py` `login()`): a new token on the images d06 already has,
 no pull. It is not an update, so it is not held by the 36 h backup gate that holds the weekly
 redeploy; until asyla #1550 it pulled `latest` and was held, and a d06 backup that kept ending
 `warn` (the ticketing mirror, 2026-11-24 on) left the stack looping from the 2026-11-27 reboot
@@ -600,9 +611,9 @@ Vector stay on `loki:3100` inside the stack. A replica runs no gateway: it would
 `loki-gateway-auth` on d06, from the first deploy, are unused; deleting them is the operator's
 decision.
 
-The two metrics gateways (theOrg's route modes, asyla #1268 items 3 and 4) run from the same image repository,
-at `latest` and not at loki-gateway's pin,
-with `LOKI_GATEWAY_MODE` set, each with its own wrapped token, accounts and prefix (Secrets, above), on
+The two metrics gateways (theOrg's route modes, asyla #1268 items 3 and 4) run from the same image, at loki-gateway's pin,
+with `LOKI_GATEWAY_MODE` set. Each signs in by its own SPIFFE identity, as loki-gateway does, with no token (asyla #1848),
+and has its own accounts and prefix (Secrets, above). Each is on
 `observability-net` (OpenBao), `loki-edge` (Caddy) and its own upstream's network:
 
 - prometheus-write-gateway (`remote-write`), `https://prometheus-write.asyla.org`: admits only
@@ -610,7 +621,7 @@ with `LOKI_GATEWAY_MODE` set, each with its own wrapped token, accounts and pref
   `/ready` is open and forwarded to the upstream's `/-/ready`; every other path is 404,
   Prometheus's query, admin and federate paths included. It starts once prometheus-ingest is
   healthy (`depends_on`), and its healthcheck is theOrg's `/loki-gateway healthcheck` (`GET
-  /ready`, so prometheus-ingest's `/-/ready`).
+  /ready`, so prometheus-ingest's `/-/ready`, and `/healthz`).
 - prometheus-ingest is the ingest Prometheus (theOrg DEPLOY.md, "Where the writes go";
   `compose.ingest.yml` at `04f31709`): the operations image with `PROMETHEUS_MODE=ingest`
   (`/etc/prometheus/ingest.yml`, globals only: no scrape job and no rule), its receiver on, its
@@ -693,8 +704,9 @@ up to `VERIFY_WAIT_S`:
 - the three gateways (`check_gateway`), each whose container exists, asked from inside the stack
   (`vector-1`'s wget to `<gateway>:3100`): `/ready` with no account, and an anonymous request on
   its one admitted route must be 401 (the account check comes before the upstream: theOrg
-  `loki-gateway/gateway.go`). loki-gateway: `/ready` 200, `GET /loki/api/v1/labels` 401, and `/healthz` 200. It has `/healthz` only when
-  it signs in by its SPIFFE identity, and it listens only once it has its login and its accounts. In a heal its part is a warning;
+  `loki-gateway/gateway.go`), and `/healthz` 200. A gateway has `/healthz` only when it signs in by its SPIFFE identity, and it
+  listens only once it has its login and its accounts. Each is a holder (asyla #1835, #1848), so in a heal its part is a warning.
+  loki-gateway: `/ready` 200, `GET /loki/api/v1/labels` 401;
   prometheus-write-gateway: `/ready` 200 (prometheus-ingest's `/-/ready`),
   `POST /api/v1/write` 401; pushgateway-gateway: `/ready` 200,
   `PUT /metrics/job/verify` 401. vector-1's wget is GNU Wget (theOrg's `Dockerfile.vector` installs
@@ -820,10 +832,13 @@ was built from the commit in the tag, and prints that commit, so a pin that stay
 | emporia-collector | `theorg/observability-emporia-collector` | `emporia-collector scripts/openbao.py scripts/spiffe_identity.py` |
 | scrape-proxy | `theorg/observability-scrape-proxy` | `scrape-proxy scripts/openbao.py scripts/spiffe_identity.py` |
 | loki-gateway | `theorg/observability-loki-gateway` | `loki-gateway Dockerfile.loki-gateway` |
+| prometheus-write-gateway | `theorg/observability-loki-gateway` | `loki-gateway Dockerfile.loki-gateway` |
+| pushgateway-gateway | `theorg/observability-loki-gateway` | `loki-gateway Dockerfile.loki-gateway` |
 
-The two metrics gateways run from loki-gateway's repository too, at `latest`. So a new pin moves loki-gateway alone, and a new `latest`
-moves only those two. `deploy_role.py` compares whole references (repository, tag and digest), so it does not mix them up: when a heal goes on
-without the pin, it still checks the image at `latest`.
+The three gateways run one image at one pin (asyla #1848). So a new pin moves all three together: step 3 puts the reference at each
+of them, and a new `latest` moves none of them. `deploy_role.py` takes one pin that several services name as one, and it compares whole
+references (repository, tag and digest), so a service of the same repository at `latest` (after a back-out) is not mixed up with the
+pin: when a heal goes on without the pin, it still checks the image at `latest`.
 
 A new version, from the workstation, with the service's values from the table:
 
@@ -851,7 +866,7 @@ A new version, from the workstation, with the service's values from the table:
    print(f"{host}/{repo}:{commit}@{digest}", "built from", *d.revisions_of(reg, repo, digest), sep="\n")' COMMIT REPOSITORY
    ```
 
-3. Put that reference in `compose.yml`, at the service.
+3. Put that reference in `compose.yml`, at the service (for a gateway, at all three).
 4. Add the commit to theOrg's keep pattern in `d04/apps/gitea`, next to the old one
    ([Registry retention](../../../d04/apps/gitea/README.md#registry-retention)): else Gitea deletes the image after about a week. The operator saves
    the same pattern in Gitea's web page **before** the deploy. Make it a commit of its own, so that the pin can be reverted alone.
@@ -878,6 +893,16 @@ name. Never move only the image back: an image from before SPIFFE does not know 
    A revert of scrape-proxy conflicts in lines that name loki-gateway too, such as `SPIFFE_HOLDERS` and the lists in this README. There, take
    out scrape-proxy and keep loki-gateway.
 
+   prometheus-write-gateway or pushgateway-gateway: the same, with the commits of asyla #1848:
+
+   ```sh
+   git log --oneline --no-merges --grep 'asyla #1848, .*SERVICE' -- d06 scripts
+   ```
+
+   It lists the service's own move and the text commit that the two share (comments and this README). That one names both: when only
+   one goes back, revert it and keep the other's lines where they conflict or where it would put back the other's token. A revert
+   of either conflicts in lines that name the other holders too; keep theirs.
+
    emporia-collector: one commit by hand, as the other code of asyla #1811 is now for every holder (`git show d848523 ad36c4c`
    has its old lines):
    - `compose.yml`: the image at `${OBSERVABILITY_TAG:?}`, and `OPENBAO_WRAPPED_TOKEN` from the service's variable. Out:
@@ -894,7 +919,7 @@ name. Never move only the image back: an image from before SPIFFE does not know 
    scripts list a pin that master does not have, and it may stop until the deploy has pulled the service's `latest`. If d06 restarts
    before that, no alert is delivered.
 3. In host-maintenance, put its container (`emporia-collector-1` or `scrape-proxy-1`) into `TOKENED` (`runner/heal.py`) again, so
-   that a heal looks at it. Not for loki-gateway: the heal does not look at the gateways.
+   that a heal looks at it. Not for a gateway: the heal does not look at the gateways.
 
 ## Known limits
 
