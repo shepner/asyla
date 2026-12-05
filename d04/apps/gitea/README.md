@@ -65,7 +65,7 @@ Three package cleanup rules, turned on 2026-11-04 with the operator's approval, 
 theOrg's keep pattern, the whole field:
 
 ```text
-(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|hostid-[0-9]{8}(\.[0-9]+)?)
+(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|0000000000000000000000000000000000000000|hostid-[0-9]{8}(\.[0-9]+)?)
 ```
 
 - **Keep pattern:** `aa1af97a` and `beff7c55...-20261126` (d06) and `d706369c` (d05) are the tags
@@ -75,9 +75,13 @@ theOrg's keep pattern, the whole field:
   #1745; theOrg workload-identity `DEPLOY.md`, "Images"). `19012224` is the theOrg observability
   commit of the emporia-collector image that d06 pins by digest (asyla #1811), in the rule since
   2026-12-04. `40afd21` is the one of the scrape-proxy and loki-gateway images that d06 will pin by
-  digest (asyla #1835); one entry covers both. The pattern sees the tag only, so it keeps those
-  commits' other observability images too. Until the operator adds `40afd21` to the rule,
-  `gitea.sh verify` warns for theOrg and still passes.
+  digest (asyla #1835); one entry covers both. `0000000000000000000000000000000000000000` is a
+  PLACEHOLDER until theOrg observability PR 403 merges (asyla #1849): that merge commit is the one
+  of the alert-relay image that d06 will pin by digest, and it takes the zeros' place here, in
+  `gitea.sh` and in `scripts/tests/test_gitea_verify.sh`. Do not set the field in Gitea while it
+  holds the zeros. The pattern sees the tag only, so it keeps those commits' other observability
+  images too. Until the operator sets the whole field, `gitea.sh verify` warns for theOrg and
+  still passes.
   - Gitea matches it, ignoring case, against the whole version (tag) and not the image's name,
     because "Match full name" is off: turn that on and it matches nothing
     ([cleanup.go](https://github.com/go-gitea/gitea/blob/146cc3eec57174711eac0e0a0c7b38670c6e3922/services/packages/cleanup/cleanup.go#L61-L68)).
