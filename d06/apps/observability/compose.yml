@@ -142,16 +142,14 @@ services:
   # created by loki_accounts.py), which loki-gateway would check were the relay to query through
   # it. The chat-api record keeps theOrg's default, which its policy does not let it read; chat-api is
   # off here (CHAT_API_URL empty), so in this mode the relay does not read it.
-  # It signs in by its SPIFFE identity (theOrg compose.alert-relay-spiffe.yml of observability PR 403;
-  # asyla #1849). What emporia-collector's comment (below) says of that holds here too: the socket, the
+  # It signs in by its SPIFFE identity (theOrg compose.alert-relay-spiffe.yml at 3572ad8, observability
+  # PR 403's merge; asyla #1849). What emporia-collector's comment (below) says of that holds here too: the socket, the
   # start, the pin, and no OPENBAO_WRAPPED_TOKEN (with both the relay exits 2). At start it waits up to
   # 60 s for a first login, then serves without one and reads a secret it lacks again every 60 s; it
   # never exits for lack of a login and keeps every secret it has read (theOrg alert-relay/relay.py).
   # Nothing depends on it, so `up` starting it last delays no other service.
   alert-relay:
-    # PLACEHOLDER until theOrg observability PR 403 merges and publishes (asyla #1849): the tag and
-    # digest are all zeros, and deploy_role.py refuses them (compose_pins), in a heal too.
-    image: gitea.asyla.org/theorg/observability-alert-relay:0000000000000000000000000000000000000000@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: gitea.asyla.org/theorg/observability-alert-relay:3572ad8b14ca020ecf8eace649e9b1b4027a7585@sha256:e578b9f605c87cc456266eedf1f1eae0dce95d3e9b6a581bcdc8992325ac7719
     container_name: alert-relay-1
     ports:
       - "127.0.0.1:9111:9111"

@@ -39,10 +39,10 @@ subprocess.run = _no_contact
 bh.ssh = _no_contact
 dr.http_get = _no_contact
 
-# compose.yml pins alert-relay at a placeholder (zeros) until theOrg observability PR 403 merges
-# (asyla #1849), and compose_pins refuses a placeholder. So every case that reads this repo's
-# compose.yml through compose_pins or compose_images reads a stand-in: the same file, each
-# placeholder pin made a test-only one. placeholder_cases test the refusal on the real functions.
+# compose_pins refuses a placeholder pin (zeros), as compose.yml held for alert-relay until theOrg
+# observability PR 403 merged (asyla #1849). So every case that reads this repo's compose.yml
+# through compose_pins or compose_images reads a stand-in: the same file, any placeholder pin made
+# a test-only one. placeholder_cases test the refusal on the real functions.
 REAL_COMPOSE_PINS, REAL_COMPOSE_IMAGES = dr.compose_pins, dr.compose_images
 REAL_COMPOSE = dr.HERE / "compose.yml"
 ZERO_PIN = f":{'0' * 40}@sha256:{'0' * 64}"

@@ -51,8 +51,7 @@ PY
 # rule since 2026-12-03 with the hostid releases (KEEP_1203). The fifth is d06's emporia-collector
 # (asyla #1811), in the rule since 2026-12-04 (KEEP_1204). The sixth is d06's scrape-proxy and
 # loki-gateway, one commit (asyla #1835; KEEP_1835 with it). The seventh is d06's alert-relay (asyla
-# #1849): PLACEHOLDER until theOrg observability PR 403 merges (asyla #1849); its merge commit
-# takes the zeros' place here, in gitea.sh and in the README.
+# #1849), theOrg observability PR 403's merge.
 PINS_1126='aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51'
 PINS_1203="$PINS_1126|10b25f3905dd3240cf9651773a17b8d41eb29adb"
 KEEP_1203="($PINS_1203"'|hostid-[0-9]{8}(\.[0-9]+)?)'
@@ -61,7 +60,7 @@ KEEP_1204="($PINS_1204"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 PROXY_PIN=40afd21b0975e66b9ed69ca3b35c682a77c776db
 PINS_1835="$PINS_1204|$PROXY_PIN"
 KEEP_1835="($PINS_1835"'|hostid-[0-9]{8}(\.[0-9]+)?)'
-RELAY_PIN=0000000000000000000000000000000000000000   # PLACEHOLDER until theOrg observability PR 403 merges (asyla #1849)
+RELAY_PIN=3572ad8b14ca020ecf8eace649e9b1b4027a7585
 PINS="$PINS_1835|$RELAY_PIN"
 KEEP="($PINS"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 cat > "$T/sqlite_stub.py" <<'PY'
