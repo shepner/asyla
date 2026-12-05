@@ -74,8 +74,8 @@ theOrg's keep pattern, the whole field:
   `workload-identity-hostid` image, which hosts pin by digest and which has no `latest` (asyla
   #1745; theOrg workload-identity `DEPLOY.md`, "Images"). `19012224` is the theOrg observability
   commit of the emporia-collector image that d06 pins by digest (asyla #1811), in the rule since
-  2026-12-04. `40afd21` is the one of the scrape-proxy and loki-gateway images that d06 will pin by
-  digest (asyla #1835); one entry covers both. The pattern sees the tag only, so it keeps those
+  2026-12-04. `40afd21` is the one of the scrape-proxy image and of the loki-gateway image that d06 pins by
+  digest (asyla #1835; all three gateways run that image since asyla #1848); one entry covers both. The pattern sees the tag only, so it keeps those
   commits' other observability images too. Until the operator adds `40afd21` to the rule,
   `gitea.sh verify` warns for theOrg and still passes.
   - Gitea matches it, ignoring case, against the whole version (tag) and not the image's name,

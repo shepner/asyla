@@ -129,7 +129,7 @@ ALERT_PROJECTS="asyla=170 theOrg=169"
 # memory-system's Vector on the Mini (theOrg lead, 2026-11-03).
 CHRONICLE_VECTOR_ADDRESS="10.0.0.150:6000"
 COMPOSE_PROJECT_NAME="observability"
-# Where alert-relay, emporia-collector, scrape-proxy and loki-gateway read their secrets (theOrg's
+# Where alert-relay, emporia-collector, scrape-proxy and the three gateways read their secrets (theOrg's
 # default).
 OPENBAO_ADDR="https://vault.asyla.org"
 # Critical alerts by email: Alertmanager's email piece posts them to alert-relay, which sends them

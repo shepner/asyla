@@ -117,6 +117,12 @@ A holder gets its identity, `spiffe://theorg.asyla.org/d06/observability/<servic
 `spiffe-observability-<service>`. SPIRE gives the identity only to the image ids that d05 lists
 ([Holders](../../../d05/apps/workload-identity/README.md#holders)).
 
+**A new holder goes to d05 first.** d05 reads its holder table from where its `workload-identity.sh up` placed it, not from the
+scripts that `--only bootstrap` installs. So merge the new `hostid/spiffe-roles.json` and run that `up` on d05 before d06's
+holder lists change on d06. Then deploy d06. A deploy before d05's `up` stops at step 4 ("not a holder"), with nothing minted.
+But a heal after d06's scripts change and before d05's `up` recreates the new holder with no identity: it stays down, and the
+heal only warns.
+
 ### What each component reads
 
 Each component reads only the records its policy grants (secrets-vault `policies/hubs.toml`,
