@@ -54,6 +54,14 @@ SERVED_NAME="theorg.asyla.org"
 # publish-images pushed (theOrg #1097). Separate from COMMS_TAG, so moving one does not move the
 # other. Pin another by hand with COMMS_RELAY_TAG_OVERRIDE=<a published theOrg sha>.
 COMMS_RELAY_TAG="${COMMS_RELAY_TAG_OVERRIDE:-aa1af97aba037256eb10b0de16bd5b91bcab870e}"
+# vector's own tag (asyla #1844): theOrg communications 696e155 (#58, theOrg #1824), whose vector
+# reads the Docker API through observability's read-only proxy (DOCKER_HOST) and is Vector 0.56;
+# publish-images run 33543 pushed it. Its other changes since beff7c55 are vector's alone
+# (849d77c, 52294ca, e511b62). Never one before 696e155 behind the proxy: Vector 0.40 never reopened
+# its events stream after the proxy restarted. Separate from COMMS_TAG, as the relay's is. Kept on
+# gitea by d04/apps/gitea/gitea.sh's keep pattern. Pin another by hand with
+# COMMS_VECTOR_TAG_OVERRIDE=<a published theOrg tag>.
+COMMS_VECTOR_TAG="${COMMS_VECTOR_TAG_OVERRIDE:-696e15527e0dedc6d58f405b920f9382d351e170}"
 # Found by its compose labels (no container_name); one container is expected.
 RELAY_SERVICE="mail-relay"
 RELAY_TLS_NAME="mail-relay.asyla.org"
@@ -74,7 +82,7 @@ CA_FINGERPRINT="CD:39:1A:56:AE:00:0B:01:A4:43:3A:73:F2:2D:98:A3:73:E5:BB:08:E8:D
 CA_DIR="$APP_ROOT/mail-relay-ca"
 CA_FILE="$CA_DIR/root_ca.crt"
 
-export DOCKER_DL DOCKER_D1 COMMS_ROOT COMMS_TAG COMMS_REGISTRY COMMS_RELAY_TAG
+export DOCKER_DL DOCKER_D1 COMMS_ROOT COMMS_TAG COMMS_REGISTRY COMMS_RELAY_TAG COMMS_VECTOR_TAG
 
 # The values the start needs, from OpenBao at deploy (d06/host.toml start_env).
 START_ENV=(COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD
@@ -482,10 +490,14 @@ do_up() {
     NO_TICKETING_OVERRIDE="$SCRIPT_DIR/compose.no-ticketing.yml"
   fi
   run_compose up -d --wait --wait-timeout "$COMMS_WAIT_S" webhook-to-mq-vikunja || return
-  if docker network inspect "${COMMS_OBSERVABILITY_NET:-observability_observability-net}" >/dev/null 2>&1; then
-    run_compose up -d vector || return
-  else
+  # vector joins observability's network (Loki) and docker-ro (the read-only Docker proxy, asyla
+  # #1844); observability.sh makes both. Without either, compose would refuse vector's start.
+  if ! docker network inspect "${COMMS_OBSERVABILITY_NET:-observability_observability-net}" >/dev/null 2>&1; then
     echo "[WARN] vector not started: network ${COMMS_OBSERVABILITY_NET:-observability_observability-net} does not exist (d06/apps/observability down?); communications' logs and chronicle episodes are lost" >&2
+  elif ! docker network inspect docker-ro >/dev/null 2>&1; then
+    echo "[WARN] vector not started: network docker-ro does not exist (deploy d06/apps/observability first: it makes the network and starts docker-ro-proxy-1); communications' logs and chronicle episodes are lost" >&2
+  else
+    run_compose up -d vector || return
   fi
   # No --wait: the relay stays unhealthy until host-maintenance's heal arms it (relay-arm).
   run_compose up -d "$RELAY_SERVICE" || return
@@ -747,7 +759,7 @@ do_images() {
 }
 
 do_update() {
-  echo "[INFO] Pulling images for tag $COMMS_TAG, the mail relay's for $COMMS_RELAY_TAG (not starting; use up or restart)"
+  echo "[INFO] Pulling images for tag $COMMS_TAG, the mail relay's for $COMMS_RELAY_TAG, vector's for $COMMS_VECTOR_TAG (not starting; use up or restart)"
   do_pull
 }
 
