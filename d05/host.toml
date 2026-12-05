@@ -5,13 +5,14 @@
 # 2026-11-10; asyla hub backlog 2026-11-09-d05-deploy-theorg-s-keycloak-keycloak-db-and-openldap-on-d05).
 # OpenBao (secrets-vault) and step-ca (certificate-management) follow when theOrg moves them (asyla
 # hub backlog 2026-10-17-hosts-d05-build-it-and-move-theorg-s-openbao-and-step-ca-onto-it-a).
-# Built as every other Docker host (host-layout decision 6). d05 is not disposable: a build or a
-# destroy needs --confirm d05 and the operator's approval of the exact action.
+# Built as every other Docker host (host-layout decision 6). d05 is not disposable: a recreate or a
+# destroy needs --confirm d05 (build_host.py phase_vm, destroy), and every build the operator's
+# approval of the exact action.
 # The identity-platform [[app]] is from theOrg identity-platform DEPLOY.md "Production on d05" at
 # 701e893 (main, the #82 merge), carried to 47f65add, fcbed3fe, 5dd8de6 (main, the #88 merge) and
 # bb456ee (main, the #89 merge: check-reset-off), d706369c (main, the #98 merge: check-mail-off;
-# KEYCLOAK_MAIL left unset, so mail stays off) and 10b25f39 (identity-platform#112: client gitea
-# without PKCE; asyla #645),
+# KEYCLOAK_MAIL left unset, so mail stays off), 10b25f39 (identity-platform#112: client gitea
+# without PKCE; asyla #645) and 2c9beed9 (#113-#115: Keycloak through SecretSpec, theOrg #1716),
 # M1 only: keycloak-db alone
 # (d05/apps/identity-platform/README.md).
 # The workload-identity and workload-identity-agent [[app]]s are theOrg's SPIRE (asyla #1745): the
@@ -60,11 +61,14 @@ textfile_sources = [
 # [[external]] env value, resolved from OpenBao on the workstation and sent over SSH stdin at use.
 # workload-identity has none to send: its keys are made on d05, in the TPM and in memory.
 
-# theOrg's identity-platform (d05/apps/identity-platform; DEPLOY.md "Production on d05" at d706369c; pinned to 10b25f39),
+# theOrg's identity-platform (d05/apps/identity-platform; DEPLOY.md "Production on d05" at d706369c; pinned to 2c9beed9),
 # M1: its networks, images and root CA, and keycloak-db alone; openldap and keycloak start only at
-# the M5 cutover, after a restore. Values the workstation resolves from OpenBao and sends over SSH
-# stdin at use (build_host.py, App environment): the theorg-registry pull token for the image pulls
-# (as IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN), keycloak-db's password, which up needs, and the LDAP
+# the M5 cutover, after a restore. Keycloak gets its database password from OpenBao by its SPIFFE
+# identity, through SecretSpec (compose.keycloak-spiffe.yml; theOrg #1716): no value here reaches it,
+# and its deploy is keycloak_holder.py deploy (README, Keycloak through SecretSpec). Values the
+# workstation resolves from OpenBao and sends over SSH stdin at use (build_host.py, App environment):
+# the theorg-registry pull token for the image pulls (as IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN),
+# keycloak-db's password (IDP_KEYCLOAK_DB_PASSWORD, its POSTGRES_PASSWORD alone), which up needs, and the LDAP
 # admin's, which up needs once cutover-done exists (it then starts keycloak-db, openldap and
 # keycloak together and refuses, starting nothing, without both); before cutover-done up unsets it
 # and starts keycloak-db alone. The deploy Dex client value is not sent: only configure takes it,
@@ -95,7 +99,9 @@ start_env = ["IDP_KEYCLOAK_DB_PASSWORD", "IDP_LDAP_ADMIN_PASSWORD"]
 # and cutover-clean take no value and no ARG. The restores (cutover step 5) take no ARG:
 # restore-keycloak takes keycloak-db's password on ssh stdin (the name up reads; keycloak-backup gets
 # it on its stdin), restore-openldap no value. The build's restore stays false: identity-platform.sh
-# restore refuses (exit 1) and points at these two. configure (cutover step 6) takes two values, no
+# restore refuses (exit 1) and points at these two. The starts (cutover steps 5-6) take no ARG:
+# start-openldap takes the LDAP admin's password on ssh stdin; start-keycloak takes no value (keycloak
+# reads its database password from OpenBao by its SPIFFE identity). configure (cutover step 6) takes two values, no
 # ARG: the LDAP admin's password, then the deploy Dex client's secret, one line each on ssh stdin;
 # keycloak-configure gets both on its stdin. check-reset-off (cutover step 6, after configure) takes
 # the deploy Dex client's secret alone on ssh stdin, no ARG; keycloak-configure check-reset-off gets
@@ -111,7 +117,7 @@ start_env = ["IDP_KEYCLOAK_DB_PASSWORD", "IDP_LDAP_ADMIN_PASSWORD"]
 # fresh summaries with the restored ones: no value (keycloak-db's password comes from the running
 # container), no ARG. rollback-stop (stand d05's keycloak and openldap down after a rollback to the
 # Mini) and rollback-reset (then empty d05's copy) take no value and no ARG.
-switch_env = { "leaf-issue" = ["LDAP_PROVISIONER_PASSWORD"], "leaf-renew" = [], "leaf-schedule-install" = [], "leaf-schedule-status" = [], "leaf-schedule-remove" = [], "fetch-bundle" = ["THEORG_REGISTRY_PULL_TOKEN"], "unpack-bundle" = ["IDP_CUTOVER_BUNDLE_IDENTITY"], "reset-cutover" = [], "cutover-clean" = [], "restore-keycloak" = ["IDP_KEYCLOAK_DB_PASSWORD"], "restore-openldap" = [], "start-openldap" = ["IDP_LDAP_ADMIN_PASSWORD"], "start-keycloak" = ["IDP_KEYCLOAK_DB_PASSWORD"], "configure" = ["IDP_LDAP_ADMIN_PASSWORD", "IDP_DEPLOY_DEX_CLIENT_SECRET"], "check-reset-off" = ["IDP_DEPLOY_DEX_CLIENT_SECRET"], "check-mail-off" = ["IDP_DEPLOY_DEX_CLIENT_SECRET"], "count-check" = [], "cutover-done" = [], "restore-mirror" = [], "restore-mirror-accept-age" = [], "reset-mirror" = [], "mirror-check" = [], "rollback-stop" = [], "rollback-reset" = [] }
+switch_env = { "leaf-issue" = ["LDAP_PROVISIONER_PASSWORD"], "leaf-renew" = [], "leaf-schedule-install" = [], "leaf-schedule-status" = [], "leaf-schedule-remove" = [], "fetch-bundle" = ["THEORG_REGISTRY_PULL_TOKEN"], "unpack-bundle" = ["IDP_CUTOVER_BUNDLE_IDENTITY"], "reset-cutover" = [], "cutover-clean" = [], "restore-keycloak" = ["IDP_KEYCLOAK_DB_PASSWORD"], "restore-openldap" = [], "start-openldap" = ["IDP_LDAP_ADMIN_PASSWORD"], "start-keycloak" = [], "configure" = ["IDP_LDAP_ADMIN_PASSWORD", "IDP_DEPLOY_DEX_CLIENT_SECRET"], "check-reset-off" = ["IDP_DEPLOY_DEX_CLIENT_SECRET"], "check-mail-off" = ["IDP_DEPLOY_DEX_CLIENT_SECRET"], "count-check" = [], "cutover-done" = [], "restore-mirror" = [], "restore-mirror-accept-age" = [], "reset-mirror" = [], "mirror-check" = [], "rollback-stop" = [], "rollback-reset" = [] }
 switch_args = { "fetch-bundle" = ['^m5-[0-9a-f]{12}$'], "unpack-bundle" = ['^[0-9a-f]{64}$', '^[0-9a-f]{64}$', '^[0-9a-f]{64}$'] }
 
 # theOrg's SPIRE, the server's side (d05/apps/workload-identity; asyla #1745): the issuer of the hosts'
