@@ -72,13 +72,13 @@ SPEC = {"host": "d06", "apps_tree": "d06",
         "app": [{"name": "observability", "pull_token_env": "THEORG_REGISTRY_PULL_TOKEN", "verify": ["verify"],
                  "start_env_optional": list(OBS_TOKENS)}]}
 SCRIPT = "~/scripts/d06/apps/observability/observability.sh"
-HOLDER = "spiffe://theorg.asyla.org/d06/observability/emporia-collector"
-IMAGE_ID = "sha256:" + "5" * 64   # the stand-in d06's `image-id` answers with
-GET_ID = f"{SCRIPT} image-id emporia-collector"
+HOLDERS = {s: f"spiffe://theorg.asyla.org/d06/observability/{s}" for s in ("emporia-collector",)}   # in HOLDERS' order
+IMAGE_ID = "sha256:" + "5" * 64   # the stand-in d06's `image-id` answers with, for each holder
 D05 = "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/workload-identity.sh holder-image"
-ADD, ONLY = f"{D05} add {HOLDER} {IMAGE_ID}", f"{D05} only {HOLDER} {IMAGE_ID}"
-BEFORE = [f"d06 {GET_ID}", f"d05 {ADD}"]   # the holder's part of a run before the mint
-AFTER = ["verify", f"d05 {ONLY}"]          # and after the start
+GET_IDS = [f"d06 {SCRIPT} image-id {s}" for s in HOLDERS]
+ADDS, ONLYS = ([f"d05 {D05} {how} {i} {IMAGE_ID}" for i in HOLDERS.values()] for how in ("add", "only"))
+BEFORE = [c for pair in zip(GET_IDS, ADDS) for c in pair]   # the holders' part of a run before the mint
+AFTER = ["verify", *ONLYS]                 # and after the start
 HEAL_AFTER = ["verify", *BEFORE]           # a heal after the start: d05 last, no `only`
 
 
@@ -323,7 +323,7 @@ def given_token_main_cases(seen: dict) -> list[bool]:
                          seen.get("in env at the pull") is False and name not in os.environ, repr(seen)))
         out.append(check("given token: in no SSH child's environment and in none of their commands: d06's image-id, "
                          "d05's add and only, the verify",
-                         len(seen.get("ssh env", [])) == 4 and not any(seen["ssh env"])
+                         len(seen.get("ssh env", [])) == 3 * len(HOLDERS) + 1 and not any(seen["ssh env"])
                          and "stand-in" not in " ".join(seen["order"]), repr(seen.get("ssh env"))))
         out.append(check("given token: the same steps (images, revision, the tool at R, d05), the same mint, the verify with R",
                          seen.get("order") == ["images gitea.asyla.org", "revision", f"tool {REV}", *BEFORE, "mint", *AFTER]
@@ -386,7 +386,8 @@ def holder_main_cases(seen: dict, first: list[str]) -> list[bool]:
            "is two ids": (Done(0, f"{IMAGE_ID}\n{IMAGE_ID}\n"), "is not sha256:<64 hex>"),
            "is nothing": (Done(0, ""), "is not sha256:<64 hex>")}
     for which, what, cases in (("image_id", "the image id", ids), ("add", "add: d05", failures)):
-        reached = BEFORE[:1] if which == "image_id" else BEFORE
+        reached = BEFORE[:1] if which == "image_id" else BEFORE[:2]   # a deploy stops at the first holder
+        asked = GET_IDS if which == "image_id" else BEFORE            # a heal goes on to the next one
         for name, (answer, needle) in cases.items():
             rc, printed, order = run(**{which: answer})
             out.append(check(f"holder: {what} {name}: exit 1, nothing minted, no hub sign-in, no only",
@@ -396,9 +397,9 @@ def holder_main_cases(seen: dict, first: list[str]) -> list[bool]:
             rc, printed, order = run("--installed", **{which: answer})
             out.append(check(f"holder: --installed: {what} {name}: only after the mint, start and verify; a WARNING, no only; "
                              "exit 0",
-                             rc == 0 and order == ["installed gitea.asyla.org", *first[1:], "mint", "verify", *reached]
-                             and "  WARNING: emporia-collector: " in printed and needle in printed
-                             and "if d05 lists none, any image with its compose labels gets it" in printed
+                             rc == 0 and order == ["installed gitea.asyla.org", *first[1:], "mint", "verify", *asked]
+                             and all(f"  WARNING: {s}: " in printed for s in HOLDERS) and printed.count(needle) >= len(HOLDERS)
+                             and printed.count("if d05 lists none, any image with its compose labels gets it") == len(HOLDERS)
                              and "and verifies" in printed.strip().splitlines()[-1], repr((rc, order, printed))))
     for name, (answer, needle) in failures.items():
         rc, printed, order = run(only=answer)
@@ -406,9 +407,11 @@ def holder_main_cases(seen: dict, first: list[str]) -> list[bool]:
         out.append(check(f"holder: only: d05 {name}: exit 1; says that the stack runs and verifies, that d05 may still accept "
                          "the old image, and the command",
                          rc == 1 and order == [*first, *BEFORE, "mint", *AFTER]
-                         and "observability runs on d06 and verifies, but emporia-collector: " in last and needle in last
-                         and "d05 may still accept its old image id too" in last
-                         and f"workload-identity.sh holder-image only {HOLDER} {IMAGE_ID}" in last, repr((rc, order, printed))))
+                         and f"observability runs on d06 and verifies, but {next(iter(HOLDERS))}: " in last
+                         and last.count(needle) >= len(HOLDERS)
+                         and last.count("d05 may still accept its old image id too") == len(HOLDERS)
+                         and all(f"{s}: " in last and f"workload-identity.sh holder-image only {i} {IMAGE_ID}" in last
+                                 for s, i in HOLDERS.items()), repr((rc, order, printed))))
     for name, answers, tail in (("mint", {"rc": 1, "started": False}, ["mint"]),
                                 ("start", {"rc": 1, "started": True}, ["mint"]),
                                 ("verify", {"verify_rc": 1}, ["mint", "verify"])):
@@ -420,6 +423,55 @@ def holder_main_cases(seen: dict, first: list[str]) -> list[bool]:
     return out
 
 
+def budget_cases() -> list[bool]:
+    """d05's time in a heal, with three stand-in holders and a clock that each call moves: together at
+    most 120 s, whatever each takes, and a holder for which nothing is left is a WARNING and not asked. A
+    deploy's calls keep their own limits."""
+    import types
+    out = []
+    three = [(s, f"spiffe://x/{s}") for s in ("one", "two", "three")]
+
+    def run(installed: bool, takes) -> tuple[list[tuple[str, int]], dict, str]:
+        """add_holder_images. TAKES(call, limit): the seconds a call takes; its limit or more is a timeout."""
+        calls, clock = [], [1000.0]
+
+        def ssh(target, cmd, **kw):
+            call = next(f"{w} {s}" for w in ("image-id", "add") for s, _ in three if f" {w} " in cmd and s in cmd.split("/")[-1])
+            calls.append((call, kw["timeout"]))
+            used = takes(call, kw["timeout"])
+            clock[0] += min(used, kw["timeout"])
+            if used >= kw["timeout"]:
+                raise subprocess.TimeoutExpired("ssh", kw["timeout"])
+            return Done(0, f"{IMAGE_ID}\n" if call.startswith("image-id") else "")
+        real, bh.ssh = (dr.HOLDERS, dr.time), ssh
+        dr.HOLDERS, dr.time = three, types.SimpleNamespace(monotonic=lambda: clock[0])
+        try:
+            added, printed = quiet(lambda: dr.add_holder_images(SPEC, installed, set()))
+        finally:
+            (dr.HOLDERS, dr.time), bh.ssh = real, _no_contact
+        return calls, added, printed
+
+    skipped = "nothing is left of the 120 s that a heal has for all holders"
+    calls, added, printed = run(True, lambda call, limit: limit)
+    out.append(check("budget: a heal whose every call hangs: two holders' image-id, 60 s each, then nothing is left; the third "
+                     "is a WARNING and not asked",
+                     calls == [("image-id one", 60), ("image-id two", 60)] and added == {} and printed.count("WARNING: ") == 3
+                     and printed.count(skipped) == 1 and f"WARNING: three: d05's list not asked: {skipped}" in printed,
+                     repr((calls, added, printed))))
+    calls, added, printed = run(True, lambda call, limit: 50)
+    out.append(check("budget: a heal with slow calls: the third has only what is left, and the rest is a WARNING each",
+                     calls == [("image-id one", 60), ("add one", 60), ("image-id two", 20)] and sum(t for _, t in calls[2:]) + 100 <= 120
+                     and added == {"spiffe://x/one": IMAGE_ID} and printed.count("WARNING: ") == 2, repr((calls, added, printed))))
+    calls, added, printed = run(True, lambda call, limit: 2)
+    out.append(check("budget: a heal with quick calls adds every holder, no WARNING",
+                     len(calls) == 6 and {t for _, t in calls} == {60} and list(added) == [i for _, i in three]
+                     and "WARNING" not in printed, repr((calls, added, printed))))
+    calls, added, printed = run(False, lambda call, limit: 100)
+    out.append(check("budget: a deploy has no such budget: each holder has its own 120 and 285 s",
+                     [t for _, t in calls] == [120, 285] * 3 and len(added) == 3 and skipped not in printed, repr((calls, added))))
+    return out
+
+
 def holder_cases() -> list[bool]:
     """HOLDERS against the files it repeats: the holder table d05 gets, compose.yml and IDENTITIES."""
     table = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())["holders"]
@@ -428,7 +480,7 @@ def holder_cases() -> list[bool]:
     images = dr.compose_images(dr.HERE / "compose.yml")
     return [
         check("holders: each with its SPIFFE id as d05's spiffe-roles.json has it",
-              bool(dr.HOLDERS) and set(dr.HOLDERS) <= set(here), repr((dr.HOLDERS, here))),
+              dr.HOLDERS == list(HOLDERS.items()) and set(dr.HOLDERS) <= set(here), repr((dr.HOLDERS, here))),
         check("holders: every service that signs in by spiffe in compose.yml, no other, and none has an IDENTITIES line",
               len(dr.HOLDERS) == compose.count("\n      OPENBAO_IDENTITY: spiffe\n")
               and all("OPENBAO_IDENTITY: spiffe" in service_block(compose, s) for s, _ in dr.HOLDERS)
@@ -511,11 +563,12 @@ def main_cases() -> list[bool]:
     os.environ.update(dict.fromkeys((*OTHER_VAULT_VARS, OBS_TOKENS[0]), OTHER_STAND_IN))
     try:
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--dry-run"])))
-        out.append(check("dry run: the plan has the pin, the holder and both of its d05 steps, with a failure's end",
-                         len(pin) == 1 and pin[0] in printed and f"4. d06: {GET_ID}:" in printed
-                         and f"   d05: {D05} add {HOLDER} I (no token; at most 285 s); a failure: exit 1, nothing minted" in printed
-                         and f"8. d05: {D05} only {HOLDER} I (no token; at most 90 s), after a verify that passed; "
-                             "a failure: exit 1" in printed, printed))
+        out.append(check("dry run: the plan has each pin, each holder and both of its d05 steps, with a failure's end",
+                         len(pin) == len(HOLDERS) and all(p in printed for p in pin) and all(
+                             f"4. d06: {SCRIPT} image-id {s}:" in printed
+                             and f"   d05: {D05} add {i} I (no token; at most 285 s); a failure: exit 1, nothing minted" in printed
+                             and f"8. d05: {D05} only {i} I (no token; at most 90 s), after a verify that passed; "
+                                 "a failure: exit 1" in printed for s, i in HOLDERS.items()), printed))
         out.append(check("dry run: prints the plan (images, revision, tool, mint, verify with R), runs nothing, exit 0",
                          rc == 0 and not seen and "DRY RUN" in printed and all(n in printed for n in OBS_TOKENS)
                          and f"2. d06: {SCRIPT} digests" in printed and f"R and TOOL_REV {dr.TOOL_REV[:12]} on its origin/main" in printed
@@ -531,7 +584,7 @@ def main_cases() -> list[bool]:
                          repr((rc, sorted(env), printed))))
         out.append(check("run: vault_identity.py --token-role observability-d06, one --identity per component, then the app start",
                          argv[1:2] == ["-I"] and argv[2].endswith("vault_identity.py")
-                         and argv[3:5] == ["--token-role", "observability-d06"] and argv.count("--identity") == 5
+                         and argv[3:5] == ["--token-role", "observability-d06"] and argv.count("--identity") == len(OBS_TOKENS)
                          and argv[argv.index("--") + 1:][1:] == [str(REPO / "scripts/build_host.py"), "d06", "build", "--only",
                                                                  "apps", "--app", "observability", "--apply"],
                          repr(argv)))
@@ -543,16 +596,19 @@ def main_cases() -> list[bool]:
                          rc == 0 and seen.get("verify") == ("d06", f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify")
                          and "verifies" in printed and REV in printed,
                          repr((rc, seen.get("verify"), printed))))
-        out.append(check("run: the last line counts the identities and the holders and has the pin's commit",
-                         f"observability started on d06 with 5 vault identities and 1 SPIFFE holder(s) at theOrg "
-                         f"observability {REV} (observability-emporia-collector pinned at {dr.pin_commit(pin[0])[:12]}), "
-                         "and verifies" == printed.strip().splitlines()[-1], printed))
+        pinned = "".join(f" (observability-{s} pinned at {dr.pin_commit(p)[:12]})"
+                         for s, p in zip(sorted(HOLDERS), pin, strict=True))
+        out.append(check("run: the last line counts the identities and the holders and has each pin's commit",
+                         f"observability started on d06 with {len(OBS_TOKENS)} vault identities and {len(HOLDERS)} SPIFFE "
+                         f"holder(s) at theOrg observability {REV}{pinned}, and verifies"
+                         == printed.strip().splitlines()[-1], printed))
         out.append(check("run: d05 gets no stdin, shows its lines, and has the time of its longest wait (the lock's 60 s; "
                          "for add 193 s more) and a rest",
                          seen["kw"] == {"image-id": {"check": False, "timeout": dr.DIGESTS_TIMEOUT},
                                         "add": {"check": False, "stream": True, "timeout": 285},
                                         "only": {"check": False, "stream": True, "timeout": 90}}
-                         and dr.HOLDER_LOCK_WAIT == 60 and 285 >= 60 + 193 + 30 and 285 + 90 <= 1500 / 4, repr(seen["kw"])))
+                         and dr.HOLDER_LOCK_WAIT == 60 and 285 >= 60 + 193 + 30
+                         and 285 + 90 * len(HOLDERS) < 1500 / 2, repr(seen["kw"])))   # one add at its limit, each only
         out += holder_main_cases(seen, first)
         seen.clear()
         seen.update(revision_stop="the theOrg images were built from different commits; nothing minted")
@@ -622,7 +678,7 @@ def main_cases() -> list[bool]:
                          and seen.get("revision_installed") is True   # a pin that cannot be read: a WARNING
                          and seen.get("verify") == ("d06", f"OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION={REV} {SCRIPT} verify")
                          and printed.strip().splitlines()[-1].endswith(
-                             "and verifies (a heal: emporia-collector only warns, and d05 keeps every image id it has)"),
+                             f"and verifies (a heal: {', '.join(HOLDERS)} only warns, and d05 keeps every image id it has)"),
                          repr((rc, seen, printed))))
         seen.clear()
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--installed", "--revision-only"])))
@@ -640,8 +696,10 @@ def main_cases() -> list[bool]:
                          and "else a WARNING, and the run goes on without it: no steps 3 and 4 for it" in printed
                          and f"{SCRIPT} images" not in printed, printed))
         out.append(check("installed with dry run: the plan has the add after the verify, a WARNING at most, and no only",
-                         [ln[0] for ln in printed.splitlines() if ln[1:3] == ". "] == list("12356748")
-                         and f"   d05: {D05} add {HOLDER} I (no token; at most 60 s); a failure: a WARNING\n" in printed
+                         [ln[0] for ln in printed.splitlines() if ln[1:3] == ". "] == list("123567" + "4" * len(HOLDERS) + "8")
+                         and all(f"   d05: {D05} add {i} I (no token; at most 60 s); a failure: a WARNING\n" in printed
+                                 for i in HOLDERS.values())
+                         and printed.count("after a verify that passed; all holders together at most 120 s)") == len(HOLDERS)
                          and "\n8. not in a heal: d05 keeps every image id it has\n" in printed
                          and "holder-image only" not in printed, printed))
         seen.clear()
@@ -1937,10 +1995,11 @@ def service_state_cases() -> list[bool]:
     return out
 
 
-# stack_targets' contacts, stubbed: every container started at epoch 1000; curl answers $TARGETS.
+# stack_targets' contacts, stubbed: every container started at epoch 1000, but $GONE, which has none;
+# curl answers $TARGETS.
 TARGETS_STUBS = r'''
 expected_services() { echo "$EXPECTED"; }
-started_at() { echo 1000.000; }
+started_at() { if [[ " $* " == *" ${GONE:-none} "* ]]; then return 1; fi; echo 1000.000; }
 curl() { printf '%s' "$TARGETS"; }
 '''
 
@@ -1963,11 +2022,14 @@ def stack_targets_cases() -> list[bool]:
         return {"labels": {"job": job, "instance": instance}, "health": health, "lastError": error,
                 "lastScrape": "2026-12-03T00:00:00.5Z"}
 
-    def run(targets: list[dict], expected: str = everything) -> tuple[int, str]:
-        p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{lists}\n{shell_function(sh, 'stack_targets')}\n"
+    funcs = "\n".join(shell_function(sh, n) for n in ("is_holder", "is_heal", "stack_targets"))
+
+    def run(targets: list[dict], expected: str = everything, holders: str = " ".join(shell_words(sh, "SPIFFE_HOLDERS")),
+            **env: str) -> tuple[int, str]:
+        p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{lists}\nSPIFFE_HOLDERS='{holders}'\n{funcs}\n"
                                     f"{TARGETS_STUBS}\nstack_targets"],
                      env={"PATH": os.environ["PATH"], "EXPECTED": expected,
-                          "TARGETS": json.dumps({"data": {"activeTargets": targets}})},
+                          "TARGETS": json.dumps({"data": {"activeTargets": targets}}), **env},
                      capture_output=True, text=True, timeout=60)
         return p.returncode, p.stdout + p.stderr
 
@@ -2003,6 +2065,22 @@ def stack_targets_cases() -> list[bool]:
          run([t for t in mine if t["labels"]["job"] not in off] + others, replica), 0, agent)
     case(f"a replica without {ends} fails (it runs blackbox-exporter)",
          run([t for t in mine if t["labels"]["job"] not in off | {ends}] + others, replica), 1, f"{ends}: no target")
+
+    # A holder (a stand-in: scrape-proxy, which has a job here): only a heal leaves its job out.
+    svc, heal = "scrape-proxy", {"OBSERVABILITY_HEAL": "1"}
+    both = {"holders": f"emporia-collector {svc}"}
+    rest = [t for t in mine if t["labels"]["job"] != svc] + others
+    for what, targets, env, needle in (
+            ("down", [*rest, target(svc, "p", "down", "refused")], {}, f"{svc} p: down refused"),
+            ("without a target", rest, {}, f"{svc}: no target"),
+            ("without a container", [*rest, target(svc, "p")], {"GONE": f"{svc}-1"}, "")):
+        case(f"a holder {what} fails", run(targets, **both, **env), 1, needle)
+        case(f"a holder {what} passes in a heal, the other jobs judged", run(targets, **both, **env, **heal), 0,
+             f"{len(mine) - 1} targets up in {len(own) - 1} jobs")
+        case(f"{svc} {what} fails in a heal when it is no holder", run(targets, holders="emporia-collector", **env, **heal), 1, needle)
+    case("another job down fails in a heal too",
+         run([t for t in mine if t["labels"]["job"] != "loki"] + others + [target("loki", "l", "down", "refused")], **both, **heal),
+         1, "loki l: down refused")
 
     # The scrape file's host:port targets by job (its one-line lists), against the script's entries.
     found, job = [], ""
@@ -2601,6 +2679,7 @@ results = [
     *run_start_cases(),
     *main_cases(),
     *holder_cases(),
+    *budget_cases(),
     *pin_cases(),
     *heal_cases(),
     *given_token_cases(),

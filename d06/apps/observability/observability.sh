@@ -534,19 +534,19 @@ ensure_networks() {
   done
 }
 
-# The external volume compose.yml gives emporia-collector: the directory with the socket of the
-# host's SPIRE agent, which the app workload-identity-agent owns and normally makes. Made here only
+# The external volume compose.yml gives each holder (SPIFFE_HOLDERS): the directory with the socket of
+# the host's SPIRE agent, which the app workload-identity-agent owns and normally makes. Made here only
 # when it is absent: a rebuilt d06 is not enrolled yet (a person approves that), so the agent's app
-# has started nothing and made no volume, and compose then refuses to start the collector. An empty
-# one is enough: the collector starts without a login and tries again, and the agent's app uses this
+# has started nothing and made no volume, and compose then refuses to start a holder. An empty
+# one is enough: a holder starts without a login and tries again, and the agent's app uses this
 # volume later (its compose warns that it did not make it). Serving host only: no replica service
-# mounts it. Never removed here. One that cannot be made stops only the collector.
+# mounts it. Never removed here. One that cannot be made stops only the holders.
 SOCKET_VOLUME="workload-identity-agent-socket"
 ensure_volume() {
   if docker volume inspect "$SOCKET_VOLUME" >/dev/null 2>&1; then return 0; fi
-  info "volume $SOCKET_VOLUME: creating (the app workload-identity-agent has not made it; emporia-collector has no login until that app's agent runs)"
+  info "volume $SOCKET_VOLUME: creating (the app workload-identity-agent has not made it; no login until that app's agent runs: $SPIFFE_HOLDERS)"
   docker volume create "$SOCKET_VOLUME" >/dev/null \
-    || warn "cannot create volume $SOCKET_VOLUME; emporia-collector cannot start without it"
+    || warn "cannot create volume $SOCKET_VOLUME; cannot start without it: $SPIFFE_HOLDERS"
 }
 
 # Each holder (SPIFFE_HOLDERS) by itself, after the rest of the stack: not waited for, and whatever
@@ -738,7 +738,8 @@ check_self_probes() {
 # exit 1. health is that scrape's outcome, which Prometheus also writes as up (1 when up). S: the
 # later .State.StartedAt of prometheus-1 and the job's service (STACK_JOBS; prometheus-1 alone for
 # a job not listed there). A listed job whose service is not expected here (a replica's, or a
-# tokened service never deployed: expected_services) is left out: its target cannot be up. The jobs
+# tokened service never deployed: expected_services) is left out: its target cannot be up. In a heal
+# the job of a holder (SPIFFE_HOLDERS) is left out too, up or down: a heal never fails for one. The jobs
 # of OTHER_STACK_JOBS must have a target at each instance listed for them and at no other, but
 # their health is another stack's: not judged.
 stack_targets() {
@@ -748,7 +749,7 @@ stack_targets() {
   base="$(started_at prometheus-1)" || return 1
   for entry in $STACK_JOBS; do
     job="${entry%%:*}"; svc="${entry#*:}"
-    if [[ "$expected" != *" $svc "* ]]; then args+=("$job=-"); continue; fi
+    if [[ "$expected" != *" $svc "* ]] || { is_heal && is_holder "$svc"; }; then args+=("$job=-"); continue; fi
     since="$(started_at prometheus-1 "$svc-1")" || return 1
     args+=("$job=$since")
   done
