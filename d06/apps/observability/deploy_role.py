@@ -11,8 +11,8 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    theOrg image, so a newer `latest` replaces the one d06 has (a third-party image, pinned by
    version, only when missing). The installed script must list theOrg images of the tag this
    repo's observability.sh names (`latest`, or a theOrg sha a commit pins), each on its REGISTRY.
-   Exempt is an image this repo's compose.yml pins (REPO:<theOrg commit>@sha256:<digest>: the
-   emporia-collector, asyla #1811): d06 must list exactly that reference, and `images` pulls it
+   Exempt is an image this repo's compose.yml pins (REPO:<theOrg commit>@sha256:<digest>: those of
+   HOLDERS, asyla #1811, #1835): d06 must list exactly that reference, and `images` pulls it
    only when it is missing. Any other pin, or none, is another scripts tree: exit 1, nothing minted.
 2. revision: the theOrg observability commit R the pulled images were built from. `observability.sh
    digests` on d06 (no token) gives the registry digest each theOrg image was pulled by (the same
@@ -44,7 +44,7 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    OPENBAO_TOKEN, VAULT_TOKEN and BAO_ROOT_TOKEN are removed from it. With
    OBSERVABILITY_DEPLOY_VAULT_TOKEN set (below), that token instead: no hub sign-in.
 6. `vault_identity.py --token-role observability-d06` with one --identity per IDENTITIES line
-   (one wrapped token for each of the five components scrape-proxy, alert-relay, loki-gateway,
+   (one wrapped token for each of the components alert-relay, loki-gateway,
    prometheus-write-gateway and pushgateway-gateway; each gateway's records are every account of
    its registry, loki-clients.toml, prometheus-write-clients.toml and pushgateway-clients.toml;
    the role grants loki-gateway's since theorg #1276, and until it has the other two components
@@ -91,7 +91,7 @@ image or d05. It starts the holder if it can, and never waits for it or fails be
   commit is not on origin/main. The images that follow the tag are read as ever.
 - step 7: `verify` gets OBSERVABILITY_HEAL=1: it warns about a holder and fails for everything else.
   With a scripts tree on d06 older than that, a heal brings the tokens back but may be reported as
-  failed: the old `up` leaves the collector alone without its token, and the old `verify` fails while
+  failed: the old `up` leaves a holder alone without its token, and the old `verify` fails while
   it loops.
 - step 4 comes last, after a verify that passed, so the alerts never wait for d05 (`image-id` and
   `add` can take minutes), and all holders together have 120 s (HEAL_BUDGET); one for which nothing is
@@ -200,6 +200,7 @@ VERIFY_TIMEOUT = 1800   # s: verify waits up to VERIFY_WAIT_S (300 s) per wait, 
 # HOLDER_HOST, whose SPIRE gives the identity only to the images listed there (steps 4 and 8).
 HOLDERS = [
     ("emporia-collector", "spiffe://theorg.asyla.org/d06/observability/emporia-collector"),
+    ("scrape-proxy", "spiffe://theorg.asyla.org/d06/observability/scrape-proxy"),
 ]
 HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # d05's `holder-image` first waits for the app's lock (a run of the host certificate's timer holds it
@@ -220,7 +221,7 @@ HEAL_BUDGET = 120   # s: all of them together, for every holder; one for which n
 
 # (component, the variable observability.sh up receives its wrapping token in, KV records): a
 # record is a name under KV, or a full mount-first path when it starts with "secret/" (kv_path).
-# Plain paths: vault_identity.py kv= takes no #field. One line per component: five wrapped tokens.
+# Plain paths: vault_identity.py kv= takes no #field. One line per component, each with its own wrapped token.
 def loki_client_names(registry: Path) -> list[str]:
     """The account names of a gateway registry in loki-clients.toml's format (its [clients.<name>]
     tables), in the file's order."""
@@ -228,7 +229,6 @@ def loki_client_names(registry: Path) -> list[str]:
 
 
 IDENTITIES = [
-    ("scrape-proxy", "SCRAPE_PROXY_OPENBAO_WRAPPED_TOKEN", ["home-assistant-prometheus-token"]),
     # The SMTP login, the Watchdog's ping URL (on: observability.sh ALERT_WATCHDOG_PING), the
     # Vikunja token for alert tasks in project 170 (user svc-alert-relay-d06's, outside KV:
     # secrets-vault#46, 5a75b93, grants token role observability-d06 read on it), the delivery
