@@ -11,9 +11,9 @@ theOrg observability `DEPLOY.md`, last read at main `f7579118fdac5d90101a5ec6698
 from the images' provenance at deploy: `deploy_role.py` pulls every image on d06, reads the theOrg
 commit each was built from out of the provenance attestation the registry holds for the digest d06
 pulled, and stops, with nothing minted or started, when one is missing, names no theOrg commit, or
-the images disagree. It prints that revision and passes it to `verify`. One image does not follow
-`latest`: emporia-collector's is pinned by digest in `compose.yml`
-([A new version of the collector](#a-new-version-of-the-collector)).
+the images disagree. It prints that revision and passes it to `verify`. The images of the
+[SPIFFE holders](#spiffe-holders) do not follow `latest`: they are pinned by digest in `compose.yml`
+([A new version of a pinned image](#a-new-version-of-a-pinned-image)).
 
 - `compose.yml`: theOrg's `docker-compose.yml` with `compose.docker-socket.yml`,
   `compose.blackbox.yml` and `compose.cadvisor.yml` (at 7c200a7, asyla #1694) folded in (the
@@ -26,7 +26,7 @@ the images disagree. It prints that revision and passes it to `verify`. One imag
   data directories and keeps the start order. A replica (a host with `[replica] of = "d06"`) runs
   only the services with nothing to reach off the host (cadvisor among them): no alert-relay, emporia-collector,
   scrape-proxy, Vector or any of the three gateways.
-- `deploy_role.py`: the deploy (below): pulls, tells d05 the collector's image, mints the five wrapped
+- `deploy_role.py`: the deploy (below): pulls, tells d05 the holders' images, mints the wrapped
   tokens, starts the stack.
 - `loki_accounts.py` and the three account registries, created once in OpenBao (Secrets, below):
   `loki-clients.toml`, asyla's own 14 Loki accounts for d06, which loki-gateway checks
@@ -108,15 +108,20 @@ environment variables that the workstation sends at use over SSH stdin (build_ho
   at start and holds the real token in memory, so what Docker keeps in the container's config is a
   spent wrapping token. A wrapping token lapses 300 s after it is minted.
 
-emporia-collector has no token from us (asyla #1811). It gets its SPIFFE identity,
-`spiffe://theorg.asyla.org/d06/observability/emporia-collector`, from SPIRE's agent on d06 (the app
-`workload-identity-agent`), over the socket in the volume `workload-identity-agent-socket`, and signs
-in to OpenBao with it. SPIRE gives that identity only to the image ids that d05 lists
+### SPIFFE holders
+
+A holder is a service that signs in to OpenBao by its SPIFFE identity. It has no token from us. The holders are in `SPIFFE_HOLDERS`
+(`observability.sh`) and `HOLDERS` (`deploy_role.py`): emporia-collector.
+
+A holder gets its identity, `spiffe://theorg.asyla.org/d06/observability/<service>`, from SPIRE's agent on d06 (the app
+`workload-identity-agent`), over the socket in the volume `workload-identity-agent-socket`. It signs in with it as the role
+`spiffe-observability-<service>`. SPIRE gives the identity only to the image ids that d05 lists
 ([Holders](../../../d05/apps/workload-identity/README.md#holders)).
 
-Each component reads only the records its role policy grants (secrets-vault
-`policies/hubs.toml`, `[token_roles.observability-d06.components]`; emporia-collector's is the role
-`spiffe-observability-emporia-collector`), named in `compose.yml`, all
+### What each component reads
+
+Each component reads only the records its policy grants (secrets-vault `policies/hubs.toml`,
+`[token_roles.observability-d06.components]`; a holder's role has the same policy), named in `compose.yml`, all
 under `secret/hubs/asyla/` but alert-relay's Vikunja token:
 
 - alert-relay (`ALERT_RELAY_<X>_KV`, `PATH#FIELD`): `smtp-relay-username#value`,
@@ -218,16 +223,16 @@ cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_
 ```
 
 It pulls first (`observability.sh images`: every theOrg image, so a newer `latest` replaces the one
-d06 has; pushgateway and cadvisor, pinned by version, and the pinned emporia-collector only when missing), then reads the theOrg revision R the
+d06 has; pushgateway and cadvisor, pinned by version, and the holders' pinned images only when missing), then reads the theOrg revision R the
 images were built from (`observability.sh digests`, then the registry's provenance attestation of
 each digest, every answer hash-checked against its digest; each digest must name exactly one commit,
 the images must agree, every theOrg image and the provenance source must be on `REGISTRY`, and R must
-be on the theOrg clone's `origin/main`; the pinned collector is checked against its own commit, below),
-then tells d05 the collector's image, then mints the five wrapped tokens with theOrg's tool at
+be on the theOrg clone's `origin/main`; each pinned image is checked against the commit in its own tag, below),
+then tells d05 the holders' images, then mints the wrapped tokens with theOrg's tool at
 `TOOL_REV` (`deploy_role.py`; the tool runs with asyla's hub token, so it stays at a commit asyla
 reviewed while the images follow `latest`) and starts the stack (`build_host.py d06 build --only apps --app observability --apply`, which runs
 `observability.sh up`), then runs `OBSERVABILITY_REVISION=R observability.sh verify` on d06
-(`--only apps` skips build_host's verify phase) and exits 1 when it fails; last it takes the collector's old image off d05's list.
+(`--only apps` skips build_host's verify phase) and exits 1 when it fails; last it takes the holders' old images off d05's list.
 `deploy_role.py --dry-run` prints the plan and contacts
 nothing (its header has the steps, 1 to 8). `deploy_role.py --revision-only` (same command line) pulls,
 reads R and checks the minting tool, prints `R = <sha>` and stops: no hub token, nothing minted,
@@ -235,25 +240,25 @@ nothing started, d05 not contacted. When theOrg changed `scripts/vault_identity.
 `TOOL_REV` and R, the deploy stops before the mint: read the change, then bump `TOOL_REV` in a
 commit here. On a failure it says which step failed: the mint (nothing
 started) or the start (the stack may be partly recreated: run `observability.sh status` and
-`verify` on d06). If d06's installed `observability.sh` lists images of another tag, or another pin of the collector, d06's
+`verify` on d06). If d06's installed `observability.sh` lists images of another tag, or another pin, d06's
 scripts tree is not master yet: after the merge, install it with `build_host.py d06 build --only
 bootstrap --apply` (the error prints the whole command). `up` never pulls while a wrapped token is in its environment, since a pull
-could outlast the token: a missing image there is an error (the collector's: a warning). `up` recreates each tokened container
+could outlast the token: a missing image there is an error (a holder's: a warning). `up` recreates each tokened container
 with its new token and leaves the others as they are unless their configuration changed.
 
 A tokened service starts only when its token is set and not empty. Without it, `up` leaves that
 service as it is, running or not, with a warning, and `verify` skips a tokened service that has
 neither a container nor a token (a warning). So `observability.sh up` by hand, or a d06 build
 without the tokens, starts the rest
-and never fails on a component it cannot start. `restart` on d06 refuses unless all five tokens
-are set, because `down` removes the tokened containers. After `down`, they come back only with a
-deploy. emporia-collector has no token, so a restart of it needs no deploy. Every `up` on d06 starts it when its image is
-there: last, by itself, and without waiting for it (after 120 s Compose is stopped, with a warning). Without the image `up`
-leaves it as it is, with a warning. `restart` refuses then, because `down` would remove it. A replica never starts it.
+and never fails on a component it cannot start. `restart` on d06 refuses unless every token
+is set, because `down` removes the tokened containers. After `down`, they come back only with a
+deploy. A holder has no token, so a restart of it needs no deploy. Every `up` on d06 starts each holder whose image is
+there: after the rest, one by one, and without waiting for it to work (after 120 s Compose is stopped, with a warning). Without its
+image `up` leaves a holder as it is, with a warning. `restart` refuses then, because `down` would remove it. A replica never starts one.
 
-The first `up` leaves the collector out. So it does not apply a change of the network `observability-net` in `compose.yml` while
-the collector is attached to it. Such a change needs `restart`, which removes every container first. On d06 `restart` wants all
-five tokens, so there it is `observability.sh down` and then a deploy.
+`up` starts the rest without the holders. So it does not apply a change of a network in `compose.yml` while a holder is attached to
+it. Such a change needs `restart`, which removes every container first. On d06 `restart` wants every token, so there it is
+`observability.sh down` and then a deploy.
 
 ### A merge is the decision to deploy
 
@@ -269,65 +274,71 @@ Thursday at 05:00 deploys it, with nobody watching. So do these in one sitting:
 
 3. [Deploy](#deploy), without `--installed`.
 
-A heal between the merge of a new collector pin and its deploy brings the tokens back and goes on without the new pin, with a
-WARNING. It pulls nothing and tells d05 nothing. The collector keeps its old image, and one that is down may stay down until the deploy.
+A heal between the merge of a new pin and its deploy brings the tokens back and goes on without the new pin, with a
+WARNING. It pulls nothing and tells d05 nothing about that holder. The holder keeps its old image, and one that is down may stay down
+until the deploy.
 If d06's scripts are from before asyla #1811, the heal may also be reported as failed, though the tokens are back.
 
 ### What d05 gets
 
-d05 gets the collector's image id and no secret, with
+d05 gets the image id of each [holder](#spiffe-holders) and no secret, with
 [`holder-image`](../../../d05/apps/workload-identity/README.md#switches). Both steps are part of a deploy without `--installed`:
 
 - **Step 4, before the mint: `add`.** d05 accepts the new image next to the old one. It waits until SPIRE has it. When it
   fails, the deploy stops with nothing minted and nothing started. The added id stays on the list, which does no harm.
-- **Step 8, after a `verify` that passed: `only`.** d05 accepts that one image and no other. When it fails, the deploy exits 1,
-  but the stack runs and verifies. Run the deploy again, or the command that it prints.
+- **Step 8, after a `verify` that passed: `only`.** d05 accepts that one image for the holder and no other. When it fails, the
+  deploy exits 1, but the stack runs and verifies. Run the deploy again, or the command that it prints.
 - When the mint, the start or `verify` fails, step 8 does not run. d05 then accepts both images, so either can run.
-- `verify` also fails when the collector still runs another image than `compose.yml` names, because `up` could not recreate it.
+- `verify` also fails when a holder still runs another image than `compose.yml` names, because `up` could not recreate it.
   So step 8 never takes the running image off the list.
 
 Without `--installed`, d05 has to answer: no deploy while it is down.
 
-With `--installed` (the hourly heal) the alerts come first. The heal starts the collector if it can. It never waits for it, and
-never fails because it does not work. d05 comes last:
+With `--installed` (the hourly heal) the alerts come first. The heal starts each holder if it can. It never waits for one, and
+never fails because one does not work. d05 comes last:
 
-- Step 4 (`add`) runs after a `verify` that passed, not before the mint. Until then a collector whose image is not on d05's list
-  has no login; it tries again by itself.
-- Step 8 (`only`) never runs, because a heal has not shown that the collector works. d05 keeps every image id it has.
+- Step 4 (`add`) runs after a `verify` that passed, not before the mint. Until then a holder whose image is not on d05's list
+  has no login; it tries again by itself. All holders together have 120 s for this step.
+- Step 8 (`only`) never runs, because a heal has not shown that the holders work. d05 keeps every image id it has.
 
 Each of these is only a WARNING:
 
-- d05 does not answer, or the step there fails. If d05 lists images for the collector, it gets its identity only when its
+- d05 does not answer, or the step there fails. If d05 lists images for the holder, it gets its identity only when its
   image is among them. If d05 lists none, any image with its compose labels gets the identity.
-- d06 does not have the pinned image. Step 4 is then skipped.
-- The collector runs another image than the pinned one.
+- Nothing is left of the 120 s. The holder is then skipped.
+- d06 does not have the pinned image. Step 4 is then skipped for that holder.
+- A holder runs another image than the pinned one.
 - The registry cannot give the pinned image's provenance. d06 has the image already, by the digest in `compose.yml`.
 
-One thing about the collector still stops a heal: the provenance names another commit than the pin, or the pin's commit is
+One thing about a holder still stops a heal: the provenance names another commit than the pin, or the pin's commit is
 not on theOrg's `main`. Then the image is not what the pin says.
 
-### The collector without a login
+### A holder without a login
 
-It tries again by itself, and turns unhealthy after 15 minutes without a login to OpenBao. Nothing else in the stack needs it:
+It tries again by itself, and is unhealthy after 15 minutes without a login to OpenBao. Nothing else in the stack needs it to start:
 
 - `up` does not fail for it. The other containers are started first.
 - A deploy fails, at `verify`. The rest runs, and step 8 does not.
 - A heal only warns, so host-maintenance does not hold the next one because of it.
 - `ContainerUnhealthy` reports it once it is unhealthy.
 
-**A collector that loops** is another case: with wrong settings it exits at once, and Docker starts it again. No heal
+What stops meanwhile:
+
+- emporia-collector: no new Emporia data until its login. It needs OpenBao only to sign in to Emporia, so one that has done that goes on.
+
+**A holder that loops** is another case: with wrong settings it exits at once, and Docker starts it again. No heal
 looks for that, and new tokens would not help. Correct `compose.yml`, and deploy. Two things report it:
 
 - `ContainerRestartLoop` (theOrg `alerts/containers.yml` at 1901222): 3 starts in 10 minutes, and running less than 90% of the time. It
   should fire here; that is read from the rule, not tried.
 - host-maintenance's monitor, with "restarted Nx since last check".
 
-**A rebuilt d06** has a collector without a login. A person has to approve the host first
+**A rebuilt d06** has holders without a login. A person has to approve the host first
 ([A rebuilt host](../workload-identity-agent/README.md#a-rebuilt-host)). Until then no agent runs, and the agent's app may not have made its
-volume. `observability.sh up` makes an empty one, as Docker would not start the collector without it. The collector
-waits, so the deploy's `verify` fails, and after 15 minutes the collector is unhealthy. The rest runs, the alerts too. The
-agent's app uses that volume later; its compose warns each time that it did not make it. The deploy puts the image's id on
-d05 before the start. Once the host is approved and its agent runs, the collector signs in by itself. Then run the deploy
+volume. `observability.sh up` makes an empty one, as Docker would not start a holder without it. The holders
+wait and turn unhealthy, and the deploy's `verify` fails. The rest runs, the alerts too. The
+agent's app uses that volume later; its compose warns each time that it did not make it. The deploy puts the images' ids on
+d05 before the start. Once the host is approved and its agent runs, the holders sign in by themselves. Then run the deploy
 again, for `verify` and step 8.
 
 ## Hardware alerts (asyla #610)
@@ -436,37 +447,37 @@ healthy and its target up.
 
 ## Restart behaviour
 
-After a reboot of d06 or a Docker restart, alert-relay and scrape-proxy start
+After a reboot of d06 or a Docker restart, the tokened services (alert-relay, scrape-proxy and the gateways) start
 again under `restart: unless-stopped` with a spent wrapping token. Each exits on it and Docker
 starts it again: they loop until the next deploy. While alert-relay loops, Alertmanager's
 deliveries fail, so no alert is filed or emailed, including the alerts about the loop. The trends
-Prometheus gets no Home Assistant data meanwhile. `verify` fails while either loops. After any
+Prometheus gets no Home Assistant data meanwhile, and nothing gets in through a gateway. `verify` fails while one loops. After any
 reboot or Docker restart on d06, run the deploy.
 
-emporia-collector has no token to spend, so it does not loop: it signs in again by its SPIFFE identity once
-d06's agent runs, and backfills what Emporia still holds. No heal is needed for it
-([The collector without a login](#the-collector-without-a-login)).
+A [holder](#spiffe-holders) has no token to spend, so it does not loop: it signs in again by its SPIFFE identity once
+d06's agent runs. No heal is needed for it ([A holder without a login](#a-holder-without-a-login)). emporia-collector then
+backfills what Emporia still holds.
 
 A reboot comes without anyone deciding it: host-maintenance's `os` rota patches d06 on Fridays
 (host-maintenance `setup/schedules.py:75-77` at f7b027c, `config/maintenance.toml:55`) and reboots
 when the host says one is required (`remote/maint_host.py:301-306`). What notices the loop:
 
 - now: host-maintenance's restart count, a "container ... restarted Nx since last check" warning
-  for each of the two (`runner/maint.py:295-298`);
+  for each (`runner/maint.py:295-298`);
 - the watchdog ping (`ALERT_WATCHDOG_PING="on"`): the healthchecks.io dead-man check, since
   Alertmanager's Watchdog reaches it only through alert-relay: a relay looping on a spent token
   sends no ping, and the check goes down.
 
 The recovery is asyla's own heal, host-maintenance `runner/heal.py` (at 506c735): the `heal` job
 (`.gitlab-ci.yml:124-141`) runs it hourly after the `monitor` schedule, or on a web run with
-`TASK=heal`. When one of observability's tokened services (alert-relay, scrape-proxy) loops on a
-spent token, it runs `deploy_role.py --installed`, logging in as
+`TASK=heal`. When alert-relay or scrape-proxy loops on a
+spent token (its `TOKENED`; it does not look at the gateways, but the new tokens are for them too), it runs `deploy_role.py --installed`, logging in as
 `asyla-redeploy-apps` (`runner/redeploy.py` `login()`): new tokens on the images d06 already has,
 no pull. It is not an update, so it is not held by the 36 h backup gate that holds the weekly
 redeploy; until asyla #1550 it pulled `latest` and was held, and a d06 backup that kept ending
 `warn` (the ticketing mirror, 2026-11-24 on) left the stack looping from the 2026-11-27 reboot
 until a deploy by hand. After a failed heal it waits 6 hours (`heal-state.json`); a run with `TASK=heal` by hand
-does not wait. A collector that does not work never makes a heal fail. It also
+does not wait. A holder that does not work never makes a heal fail. The job also
 arms communications' mail relay (asyla #657: its relay branch, once merged, sends a wrapping token
 over ssh's stdin to `d06/apps/communications/communications.sh relay-arm`; the communications
 README, Mail relay). The deploy above (`deploy_role.py`, add `--installed` to start again on the
@@ -614,7 +625,7 @@ tokened services move only through a deploy. The deploy prints the revision R it
 images' provenance (`theOrg observability revision R`), and `verify` prints it again. A pin is a
 commit here that sets `OBSERVABILITY_TAG`'s default in `observability.sh` to a theOrg `main` sha
 whose images are published; the deploy then stops unless the images' provenance names that sha.
-It does not move emporia-collector, which has [its own pin](#a-new-version-of-the-collector).
+It does not move a holder, which has [its own pin](#a-new-version-of-a-pinned-image).
 After a deploy to a new R, check `compose.yml` against theOrg's `docker-compose.yml` at R (nothing
 checks that before the start; `verify` after it catches a job theOrg drops or renames, as "no
 target", but not a service theOrg adds that `compose.yml` lacks), and what `check_tokened`,
@@ -683,9 +694,11 @@ whole life, so once one failure is counted, every later standalone verify fails 
 is recreated. A deploy always recreates it, since it passes a new wrapped token; so once the cause
 is fixed, redeploy (`deploy_role.py`) to clear it.
 
-Last, when its container exists, verify checks emporia-collector, so a collector that waits for its login
-keeps no other check waiting. First its image (`check_holder_images`): the container's `.Config.Image` has to be the reference
-in `compose.yml`, digest included. Then its login (`check_emporia`). The trends Prometheus has to read
+Last, verify checks each [holder](#spiffe-holders) whose container exists, so that one that waits for its login
+keeps no other check waiting. First the images (`check_holder_images`): the container's `.Config.Image` has to be the reference
+in `compose.yml`, digest included. Then what the holder reads.
+
+emporia-collector (`check_emporia`): the trends Prometheus has to read
 `emporia_collector_openbao_login_current{mode="spiffe"}` 1, `sum(emporia_collector_openbao_failure)`
 0 and `count(emporia_channel_info)` 1 or more (job `emporia`, theOrg `trends/scrape/emporia.yml`).
 Its `up` alone proves nothing: the collector serves its metrics before it reads OpenBao and retries
@@ -694,8 +707,9 @@ signed in by its SPIFFE identity. The failure gauge is 0 in every category after
 a renewal that worked; the channel names appear only once Emporia took the login and the collector
 read the channels. It has what is left of the wait that scrape-proxy and alert-relay share, and at least `SCRAPE_GRACE_S`.
 
-In a heal (`OBSERVABILITY_HEAL=1`, which `deploy_role.py --installed` sets) verify does not wait for the collector. It reads it
-once, and a collector that does not work, or runs another image, is a warning. Everything else fails as ever.
+In a heal (`OBSERVABILITY_HEAL=1`, which `deploy_role.py --installed` sets) verify does not wait for a holder. It reads each
+once, and one that does not work, or runs another image, is a warning. The targets check (below) leaves the holders' jobs out, up or
+down. Everything else fails as ever.
 
 `observability.sh alert-test` proves the write and the log lines, on d06 by hand: it pushes one
 test line under `{job="asyla-alert-test"}` into Loki (`loki-1`'s own wget to `127.0.0.1:3100`),
@@ -743,20 +757,24 @@ and `STACK_JOBS` misses is still checked (S from `prometheus-1` alone); a job it
 target". The trends Prometheus's targets are not checked (Known limits: three of its jobs read 0
 from d06).
 
-## A new version of the collector
+## A new version of a pinned image
 
-emporia-collector does not follow `latest`. SPIRE gives its identity only to the image ids that d05 lists, so a `latest`
+A [holder](#spiffe-holders) does not follow `latest`. SPIRE gives its identity only to the image ids that d05 lists, so a `latest`
 that moved by itself would lose its login. theOrg asks for the pin (observability `DEPLOY.md`, "Emporia by SPIFFE"). It is
 an exception to the operator's rule of 2026-11-03 to follow `latest`. The pin is in `compose.yml` and nowhere else here:
 theOrg's commit as the tag, and the digest of the image's index. Docker reads only the digest. The deploy checks that the image
 was built from the commit in the tag, and prints that commit, so a pin that stayed behind shows.
 
-A new version, from the workstation:
+| Service | `REPOSITORY` | `PATHS` in theOrg's observability |
+| --- | --- | --- |
+| emporia-collector | `theorg/observability-emporia-collector` | `emporia-collector scripts/openbao.py scripts/spiffe_identity.py` |
 
-1. Choose the commit: the newest on theOrg's `main` whose images are published. What changed in the collector, newest first:
+A new version, from the workstation, with the service's values from the table:
+
+1. Choose the commit: the newest on theOrg's `main` whose images are published. What changed for the service, newest first:
 
    ```sh
-   git -C ~/local/theOrg/projects/observability fetch origin && git -C ~/local/theOrg/projects/observability log --oneline -10 origin/main -- emporia-collector scripts/spiffe_identity.py
+   git -C ~/local/theOrg/projects/observability fetch origin && git -C ~/local/theOrg/projects/observability log --oneline -10 origin/main -- PATHS
    git -C ~/local/theOrg/projects/observability rev-parse origin/main
    ```
 
@@ -768,47 +786,46 @@ A new version, from the workstation:
    import hashlib, os, sys
    sys.path.insert(0, "projects/asyla-hosts/d06/apps/observability")
    import deploy_role as d
-   commit, host, repo = sys.argv[1], "gitea.asyla.org", "theorg/observability-emporia-collector"
+   commit, repo, host = sys.argv[1], sys.argv[2], "gitea.asyla.org"
    reg = d.Registry(host, os.environ["THEORG_REGISTRY_PULL_TOKEN"])
    status, _, body = d.http_get(f"https://{host}/v2/{repo}/manifests/{commit}",
                                 {"Authorization": "Bearer " + reg.bearer(repo), "Accept": d.INDEX_ACCEPT})
    if status != 200: sys.exit(f"HTTP {status}: no image with this tag")
    digest = "sha256:" + hashlib.sha256(body).hexdigest()
-   print(f"{host}/{repo}:{commit}@{digest}", "built from", *d.revisions_of(reg, repo, digest), sep="\n")' COMMIT
+   print(f"{host}/{repo}:{commit}@{digest}", "built from", *d.revisions_of(reg, repo, digest), sep="\n")' COMMIT REPOSITORY
    ```
 
-3. Put that reference in `compose.yml`, at `emporia-collector`.
+3. Put that reference in `compose.yml`, at the service.
 4. Add the commit to theOrg's keep pattern in `d04/apps/gitea`, next to the old one
    ([Registry retention](../../../d04/apps/gitea/README.md#registry-retention)): else Gitea deletes the image after about a week. The operator saves
    the same pattern in Gitea's web page **before** the deploy. Make it a commit of its own, so that the pin can be reverted alone.
 5. Merge, install the scripts and deploy, in one sitting ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy)).
-6. Take the old commit out of the keep pattern once you will not go back to it.
+6. Take the old commit out of the keep pattern once you will not go back to it and no other pin names it.
 
 By hand on d06, `pull` and `update` fetch the pinned digest again and never a newer one. They fail when the registry has lost it.
 After a new pin, use the deploy and not `up` by hand: once the image is on d06, `up` starts it, also when d05 does not list it. Then it gets no identity.
 
 ### Back out
 
-To the collector with a wrapped token. secrets-vault's role `observability-d06` must still have the component `emporia-collector`.
+To a wrapped token and `latest`, one holder at a time. secrets-vault's role `observability-d06` must still have the component of that
+name. Never move only the image back: an image from before SPIFFE does not know `OPENBAO_IDENTITY`.
 
-1. Revert the later changes of the pin first, newest first. The oldest commit in this list is not one of them: it belongs to step 2.
+1. Make one commit. For emporia-collector by hand, as the other code of asyla #1811 is now for every holder (`git show d848523 ad36c4c`
+   has its old lines):
+   - `compose.yml`: the image at `${OBSERVABILITY_TAG:?}`, and `OPENBAO_WRAPPED_TOKEN` from the service's variable. Out:
+     `OPENBAO_IDENTITY`, `OPENBAO_SPIFFE_ROLE` and the socket volume.
+   - `observability.sh`: into `VAULT_READERS` and `token_var`, out of `SPIFFE_HOLDERS`. What `verify` reads of it asks for
+     `mode="spiffe"`: that has to be `mode="wrapped"`.
+   - `deploy_role.py`: into `IDENTITIES`, out of `HOLDERS`.
+   - `d06/host.toml`: the variable into `start_env_optional`.
+   - The tests, and this README.
 
-   ```sh
-   git log --oneline --no-merges -G 'observability-emporia-collector:.*@sha256' -- d06/apps/observability/compose.yml
-   ```
-
-2. Revert these, newest first, in the order of the list:
-
-   ```sh
-   git log --oneline --no-merges --grep 'asyla #1811' -- d06
-   ```
-
-   Leave the rest of asyla #1811 as it is: the switch `holder-image` and the image id on d05, and the keep pattern on d04, do no harm.
-3. Merge. Then at once install the scripts on d06 and deploy without `--installed`
+   The image id on d05 and the keep pattern on d04 may stay.
+2. Merge. Then at once install the scripts on d06 and deploy without `--installed`
    ([the commands](#a-merge-is-the-decision-to-deploy)). Do not leave this for the night: a heal stops as long as d06's
-   scripts list a pin that master does not have, and it may stop until the deploy has pulled the collector's `latest`. If d06 restarts before that, no
-   alert is delivered.
-4. In host-maintenance, revert "heal: emporia-collector is no longer a tokened service", so that a heal looks at the collector again.
+   scripts list a pin that master does not have, and it may stop until the deploy has pulled the service's `latest`. If d06 restarts
+   before that, no alert is delivered.
+3. In host-maintenance, put `emporia-collector-1` into `TOKENED` (`runner/heal.py`) again, so that a heal looks at it.
 
 ## Known limits
 
