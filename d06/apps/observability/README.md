@@ -33,7 +33,7 @@ the images disagree. It prints that revision and passes it to `verify`. The imag
   (alert-relay's query account, the Mini's senders and readers, theOrg's WS01 readers
   (`hub-theorg`), and the two check accounts),
   checked end to end; `prometheus-write-clients.toml` (1 account) for prometheus-write-gateway;
-  `pushgateway-clients.toml` (5 accounts) for pushgateway-gateway.
+  `pushgateway-clients.toml` (6 accounts) for pushgateway-gateway.
 - Tests, offline: `python3 scripts/tests/test_d06_deploy_role.py`,
   `python3 scripts/tests/test_d06_loki_accounts.py` and `python3 scripts/tests/test_build_host_args.py`.
 - `prometheus/rules/`, `prometheus/scrape/`: asyla's own alert rules and scrape jobs, mounted
@@ -154,8 +154,8 @@ under `secret/hubs/asyla/` but alert-relay's Vikunja token:
   Prometheus agent, push). Push accounts only, on `POST /api/v1/write` (theOrg DEPLOY.md, "Route
   modes").
 - pushgateway-gateway (the same two settings, `PUSHGATEWAY_GATEWAY_ACCOUNTS`): every account of
-  `pushgateway-clients.toml`, `secret/hubs/asyla/own/pushgateway-clients/<name>` (5 records:
-  `deploy-all`, `functionality-test`, `identity-platform-dex-client-validity`,
+  `pushgateway-clients.toml`, `secret/hubs/asyla/own/pushgateway-clients/<name>` (6 records:
+  `deploy-all`, `functionality-test`, `host-agent-ws02`, `identity-platform-dex-client-validity`,
   `memory-system-deploy-marker`, `staff-stack`, each push). Push accounts only, with `PUT`, `POST`
   and `DELETE` on `/metrics/job/<job>[/<label>/<value>...]`; a path holding `%2F` is 404, so a
   name with a slash goes in its `@base64` form.
