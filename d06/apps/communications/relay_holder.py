@@ -4,10 +4,27 @@
 The mail relay signs in to OpenBao by its SPIFFE identity. d05's SPIRE gives that identity to the
 container of compose project communications, service mail-relay, on d06, and only while it runs an
 image whose id d05's hostid/image-digests.json lists for it. This script puts the id there. Run on
-the workstation, from ~/local/asyla (the pull token comes from the credentials capability):
+the workstation, from ~/local/asyla (the values come from the credentials capability).
+
+For a new pin (compose.yml's mail-relay image; README.md, Mail relay) or the first move, the one
+command is deploy: add, the deploy, only. Its names are d06/host.toml [[app]] communications
+pull_token_env and start_env, then the start_env_optional names (optional: each is passed when the
+capability has it, and the deploy runs without it):
+
+    cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN \\
+        COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD \\
+        COMMS_CHAT_API_TOKEN COMMS_VIKUNJA_WEBHOOK_SECRET COMMS_CHAT_OIDC_CLIENT_SECRET \\
+        COMMS_MQ_USER_STAFF_WORKER_1_USERNAME COMMS_MQ_USER_STAFF_WORKER_1_PASSWORD \\
+        COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_USERNAME COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_PASSWORD \\
+        COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_USERNAME COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_PASSWORD \\
+        COMMS_MQ_USER_STAFF_QA_1_USERNAME COMMS_MQ_USER_STAFF_QA_1_PASSWORD -- \\
+        python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py deploy [--dry-run]
+
+add and only stay for a step-by-step run (add needs only the pull token, only needs no value):
 
     cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- \\
-        python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py add|only [--dry-run]
+        python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py add [--dry-run]
+    cd ~/local/asyla && python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py only [--dry-run]
 
 add:
 1. images: `communications.sh images` on d06, with the registry pull token over SSH stdin (build_host.py's
@@ -20,27 +37,32 @@ add:
    come: d05 accepts this image too, next to any it listed before. No token and no secret goes to d05.
 
 only:
-1. verify: `communications.sh verify` on d06 (no token), its lines shown as they come. It must pass: the
-   relay runs compose.yml's image, holds a current login by its SPIFFE identity and passes its probe.
-   Else nothing goes to d05.
+1. verify: `communications.sh verify` on d06 (no token), its lines shown when it ends (it waits up to
+   VERIFY_TIMEOUT). It must exit 0 and print the line starting VERIFY_OK: the relay runs compose.yml's
+   image, holds a current login by its SPIFFE identity and passes its probe. Its exit 0 alone is not
+   enough: verify only warns, and exits 0, when there is no relay container. Else nothing goes to d05.
 2. image-id: as in add.
 3. holder-image only: `workload-identity.sh holder-image only SPIFFE_ID ID` on d05: from then on the
    relay may have no other image.
 
-The order, for a new pin (compose.yml's mail-relay image; README.md, Mail relay):
-- `add` before the deploy. A holder's first image on d05's list shuts out every other image, the one
-  that runs included, so the new image must be listed before d06 starts it;
-- the deploy: `cd ~/local/asyla && python3 core/tools/credentials.py exec ... -- python3
-  projects/asyla-hosts/scripts/build_host.py d06 build --only apps --app communications --apply`;
-- `only` after a verify that passed (`only` runs that verify first itself).
+deploy (the order, for a new pin):
+1. start values: every start_env name must be set before anything runs (build_host.app_env).
+2. add, as above. A holder's first image on d05's list shuts out every other image, the one that runs
+   included, so the new image must be listed before d06 starts it. A failed add: nothing is built.
+3. the deploy: `build_host.py d06 build --only apps --app communications --apply`, run here with this
+   process's environment (the pull token and the start values credentials.py exec put there), its
+   lines shown as they come (deploy_role.py start_argv). A failed deploy: Stop, only does not run; d05
+   accepts both images, the old one and the new one, so either runs.
+4. only, as above (its verify first).
 `add` leaves d05 accepting both images, the old one and the new one, so either can run until `only`.
 
-Every failure is one [ERROR] line naming the step, and exit 1. The pull token is never printed and never
-on a command line. --dry-run prints the plan and contacts nothing.
+Every failure is one [ERROR] line naming the step, and exit 1. No value is ever printed or on a command
+line. --dry-run prints the plan and contacts nothing.
 """
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -63,6 +85,9 @@ HOLDER_TIMEOUT = {"add": 285, "only": 90}   # s
 IMAGES_TIMEOUT = 900      # s: `images` pulls what d06 lacks
 IMAGE_ID_TIMEOUT = 60     # s: local only
 VERIFY_TIMEOUT = 900      # s: verify waits for chat-api (180 s) and the relay (60 s)
+# The start of communications.sh verify's line for a relay that is healthy on its SPIFFE identity
+# (check_relay). Without it the relay is not proven: verify warns and exits 0 when it is not deployed.
+VERIFY_OK = "[INFO] mail-relay healthy, signed in by its SPIFFE identity"
 
 COMPOSE = HERE / "compose.yml"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -175,13 +200,21 @@ def image_id(spec: dict) -> str:
 
 
 def run_verify(spec: dict) -> None:
-    """only, step 1: `communications.sh verify` on d06, streamed; it must pass."""
+    """only, step 1: `communications.sh verify` on d06, captured, then its lines shown; it must exit 0
+    and print a line starting VERIFY_OK."""
     step = f"verify ({APP}.sh verify on {HOST})"
-    sys.stdout.flush()
-    r = ssh(step, HOST, f"{app_script(spec)} verify", VERIFY_TIMEOUT, stream=True)
+    print(f"  its lines come when it ends (it waits up to {VERIFY_TIMEOUT} s)", flush=True)
+    r = ssh(step, HOST, f"{app_script(spec)} verify", VERIFY_TIMEOUT)
+    out, err = r.stdout or "", r.stderr or ""
+    for text, stream in ((out, sys.stdout), (err, sys.stderr)):
+        stream.write(text + ("\n" if text and not text.endswith("\n") else ""))
+        stream.flush()
+    left = f"nothing went to {HOLDER_HOST}, which still accepts every image it lists for {SERVICE}"
     if r.returncode != 0:
-        raise Stop(step, f"exit {r.returncode} (its lines are above); nothing went to {HOLDER_HOST}, which "
-                         f"still accepts every image it lists for {SERVICE}")
+        raise Stop(step, f"exit {r.returncode} (its lines are above); {left}")
+    if not any(ln.startswith(VERIFY_OK) for ln in out.splitlines()):
+        raise Stop(step, f"exit 0 without the line {VERIFY_OK!r}: the relay is not proven healthy on its "
+                         f"SPIFFE identity (not deployed?); {left}")
 
 
 def holder_image(how: str, image: str) -> None:
@@ -197,19 +230,91 @@ def holder_image(how: str, image: str) -> None:
         raise Stop(step, f"exit {r.returncode} (its lines are above)")
 
 
+def build_argv(spec: dict) -> list[str]:
+    """build_host.py starting the app only (its phase: apps, or late when after_external), as
+    deploy_role.py start_argv."""
+    phase = "late" if app_of(spec).get("after_external") else "apps"
+    return [sys.executable, str(REPO / "scripts/build_host.py"), HOST, "build", "--only", phase,
+            "--app", APP, "--apply"]
+
+
+def check_start_values(spec: dict) -> None:
+    """deploy, step 1: the pull token and every start_env name set here, before anything runs."""
+    try:
+        build_host.app_env(spec, app_of(spec), start=True)
+    except build_host.Fail as e:
+        raise Stop("start values", f"{e}; nothing was contacted")
+
+
+def run_build(spec: dict) -> None:
+    """deploy, step 3: build_host.py with this process's environment, its lines as they come."""
+    step = f"deploy (build_host.py {HOST} --app {APP})"
+    left = (f"only did not run: {HOLDER_HOST} accepts both images for {SERVICE}, the old one and the new one, "
+            f"so either runs. Fix it, then run deploy again, or the build and then `relay_holder.py only`")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        r = subprocess.run(build_argv(spec), env=dict(os.environ))
+    except OSError as e:
+        raise Stop(step, f"{e}; {left}")
+    if r.returncode != 0:
+        raise Stop(step, f"exit {r.returncode} (its lines are above); {left}")
+
+
 def plan(how: str, spec: dict, pin: str) -> list[str]:
-    """The steps HOW takes, one line each, as they run (no value of the token)."""
+    """The steps HOW takes, one line each, as they run (no value of any secret)."""
     s = app_script(spec)
-    d05 = f"WORKLOAD_IDENTITY_LOCK_WAIT={HOLDER_LOCK_WAIT} {holder_script()} holder-image {how} {SPIFFE_ID} <id>"
-    first = (f"1. {HOST}: {s} images (the pull token over SSH stdin); it must list {pin}" if how == "add" else
-             f"1. {HOST}: {s} verify; it must pass, else nothing goes to {HOLDER_HOST}")
-    return [first, f"2. {HOST}: {s} image-id {SERVICE} -> <id>, sha256:<64 hex>", f"3. {HOLDER_HOST}: {d05}"]
+
+    def d05(h: str) -> str:
+        return f"WORKLOAD_IDENTITY_LOCK_WAIT={HOLDER_LOCK_WAIT} {holder_script()} holder-image {h} {SPIFFE_ID} <id>"
+
+    image_id_line = f"{HOST}: {s} image-id {SERVICE} -> <id>, sha256:<64 hex>"
+    add = [f"{HOST}: {s} images (the pull token over SSH stdin); it must list {pin}",
+           image_id_line, f"{HOLDER_HOST}: {d05('add')}"]
+    only = [f"{HOST}: {s} verify; it must exit 0 and print {VERIFY_OK!r}..., else nothing goes to "
+            f"{HOLDER_HOST}", image_id_line, f"{HOLDER_HOST}: {d05('only')}"]
+    if how == "add":
+        steps = add
+    elif how == "only":
+        steps = only
+    else:
+        a = app_of(spec)
+        build = " ".join(["build_host.py"] + build_argv(spec)[2:])
+        steps = ([f"here: the pull token and start_env {', '.join(a.get('start_env', []))} must be set "
+                  f"(start_env_optional: each that is set is passed)"]
+                 + [f"add: {x}" for x in add]
+                 + [f"here: {build}, with this environment; it fails: stop, {HOLDER_HOST} accepts both images"]
+                 + [f"only: {x}" for x in only])
+    return [f"{i}. {x}" for i, x in enumerate(steps, 1)]
+
+
+def add(spec: dict, pin: str) -> str:
+    build_host.step("images")
+    pull_images(spec, pin)
+    build_host.step("image-id")
+    image = image_id(spec)
+    build_host.step("holder-image add")
+    holder_image("add", image)
+    print(f"[INFO] {HOLDER_HOST} accepts {image} for {SERVICE} too")
+    return image
+
+
+def only(spec: dict) -> str:
+    build_host.step("verify")
+    run_verify(spec)
+    build_host.step("image-id")
+    image = image_id(spec)
+    build_host.step("holder-image only")
+    holder_image("only", image)
+    print(f"[INFO] {HOLDER_HOST} accepts only {image} for {SERVICE}")
+    return image
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("how", choices=["add", "only"],
-                   help="add: before a deploy of a new pin; only: after a verify that passed")
+    p.add_argument("how", choices=["add", "only", "deploy"],
+                   help="deploy: add, the deploy, only, for a new pin or the first move; add: before a "
+                        "deploy of a new pin; only: after a verify that passed")
     p.add_argument("--dry-run", action="store_true", help="print the plan; contact nothing")
     args = p.parse_args(argv)
     try:
@@ -222,26 +327,20 @@ def main(argv: list[str] | None = None) -> int:
             print("DRY RUN: nothing contacted")
             return 0
         if args.how == "add":
-            build_host.step("images")
-            pull_images(spec, pin)
+            add(spec, pin)
+            print(f"Next: deploy (build_host.py {HOST} build --only apps --app {APP} --apply), then "
+                  f"`relay_holder.py only` once its verify passed")
+        elif args.how == "only":
+            only(spec)
         else:
-            build_host.step("verify")
-            run_verify(spec)
-        build_host.step("image-id")
-        image = image_id(spec)
-        build_host.step(f"holder-image {args.how}")
-        holder_image(args.how, image)
-    except Stop as e:
+            check_start_values(spec)
+            add(spec, pin)
+            build_host.step(f"deploy ({APP} on {HOST})")
+            run_build(spec)
+            only(spec)
+    except (Stop, build_host.Fail) as e:
         print(f"[ERROR] {e}", file=sys.stderr)
         return 1
-    except build_host.Fail as e:
-        print(f"[ERROR] {e}", file=sys.stderr)
-        return 1
-    if args.how == "add":
-        print(f"[INFO] {HOLDER_HOST} accepts {image} for {SERVICE} too. Next: deploy (build_host.py {HOST} build "
-              f"--only apps --app {APP} --apply), then `relay_holder.py only` once its verify passed")
-    else:
-        print(f"[INFO] {HOLDER_HOST} accepts only {image} for {SERVICE}")
     return 0
 
 

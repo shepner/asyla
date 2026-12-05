@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Offline test of d06/apps/communications/relay_holder.py (asyla #1861): the plan for add and only,
-what each step sends where, each Stop, and that the pull token is never printed or on a command line.
-No SSH and no network: build_host.ssh is replaced by a stand-in that answers per command and records
-each call; subprocess.run fails the test if anything reaches it. The token is a stand-in made at run time.
+"""Offline test of d06/apps/communications/relay_holder.py (asyla #1861): the plan for add, only and
+deploy, what each step sends where and in which order, each Stop, and that no value is ever printed or
+on a command line. No SSH and no network: build_host.ssh is replaced by a stand-in that answers per
+command and records each call; deploy's build_host.py run is a stand-in for subprocess.run that records
+it; any other subprocess.run fails the test. The values are stand-ins made at run time.
 
     python3 -m unittest scripts/tests/test_d06_relay_holder.py
 """
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "d06/apps/communications"))
@@ -26,6 +28,11 @@ import relay_holder as rh  # noqa: E402
 bh = rh.build_host
 TOKEN_ENV = "THEORG_REGISTRY_PULL_TOKEN"
 ID = "sha256:" + "b" * 64
+COMMS = rh.app_of(bh.load_spec("d06"))
+START = COMMS["start_env"]
+OPTIONAL = COMMS["start_env_optional"]
+NAMES = [TOKEN_ENV] + START + OPTIONAL
+OK_LINE = rh.VERIFY_OK + " (gauge 1), on compose.yml's image; probe OK"
 
 
 def _no_contact(*a, **kw):
@@ -57,21 +64,31 @@ class RelayHolderTest(unittest.TestCase):
     def setUp(self):
         self.pull_value = "fixture" + secrets.token_hex(8)
         self.env = {TOKEN_ENV: self.pull_value}
+        self.start_env = {n: "fixture" + secrets.token_hex(6) for n in START}
         self.pin = rh.relay_image()
         self.real_ssh = bh.ssh
 
     def tearDown(self):
         bh.ssh = self.real_ssh
 
-    def run_main(self, argv, answers, env=None):
+    def run_main(self, argv, answers, env=None, build_rc=0):
+        """main(ARGV) with ssh answered by ANSWERS and deploy's build_host.py run answered by BUILD_RC;
+        the calls in order, the build as ("here", its argv joined, None, None, the env it got)."""
         fake = FakeSSH(answers)
         bh.ssh = fake
+
+        def build(cmd, env=None, **kw):
+            fake.calls.append(("here", " ".join(cmd), None, None, env))
+            return subprocess.CompletedProcess(cmd, build_rc)
+
         out, err = io.StringIO(), io.StringIO()
-        saved = {k: os.environ.get(k) for k in (TOKEN_ENV,)}
-        os.environ.pop(TOKEN_ENV, None)
+        saved = {k: os.environ.get(k) for k in NAMES}
+        for k in NAMES:
+            os.environ.pop(k, None)
         os.environ.update(self.env if env is None else env)
         try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    mock.patch.object(rh.subprocess, "run", build):
                 rc = rh.main(argv)
         finally:
             for k, v in saved.items():
@@ -79,16 +96,22 @@ class RelayHolderTest(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
-        self.assertNotIn(self.pull_value, out.getvalue() + err.getvalue(), "the token was printed")
-        for host, command, _, _, _ in fake.calls:
-            self.assertNotIn(self.pull_value, command, "the token was on a command line")
+        values = [self.pull_value] + list(self.start_env.values())
+        for v in values:
+            self.assertNotIn(v, out.getvalue() + err.getvalue(), "a value was printed")
+            for host, command, _, _, _ in fake.calls:
+                self.assertNotIn(v, command, "a value was on a command line")
         return rc, out.getvalue(), err.getvalue(), fake.calls
 
     def ok_answers(self, how):
-        first = {"add": (" images", (0, f"img:1\n{self.pin}\nimg:2\n", "[INFO] pulled\n")),
-                 "only": (" verify", (0, "", ""))}[how]
-        return {first[0]: first[1], " image-id mail-relay": (0, ID + "\n", ""),
-                " holder-image ": (0, "", "")}
+        first = {"add": [(" images", (0, f"img:1\n{self.pin}\nimg:2\n", "[INFO] pulled\n"))],
+                 "only": [(" verify", (0, f"[INFO] chat-api up\n{OK_LINE}\n", ""))],
+                 "deploy": [(" images", (0, f"img:1\n{self.pin}\nimg:2\n", "")),
+                            (" verify", (0, f"{OK_LINE}\n", ""))]}[how]
+        return {**dict(first), " image-id mail-relay": (0, ID + "\n", ""), " holder-image ": (0, "", "")}
+
+    def deploy_env(self):
+        return {**self.env, **self.start_env}
 
     def one_error(self, err, step):
         errors = [ln for ln in err.splitlines() if ln.startswith("[ERROR]")]
@@ -136,7 +159,7 @@ class RelayHolderTest(unittest.TestCase):
     def test_dry_run_only(self):
         rc, out, err, calls = self.run_main(["only", "--dry-run"], {}, env={})
         self.assertEqual((rc, calls), (0, []))
-        self.assertIn("communications.sh verify; it must pass", out)
+        self.assertIn(f"communications.sh verify; it must exit 0 and print {rh.VERIFY_OK!r}", out)
         self.assertIn(f"holder-image only {rh.SPIFFE_ID} <id>", out)
         self.assertNotIn(" images", out)
 
@@ -238,7 +261,8 @@ class RelayHolderTest(unittest.TestCase):
     def test_only(self):
         rc, out, err, calls = self.run_main(["only"], self.ok_answers("only"), env={})
         self.assertEqual(rc, 0, err)
-        self.assertEqual(calls[0], ("d06", "~/scripts/d06/apps/communications/communications.sh verify", None, True, 900))
+        self.assertEqual(calls[0], ("d06", "~/scripts/d06/apps/communications/communications.sh verify", None, False, 900))
+        self.assertIn(f"[INFO] chat-api up\n{OK_LINE}\n", out)   # verify's lines are shown
         self.assertEqual(calls[1][1], "~/scripts/d06/apps/communications/communications.sh image-id mail-relay")
         self.assertEqual(calls[2][1:], ("WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/"
                                         f"workload-identity.sh holder-image only {rh.SPIFFE_ID} {ID}",
@@ -266,6 +290,82 @@ class RelayHolderTest(unittest.TestCase):
         rc, out, err, calls = self.run_main(["only"], answers)
         self.assertEqual((rc, len(calls)), (1, 3))
         self.one_error(err, "holder-image only")
+
+    def test_only_verify_exit_0_without_the_healthy_line(self):
+        warn = "[WARN] mail-relay is not deployed (no container in project communications)\n"
+        for out_text, err_text in (("[INFO] chat-api up\n", warn), ("", ""),
+                                   ("  " + OK_LINE + "\n", ""), (f"x {OK_LINE}\n", "")):
+            with self.subTest(out=out_text):
+                answers = self.ok_answers("only")
+                answers[" verify"] = (0, out_text, err_text)
+                rc, out, err, calls = self.run_main(["only"], answers, env={})
+                self.assertEqual(rc, 1)
+                self.assertEqual([c[0] for c in calls], ["d06"])   # no image-id, nothing to d05
+                line = self.one_error(err, "verify")
+                self.assertIn("nothing went to d05", line)
+                self.assertIn(rh.VERIFY_OK, line)
+                self.assertIn(out_text, out)
+                self.assertIn(err_text, err)   # verify's lines are shown
+
+    def test_verify_ok_is_communications_sh_line(self):
+        text = (REPO / "d06/apps/communications/communications.sh").read_text()
+        self.assertIn(f'echo "{rh.VERIFY_OK} (', text)
+
+    # ---- deploy
+    def test_dry_run_deploy(self):
+        rc, out, err, calls = self.run_main(["deploy", "--dry-run"], {}, env={})
+        self.assertEqual((rc, calls), (0, []))
+        lines = [ln.strip() for ln in out.splitlines()]
+        steps = [ln for ln in lines if ln[:2] in {f"{i}." for i in range(1, 10)}]
+        self.assertEqual(len(steps), 8, out)
+        self.assertIn("start_env " + ", ".join(START), steps[0])
+        self.assertIn("communications.sh images", steps[1])
+        self.assertIn(f"holder-image add {rh.SPIFFE_ID} <id>", steps[3])
+        self.assertIn("build_host.py d06 build --only apps --app communications --apply", steps[4])
+        self.assertIn("communications.sh verify", steps[5])
+        self.assertIn(f"holder-image only {rh.SPIFFE_ID} <id>", steps[7])
+        self.assertIn("DRY RUN: nothing contacted", out)
+
+    def test_deploy(self):
+        rc, out, err, calls = self.run_main(["deploy"], self.ok_answers("deploy"), env=self.deploy_env())
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05", "here", "d06", "d06", "d05"])
+        self.assertIn(" images", calls[0][1])
+        self.assertIn("holder-image add", calls[2][1])
+        self.assertEqual(calls[3][1], f"{sys.executable} {REPO / 'scripts/build_host.py'} d06 build --only apps "
+                                      "--app communications --apply")
+        build_env = calls[3][4]
+        self.assertEqual(build_env[TOKEN_ENV], self.pull_value)
+        for n, v in self.start_env.items():
+            self.assertEqual(build_env[n], v)
+        self.assertIn(" verify", calls[4][1])
+        self.assertIn("holder-image only", calls[6][1])
+        self.assertIn(f"[INFO] d05 accepts only {ID} for mail-relay", out)
+
+    def test_deploy_without_start_values_contacts_nothing(self):
+        env = self.deploy_env()
+        env.pop(START[0])
+        rc, out, err, calls = self.run_main(["deploy"], self.ok_answers("deploy"), env=env)
+        self.assertEqual((rc, calls), (1, []))
+        self.assertIn(START[0], self.one_error(err, "start values"))
+
+    def test_deploy_add_fails_builds_nothing(self):
+        answers = self.ok_answers("deploy")
+        answers[" holder-image "] = (1, "", "")
+        rc, out, err, calls = self.run_main(["deploy"], answers, env=self.deploy_env())
+        self.assertEqual(rc, 1)
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05"])
+        self.one_error(err, "holder-image add")
+
+    def test_deploy_build_fails_no_only(self):
+        rc, out, err, calls = self.run_main(["deploy"], self.ok_answers("deploy"), env=self.deploy_env(),
+                                            build_rc=3)
+        self.assertEqual(rc, 1)
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05", "here"])
+        line = self.one_error(err, "deploy")
+        self.assertIn("exit 3", line)
+        self.assertIn("only did not run", line)
+        self.assertIn("d05 accepts both images", line)
 
 
 if __name__ == "__main__":
