@@ -193,6 +193,12 @@ Keycloak with it. d05's SPIRE gives that identity only to the container of compo
   any name containing `TOKEN` (names only, read by a docker template; no value passes through the
   shell). Then it prints `[INFO] keycloak healthy, started through SecretSpec by its SPIFFE
   identity`. Its exit 0 alone proves nothing: before the cutover it exits 0 without that check.
+- **The first start is the test**: nothing can prove the OpenBao side ahead of it. A
+  `docker compose run` one-off carries `com.docker.compose.oneoff=True`, which the SPIRE entry
+  excludes (theOrg workload-identity `hostid/controller.go`, `wantedHolders`), so it gets no
+  identity. Have the rollback commands (below) ready before the deploy. Deploy promptly after the
+  merge: once master is installed on d05, its nightly ops runs use the new tag's images
+  (`up` and `images` pull them).
 - **The order**:
   1. The holder-table MR, https://gitlab.com/asyla/asyla-hosts/-/merge_requests/19, is merged and
      deployed to d05, and SPIRE has its entry for keycloak's identity
@@ -204,11 +210,20 @@ Keycloak with it. d05's SPIRE gives that identity only to the container of compo
   3. This change is merged, and master's scripts tree is installed on d05 (the bootstrap below).
   4. `keycloak_holder.py deploy`, its `--dry-run` first: `add` (the images, `image-id keycloak`
      against the pin, then `holder-image add`), the deploy (`build_host.py d05 build --only apps
-     --app identity-platform --apply`, whose `up` recreates keycloak on the new image), then `only`
-     (`verify` with the line above, then `holder-image only`). A failed `add` builds nothing; a
-     failed deploy stops before `only`, and d05 then accepts both images. `--confirm d05` is not
-     needed: `build_host.py` asks it only for a VM recreate or a destroy. The script's docstring
-     has the step-by-step commands (`add`, the build, `only`).
+     --app identity-platform --apply`), then `only` (`verify` with the line above, then
+     `holder-image only`). The deploy's post-cutover `up` (no `--no-deps`) recreates keycloak on
+     the new image and openldap too: openldap's image is
+     `identity-platform-openldap:${IDENTITY_PLATFORM_TAG}` (`compose.yml`), and the tag moves to
+     `2c9beed9`. Its content equals `10b25f39`'s (only rebuilt layers, the same files; registry
+     comparison 2026-12-05). So sign-in is down once: keycloak's start, plus openldap's restart.
+     If openldap is not healthy in time, `up --wait` fails after keycloak was recreated. A failed
+     `add` builds nothing. A failed deploy stops before `only`: d05 then accepts both images, but
+     keycloak may be down (restarting over and over) if SPIRE, OpenBao (role
+     `spiffe-identity-platform-keycloak`, policy `identity-platform-d05-keycloak`) or the record
+     (`secret/data/v2/identity-platform/keycloak-db`) fails; the way back is the rollback below
+     (revert, bootstrap, deploy). `--confirm d05` is not needed: `build_host.py` asks it only for a
+     VM recreate or a destroy. The script's docstring has the step-by-step commands (`add`, the
+     build, `only`).
 - **The commands**, each run alone from the workstation. Install master's scripts on d05:
 
   ```bash
@@ -249,8 +264,11 @@ Keycloak with it. d05's SPIRE gives that identity only to the container of compo
     is the operator's step.
 - **Rollback**: revert this change's merge on master (an MR): the pin goes back to `10b25f39`,
   there is no override, and `identity-platform.sh` maps `IDP_KEYCLOAK_DB_PASSWORD` onto
-  `KC_DB_PASSWORD` again. `10b25f39` stays in Gitea's keep pattern for this. Then install master on
-  d05 (the bootstrap command above) and deploy, whose `up` recreates keycloak on the plain image:
+  `KC_DB_PASSWORD` again. `10b25f39` stays in Gitea's keep pattern for this. The revert also takes
+  `2c9beed9` out of `d04/apps/gitea/gitea.sh`'s keep pattern (and Gitea's README); leave Gitea's
+  field as it is, with `2c9beed9`, until that tag is no longer needed: `gitea.sh verify` warns for
+  theOrg meanwhile (and still passes). Then install master on d05 (the bootstrap command above) and
+  deploy, whose `up` recreates keycloak on the plain image and openldap on `10b25f39`'s:
 
   ```bash
   cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --only apps --app identity-platform --apply

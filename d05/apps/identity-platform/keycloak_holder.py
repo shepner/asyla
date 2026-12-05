@@ -52,8 +52,14 @@ deploy (the order, for a new pin):
 3. the deploy: `build_host.py d05 build --only apps --app identity-platform --apply`, run here with
    this process's environment (the pull token and the start values credentials.py exec put there),
    its lines shown as they come (deploy_role.py start_argv). d05 is not disposable, but build_host.py
-   asks --confirm only for a VM recreate or a destroy, not for --only apps. A failed deploy: Stop,
-   only does not run; d05 accepts both images, the old one and the new one, so either runs.
+   asks --confirm only for a VM recreate or a destroy, not for --only apps. Its post-cutover `up`
+   (no --no-deps) recreates keycloak and openldap too: openldap's image is
+   identity-platform-openldap:${IDENTITY_PLATFORM_TAG}, and a new pin moves that tag. So sign-in is
+   down once, for keycloak's start plus openldap's restart; if openldap is not healthy in time,
+   `up --wait` fails after keycloak was recreated. A failed deploy: Stop, only does not run. d05
+   accepts both images, but keycloak may be down (restarting over and over) if SPIRE, OpenBao (role
+   spiffe-identity-platform-keycloak, policy identity-platform-d05-keycloak) or the record fails; the
+   way back is README.md's rollback (revert, bootstrap, deploy).
 4. only, as above (its verify first).
 `add` leaves d05 accepting both images, the old one and the new one, so either can run until `only`.
 
@@ -259,7 +265,10 @@ def run_build(spec: dict) -> None:
     """deploy, step 3: build_host.py with this process's environment, its lines as they come."""
     step = f"deploy (build_host.py {HOST} --app {APP})"
     left = (f"only did not run: {HOLDER_HOST} accepts both images for {SERVICE}, the old one and the new one, "
-            f"so either runs. Fix it, then run deploy again, or the build and then `keycloak_holder.py only`")
+            f"but {SERVICE} may be down (restarting over and over) if SPIRE, OpenBao (role "
+            f"spiffe-identity-platform-keycloak, policy identity-platform-d05-keycloak) or the record "
+            f"failed. Fix it, then run deploy again, or the build and then `keycloak_holder.py only`; "
+            f"or go back: README.md, Keycloak through SecretSpec, Rollback (revert, bootstrap, deploy)")
     sys.stdout.flush()
     sys.stderr.flush()
     try:
@@ -291,7 +300,8 @@ def plan(how: str, spec: dict, pin: str) -> list[str]:
         build = " ".join(["build_host.py"] + build_argv(spec)[2:])
         steps = ([f"here: the pull token and start_env {', '.join(a.get('start_env', []))} must be set"]
                  + [f"add: {x}" for x in add]
-                 + [f"here: {build}, with this environment; it fails: stop, {HOLDER_HOST} accepts both images"]
+                 + [f"here: {build}, with this environment; it fails: stop, {HOLDER_HOST} accepts both images, "
+                    f"but {SERVICE} may be down (README.md rollback)"]
                  + [f"only: {x}" for x in only])
     return [f"{i}. {x}" for i, x in enumerate(steps, 1)]
 

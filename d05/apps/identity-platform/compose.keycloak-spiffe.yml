@@ -3,9 +3,10 @@
 # from theOrg identity-platform deploy/d05/compose.keycloak-spiffe.yml at 2c9beed9 (the pin in
 # identity-platform.sh). identity-platform.sh names it after compose.yml on every compose call
 # (`-f compose.yml -f compose.keycloak-spiffe.yml`), so keycloak always runs this image. d05 runs
-# the workload-identity stack's SPIRE agent; that stack owns the socket volume, which
-# identity-platform.sh creates empty when it is absent (a replica, before workload-identity), so a
-# compose call never fails on it.
+# the workload-identity stack's SPIRE agent; that stack owns the socket volume (external below).
+# identity-platform.sh creates it empty when it is absent (before workload-identity's agent made it)
+# only where keycloak starts: the post-cutover `up` and `start-keycloak` (ensure_volume). A replica
+# never starts keycloak and never creates it.
 #
 # Before keycloak starts from it:
 # - the image is published (gitea.asyla.org/theorg/identity-platform-keycloak-spiffe, built from
