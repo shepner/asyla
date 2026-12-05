@@ -44,14 +44,18 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    OPENBAO_TOKEN, VAULT_TOKEN and BAO_ROOT_TOKEN are removed from it. With
    OBSERVABILITY_DEPLOY_VAULT_TOKEN set (below), that token instead: no hub sign-in.
 6. `vault_identity.py --token-role observability-d06` with one --identity per IDENTITIES line
-   (one wrapped token, for the component alert-relay: the three gateways are HOLDERS since asyla
-   #1848; a component that the role does not have stops the mint here with nothing started), which
-   then runs
+   (one wrapped token per component; a component that the role does not have stops the mint here
+   with nothing started), which then runs
    `build_host.py d06 build --only apps --app observability --apply`: build_host
    sends each wrapping token to `observability.sh up` over SSH stdin, as a start_env_optional
    name of d06/host.toml. A mint that fails (a missing record, a policy that does not take) exits
    1 before anything starts, and so does this script. A start that fails may leave the stack
    partly recreated: this script says which of the two it was.
+   With IDENTITIES empty (since asyla #1849: every service is a HOLDER), steps 5 and 6 mint
+   nothing: no hub sign-in, no vault token (OBSERVABILITY_DEPLOY_VAULT_TOKEN, when set, is taken
+   out and not used), and no vault_identity.py, which refuses to run without an --identity. The
+   start is that same build_host.py, run directly, in an environment without any vault token or
+   any start_env_optional name, so observability.sh up gets no wrapped token.
 7. verify: the app's own `verify` on d06 (host.toml [[app]] verify, as build_host's verify phase
    runs it; `--only apps` skips that phase), with OBSERVABILITY_REVISION=<the revision> on its
    command line (not a secret), which it prints. It needs no token and waits for the first
@@ -60,8 +64,9 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    holder may have no other image from here on. Not after a failed mint, start or verify: d05 then
    accepts both images, the old one and the new one, so either can run. Step 7 fails when the
    holder's container does not run the image compose.yml names, so the image that runs is never
-   taken off the list here. A failure here exits 1 and says that the stack runs and verifies, and
-   that d05 may still accept the old image.
+   taken off the list here. All holders together have ONLY_BUDGET (180 s), each at most 90 s; one
+   for which nothing is left is skipped with a WARNING. A failure or a skip here exits 1 and says
+   that the stack runs and verifies, and that d05 may still accept the old image.
 
 Never prints, logs or writes a token or a value; no file holds one. --dry-run prints the plan from
 local files only: it mints nothing and contacts nothing (no SSH, no vault, no fetch, no registry).
@@ -200,8 +205,10 @@ VERIFY_TIMEOUT = 1800   # s: verify waits up to VERIFY_WAIT_S (300 s) per wait, 
 # The services that sign in to OpenBao by their SPIFFE identity (no wrapped token, so no IDENTITIES
 # line), each with the SPIFFE id secrets-vault gives it: the same as in hostid/spiffe-roles.json on
 # HOLDER_HOST, whose SPIRE gives the identity only to the images listed there (steps 4 and 8).
-# loki-gateway first: in a heal they share HEAL_BUDGET, and it matters most.
+# alert-relay first, then loki-gateway: in a heal they share HEAL_BUDGET, and the relay is how alerts
+# leave the host (asyla #1849).
 HOLDERS = [
+    ("alert-relay", "spiffe://theorg.asyla.org/d06/observability/alert-relay"),
     ("loki-gateway", "spiffe://theorg.asyla.org/d06/observability/loki-gateway"),
     ("prometheus-write-gateway", "spiffe://theorg.asyla.org/d06/observability/prometheus-write-gateway"),
     ("pushgateway-gateway", "spiffe://theorg.asyla.org/d06/observability/pushgateway-gateway"),
@@ -215,13 +222,18 @@ HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # 13 s later: a 3 s sleep and a 10 s docker exec). So `add` takes 60 + 193 = 253 s at most and `only`
 # 60 s, each and some 30 s for SSH (its connect timeout is 10 s) and the writing: the script's own
 # [ERROR] line always comes before this end. These are for each holder. A failed `add` ends the run, so
-# at most one `add` reaches its limit; a failed `only` does not, so each holder's may. host-maintenance
-# gives a whole deploy 1500 s. A heal has `add` alone, last, and cuts it short (HEAL_TIMEOUT):
+# at most one `add` reaches its limit; a failed `only` does not, so the `only` calls of a deploy share
+# ONLY_BUDGET: more holders never make a deploy longer, and one `add` at its limit plus every `only`
+# (285 + 180 s) stays under half of the 1500 s that host-maintenance gives a whole deploy. Each `only`
+# has HOLDER_TIMEOUT["only"] or what is left; one for which nothing is left is skipped with a WARNING,
+# as a failed one: d05 keeps its old image id beside the new one until the next deploy.
+# A heal has `add` alone, last, and cuts it short (HEAL_TIMEOUT):
 # the alerts are back by then, the id is normally listed already (then `add` takes seconds), and a heal
 # killed by its caller's time limit would count as failed. What is cut on d05 goes on there. So that more
 # holders do not make a heal longer, all of them share HEAL_BUDGET.
 HOLDER_LOCK_WAIT = 60
 HOLDER_TIMEOUT = {"add": 285, "only": 90}   # s
+ONLY_BUDGET = 180   # s: all `only` calls of a deploy together; one for which nothing is left is skipped
 HEAL_TIMEOUT = 60   # s: each of image-id and add in a heal, at most
 HEAL_BUDGET = 120   # s: all of them together, for every holder; one for which nothing is left is skipped
 
@@ -236,18 +248,9 @@ def loki_client_names(registry: Path) -> list[str]:
 
 
 IDENTITIES = [
-    # The SMTP login, the Watchdog's ping URL (on: observability.sh ALERT_WATCHDOG_PING), the
-    # Vikunja token for alert tasks in project 170 (user svc-alert-relay-d06's, outside KV:
-    # secrets-vault#46, 5a75b93, grants token role observability-d06 read on it), the delivery
-    # check's ping URL, and its Loki query account for log lines (own/loki-clients/alert-relay,
-    # created by loki_accounts.py; compose.yml). The minting tool reads each record, so a record
-    # not stored stops the deploy before the stack.
-    ("alert-relay", "ALERT_RELAY_OPENBAO_WRAPPED_TOKEN",
-     ["smtp-relay-username", "smtp-relay-password", "observability-watchdog-ping-url",
-      "secret/v2/vikunja/alert-tokens/svc-alert-relay-d06", "observability-delivery-ping-url",
-      "own/loki-clients/alert-relay"]),
-    # The three gateways (theOrg's loki-gateway image) sign in by their SPIFFE identity: they are in
-    # HOLDERS, loki-gateway since asyla #1835, the other two since #1848.
+    # None: every service that reads OpenBao signs in by its SPIFFE identity (HOLDERS): the three
+    # gateways since asyla #1835 and #1848, alert-relay since #1849, its records its SPIFFE role's
+    # policy's. With none, steps 5 and 6 run no minting tool and sign in to nothing (main).
 ]
 
 
@@ -276,11 +279,15 @@ def stack_registry(script: Path) -> str:
 def compose_pins(compose: Path, registry: str) -> list[str]:
     """The theOrg images this repo's compose.yml pins by digest, as it writes them. Each must be
     REGISTRY/REPO:<40-hex theOrg commit>@sha256:<64 hex>, else Stop: the commit is what its
-    provenance is compared with."""
+    provenance is compared with. A commit or digest of zeros alone is a placeholder written before
+    theOrg published the image (asyla #1849): Stop, in a heal (--installed) too."""
     pins = sorted({r for r in IMAGE_LINE.findall(compose.read_text()) if THEORG_REF.search(r) and "@" in r})
     for r in pins:
-        if not PIN_REF.fullmatch(r) or split_ref(r)[0] != registry:
+        if not (m := PIN_REF.fullmatch(r)) or split_ref(r)[0] != registry:
             raise Stop(f"{compose}: {r[:300]} is not {registry}/REPO:<40-hex commit>@sha256:<64 hex>; nothing minted")
+        if not m[1].strip("0") or not m[2].removeprefix("sha256:").strip("0"):
+            raise Stop(f"{compose}: {r} is a placeholder pin (zeros), not a published theOrg image: write the"
+                       " commit and digest theOrg published (README.md); nothing minted")
     return pins
 
 
@@ -360,13 +367,24 @@ def check_spec(spec: dict, identities: list) -> None:
                    f"build_host would not send it")
 
 
-def child_env(base: dict, signed_in: str, spec: dict) -> dict:
+def child_env(base: dict, signed_in: str | None, spec: dict) -> dict:
     """The minting tool's environment: the caller's, without any other vault token or a stale
-    wrapping token, with the hub token as BAO_TOKEN."""
+    wrapping token, with the hub token as BAO_TOKEN. SIGNED_IN None (no IDENTITIES, so no mint):
+    no BAO_TOKEN either, for the start run directly."""
     drop = set(CALLER_TOKENS) | set(app_of(spec).get("start_env_optional", [])) | {"BAO_TOKEN", VAULT_TOKEN_ENV}
     env = {k: v for k, v in base.items() if k not in drop}
-    env["BAO_TOKEN"] = signed_in
+    if signed_in is not None:
+        env["BAO_TOKEN"] = signed_in
     return env
+
+
+def start_run(tool_dir: Path, identities: list, spec: dict, given: str | None, sign_in) -> tuple[list[str], dict]:
+    """Steps 5 and 6: the argv and environment of the mint and then the start. With no identities,
+    no sign-in (SIGN_IN is not called, GIVEN not used) and no minting tool: the start alone, with no
+    vault token in its environment."""
+    if not identities:
+        return start_argv(spec), child_env(os.environ, None, spec)
+    return mint_argv(tool_dir, identities, spec), child_env(os.environ, given if given is not None else sign_in(), spec)
 
 
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -901,15 +919,25 @@ def add_holder_images(spec: dict, installed: bool, not_held: set[str]) -> dict[s
 
 def only_holder_images(spec: dict, added: dict[str, str]) -> None:
     """Step 8, after a verify that passed (so each holder runs the image of its id in ADDED and works),
-    never in a heal: each holder may have no other image. A failure is a Stop that says what runs and
-    what d05 still accepts."""
+    never in a heal: each holder may have no other image. All holders together have ONLY_BUDGET, each
+    HOLDER_TIMEOUT["only"] or what is left; one for which nothing is left is a WARNING and not asked,
+    and the rest go on. A failure or a skip is a Stop at the end that says what runs and what d05
+    still accepts."""
     failed = []
+    end = time.monotonic() + ONLY_BUDGET
     for service, spiffe_id in HOLDERS:
+        again = (f"{HOLDER_HOST} may still accept its old image id too. Run this again, or on "
+                 f"{HOLDER_HOST}: {holder_script()} holder-image only {spiffe_id} {added[spiffe_id]}")
+        left = int(end - time.monotonic())
+        if left < 1:
+            skipped = f"{HOLDER_HOST} not asked: nothing is left of the {ONLY_BUDGET} s that a deploy has for all holders' only"
+            print(f"  WARNING: {service}: {skipped}")
+            failed.append(f"{service}: {skipped}: {again}")
+            continue
         try:
-            holder_image("only", spiffe_id, added[spiffe_id], HOLDER_TIMEOUT["only"])
+            holder_image("only", spiffe_id, added[spiffe_id], min(HOLDER_TIMEOUT["only"], left))
         except Stop as e:
-            failed.append(f"{service}: {e}: {HOLDER_HOST} may still accept its old image id too. Run this again, or on "
-                          f"{HOLDER_HOST}: {holder_script()} holder-image only {spiffe_id} {added[spiffe_id]}")
+            failed.append(f"{service}: {e}: {again}")
     if failed:
         raise Stop(f"{APP} runs on {spec['host']} and verifies, but {'; '.join(failed)}")
 
@@ -1031,15 +1059,23 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
 
     if not installed:
         show_add()
-    who = (f"the vault token {VAULT_TOKEN_ENV} gave (set)" if given_token
-           else "asyla's hub token (openbao_client.token(), cwd hub)")
-    print(f"5. {who} as BAO_TOKEN in the minting tool's environment only; {', '.join(CALLER_TOKENS)} removed")
-    print(f"6. vault_identity.py --token-role {VAULT_ROLE}:")
-    for component, env, records in identities:
-        print(f"     {component:18} -> {env}  kv: {', '.join(kv_path(r) for r in records)}")
     start = start_argv(spec)
-    print(f"   then: {' '.join(['python3', str(Path(start[1]).relative_to(REPO))] + start[2:])}")
-    print(f"   (observability.sh up gets {', '.join(e for _, e, _ in identities)} over SSH stdin)")
+    start_text = ' '.join(['python3', str(Path(start[1]).relative_to(REPO))] + start[2:])
+    if not identities:
+        print(f"5. no vault token: IDENTITIES is empty, so no hub sign-in"
+              + (f" ({VAULT_TOKEN_ENV} is set, and not used)" if given_token else "")
+              + f"; {', '.join(CALLER_TOKENS)} removed from the start's environment")
+        print(f"6. nothing to mint (no vault_identity.py); the start: {start_text}")
+        print("   (observability.sh up gets no wrapped token)")
+    else:
+        who = (f"the vault token {VAULT_TOKEN_ENV} gave (set)" if given_token
+               else "asyla's hub token (openbao_client.token(), cwd hub)")
+        print(f"5. {who} as BAO_TOKEN in the minting tool's environment only; {', '.join(CALLER_TOKENS)} removed")
+        print(f"6. vault_identity.py --token-role {VAULT_ROLE}:")
+        for component, env, records in identities:
+            print(f"     {component:18} -> {env}  kv: {', '.join(kv_path(r) for r in records)}")
+        print(f"   then: {start_text}")
+        print(f"   (observability.sh up gets {', '.join(e for _, e, _ in identities)} over SSH stdin)")
     print(f"7. {spec['host']}: {'OBSERVABILITY_HEAL=1 ' if installed else ''}OBSERVABILITY_REVISION=R {script} "
           f"{' '.join(app_of(spec).get('verify', []))} (no token); a failure exits 1"
           + (f" ({', '.join(s for s, _ in HOLDERS)}: a WARNING)" if installed and HOLDERS else ""))
@@ -1048,8 +1084,8 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
         print(f"8. not in a heal: {HOLDER_HOST} keeps every image id it has")
         return
     for _, spiffe_id in HOLDERS:
-        print(f"8. {HOLDER_HOST}: {lock} only {spiffe_id} I (no token; at most {HOLDER_TIMEOUT['only']} s), after "
-              f"a verify that passed; a failure: exit 1")
+        print(f"8. {HOLDER_HOST}: {lock} only {spiffe_id} I (no token; at most {HOLDER_TIMEOUT['only']} s, all holders "
+              f"together at most {ONLY_BUDGET} s), after a verify that passed; a failure or no time left: exit 1")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1107,10 +1143,10 @@ def main(argv: list[str] | None = None) -> int:
             if not args.installed:
                 build_host.step("holder images: add")
                 added = add_holder_images(spec, False, not_held)
-            build_host.step("mint and start")
-            env = child_env(os.environ, given if given is not None else hub_sign_in(), spec)
+            build_host.step("mint and start" if IDENTITIES else "start (no identity to mint)")
+            run_argv, env = start_run(tool_dir, IDENTITIES, spec, given, hub_sign_in)
             try:
-                rc, started = run_start(mint_argv(tool_dir, IDENTITIES, spec), env)
+                rc, started = run_start(run_argv, env)
             except OSError as e:
                 raise Stop(f"cannot run vault_identity.py: {type(e).__name__}; nothing minted, nothing started")
         finally:
