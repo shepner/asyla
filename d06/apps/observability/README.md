@@ -99,8 +99,7 @@ environment variables that the workstation sends at use over SSH stdin (build_ho
 - `OBSERVABILITY_REGISTRY_PULL_TOKEN` (`pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"` in
   `d06/host.toml`): the `theorg-registry` read:package token for the image pulls. The credential
   helper answers Docker from it under a throwaway `DOCKER_CONFIG`; nothing is stored.
-- `ALERT_RELAY_OPENBAO_WRAPPED_TOKEN`, `SCRAPE_PROXY_OPENBAO_WRAPPED_TOKEN`,
-  `LOKI_GATEWAY_OPENBAO_WRAPPED_TOKEN`,
+- `ALERT_RELAY_OPENBAO_WRAPPED_TOKEN`, `LOKI_GATEWAY_OPENBAO_WRAPPED_TOKEN`,
   `PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN`, `PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN`
   (`start_env_optional` in `d06/host.toml`): each a
   response-wrapped, single-use token that `deploy_role.py` mints from the `observability-d06` token
@@ -111,7 +110,7 @@ environment variables that the workstation sends at use over SSH stdin (build_ho
 ### SPIFFE holders
 
 A holder is a service that signs in to OpenBao by its SPIFFE identity. It has no token from us. The holders are in `SPIFFE_HOLDERS`
-(`observability.sh`) and `HOLDERS` (`deploy_role.py`): emporia-collector.
+(`observability.sh`) and `HOLDERS` (`deploy_role.py`): emporia-collector and scrape-proxy.
 
 A holder gets its identity, `spiffe://theorg.asyla.org/d06/observability/<service>`, from SPIRE's agent on d06 (the app
 `workload-identity-agent`), over the socket in the volume `workload-identity-agent-socket`. It signs in with it as the role
@@ -325,6 +324,13 @@ It tries again by itself, and is unhealthy after 15 minutes without a login to O
 What stops meanwhile:
 
 - emporia-collector: no new Emporia data until its login. It needs OpenBao only to sign in to Emporia, so one that has done that goes on.
+- scrape-proxy: Home Assistant's metrics go on with the token that it has already read. After a restart it has read none. Then it
+  answers 503 for them until its login, and the trends Prometheus gets no Home Assistant data. On d06 nothing else is lost: theOrg's
+  job for OpenBao's own metrics, which also goes through the proxy, is not loaded here (`THEORG_SCRAPE=false`).
+
+**When the policy of scrape-proxy's role refuses the read**, its login still works. So it stays healthy, and no alert fires: the
+trends Prometheus has no rules. While it holds Home Assistant's token, nothing is missing either, until it restarts or Home Assistant
+refuses that token. So after every change of that policy, on d06: `docker restart scrape-proxy-1`, then `observability.sh verify`.
 
 **A holder that loops** is another case: with wrong settings it exits at once, and Docker starts it again. No heal
 looks for that, and new tokens would not help. Correct `compose.yml`, and deploy. Two things report it:
@@ -447,16 +453,16 @@ healthy and its target up.
 
 ## Restart behaviour
 
-After a reboot of d06 or a Docker restart, the tokened services (alert-relay, scrape-proxy and the gateways) start
+After a reboot of d06 or a Docker restart, the tokened services (alert-relay and the gateways) start
 again under `restart: unless-stopped` with a spent wrapping token. Each exits on it and Docker
 starts it again: they loop until the next deploy. While alert-relay loops, Alertmanager's
-deliveries fail, so no alert is filed or emailed, including the alerts about the loop. The trends
-Prometheus gets no Home Assistant data meanwhile, and nothing gets in through a gateway. `verify` fails while one loops. After any
+deliveries fail, so no alert is filed or emailed, including the alerts about the loop. Nothing gets in
+through a gateway meanwhile. `verify` fails while one loops. After any
 reboot or Docker restart on d06, run the deploy.
 
 A [holder](#spiffe-holders) has no token to spend, so it does not loop: it signs in again by its SPIFFE identity once
 d06's agent runs. No heal is needed for it ([A holder without a login](#a-holder-without-a-login)). emporia-collector then
-backfills what Emporia still holds.
+backfills what Emporia still holds. scrape-proxy does not: the Home Assistant trends have a gap from the restart to its login.
 
 A reboot comes without anyone deciding it: host-maintenance's `os` rota patches d06 on Fridays
 (host-maintenance `setup/schedules.py:75-77` at f7b027c, `config/maintenance.toml:55`) and reboots
@@ -470,7 +476,7 @@ when the host says one is required (`remote/maint_host.py:301-306`). What notice
 
 The recovery is asyla's own heal, host-maintenance `runner/heal.py` (at 506c735): the `heal` job
 (`.gitlab-ci.yml:124-141`) runs it hourly after the `monitor` schedule, or on a web run with
-`TASK=heal`. When alert-relay or scrape-proxy loops on a
+`TASK=heal`. When alert-relay loops on a
 spent token (its `TOKENED`; it does not look at the gateways, but the new tokens are for them too), it runs `deploy_role.py --installed`, logging in as
 `asyla-redeploy-apps` (`runner/redeploy.py` `login()`): new tokens on the images d06 already has,
 no pull. It is not an update, so it is not held by the 36 h backup gate that holds the weekly
@@ -637,14 +643,10 @@ the trends retention is a size, the three blackbox self-probes, every target of 
 Prometheus (below), and (not on a replica) that Vector's container logs reach Loki: lines labelled
 `forwarder="vector-observability"` in the last 10 minutes, read from inside the network
 (`vector-1`'s wget to `loki:3100`). Each waits up to `VERIFY_WAIT_S`, the targets up to
-`SCRAPE_GRACE_S` after the self-probes. For scrape-proxy, alert-relay and the gateways, each
-when its container exists, it then checks that the service read its secrets. scrape-proxy and alert-relay share one more wait of
-up to `VERIFY_WAIT_S`, and each has at least `SCRAPE_GRACE_S` (75 s, one scrape and some):
+`SCRAPE_GRACE_S` after the self-probes. For alert-relay and the gateways, each
+when its container exists, it then checks that the service read its secrets. alert-relay has one more wait of
+up to `VERIFY_WAIT_S`:
 
-- scrape-proxy: the trends Prometheus (`9107`) reads `up{job="asyla-home-assistant"}` 1 (theOrg
-  `trends/scrape/asyla-home-assistant.yml`). The proxy answers 503 without its vault token and 502
-  when Home Assistant refuses the token (theOrg `scrape-proxy/proxy.py`), so 1 means Home
-  Assistant took the token it read.
 - alert-relay: its own metrics (`9111`) read `alert_relay_secret_present` 1 for
   `delivery_ping_url`, `loki_password` and `vikunja_token`, for `smtp_username` and
   `smtp_password` (with `ALERT_EMAIL_TO`) and for `watchdog_ping_url` (with `ALERT_WATCHDOG_PING`)
@@ -696,7 +698,8 @@ is fixed, redeploy (`deploy_role.py`) to clear it.
 
 Last, verify checks each [holder](#spiffe-holders) whose container exists, so that one that waits for its login
 keeps no other check waiting. First the images (`check_holder_images`): the container's `.Config.Image` has to be the reference
-in `compose.yml`, digest included. Then what the holder reads.
+in `compose.yml`, digest included. Then what the holder reads. For that each has what is left of alert-relay's wait, and at least
+`SCRAPE_GRACE_S` (75 s, one scrape and some).
 
 emporia-collector (`check_emporia`): the trends Prometheus has to read
 `emporia_collector_openbao_login_current{mode="spiffe"}` 1, `sum(emporia_collector_openbao_failure)`
@@ -705,7 +708,16 @@ Its `up` alone proves nothing: the collector serves its metrics before it reads 
 the login forever (theOrg `emporia-collector/collector.py` at 1901222). The first is 1 while it is
 signed in by its SPIFFE identity. The failure gauge is 0 in every category after a login, a read or
 a renewal that worked; the channel names appear only once Emporia took the login and the collector
-read the channels. It has what is left of the wait that scrape-proxy and alert-relay share, and at least `SCRAPE_GRACE_S`.
+read the channels.
+
+scrape-proxy (`check_scrape_proxy`): it has to read `openbao_login=1 home_assistant_up=1`. Its own `up` alone proves neither, as the
+proxy serves its metrics before its login too.
+
+- `openbao_login` is `scrape_proxy_openbao_login_current{job="scrape-proxy",mode="spiffe"}` in the operations Prometheus (`9090`).
+  It is 1 while the proxy is signed in by its SPIFFE identity.
+- `home_assistant_up` is `up{job="asyla-home-assistant"}` in the trends Prometheus (`9107`; theOrg
+  `trends/scrape/asyla-home-assistant.yml`). The proxy answers 503 when it has no token for Home Assistant, and 502 when Home
+  Assistant refuses the token (theOrg `scrape-proxy/proxy.py` at 40afd21). So 1 means that Home Assistant took the token it read.
 
 In a heal (`OBSERVABILITY_HEAL=1`, which `deploy_role.py --installed` sets) verify does not wait for a holder. It reads each
 once, and one that does not work, or runs another image, is a warning. The targets check (below) leaves the holders' jobs out, up or
@@ -734,7 +746,7 @@ once theorg #1277's grant is live on d06):
 ssh -o BatchMode=yes -o ConnectTimeout=10 -i ~/.ssh/docker_rsa docker@d06 'ALERT_TEST_PROJECT=theOrg ~/scripts/d06/apps/observability/observability.sh alert-test'
 ```
 
-The self-probes and the trends readings count only samples taken after the containers involved
+The self-probes and the holders' readings count only samples taken after the containers involved
 started: `timestamp(...) > S` in the query, S the later `.State.StartedAt` of the service and the
 Prometheus that holds the samples (for the self-probes, `prometheus-1` and `blackbox-exporter-1`).
 A new image recreates both Prometheus, and a Prometheus that stops writes no staleness markers,
@@ -768,6 +780,7 @@ was built from the commit in the tag, and prints that commit, so a pin that stay
 | Service | `REPOSITORY` | `PATHS` in theOrg's observability |
 | --- | --- | --- |
 | emporia-collector | `theorg/observability-emporia-collector` | `emporia-collector scripts/openbao.py scripts/spiffe_identity.py` |
+| scrape-proxy | `theorg/observability-scrape-proxy` | `scrape-proxy scripts/openbao.py scripts/spiffe_identity.py` |
 
 A new version, from the workstation, with the service's values from the table:
 
@@ -810,7 +823,15 @@ After a new pin, use the deploy and not `up` by hand: once the image is on d06, 
 To a wrapped token and `latest`, one holder at a time. secrets-vault's role `observability-d06` must still have the component of that
 name. Never move only the image back: an image from before SPIFFE does not know `OPENBAO_IDENTITY`.
 
-1. Make one commit. For emporia-collector by hand, as the other code of asyla #1811 is now for every holder (`git show d848523 ad36c4c`
+1. Take its move back.
+
+   scrape-proxy: revert the commits that this lists, in the order of the list. Run it in the root of this repo:
+
+   ```sh
+   git log --oneline --no-merges --grep 'asyla #1835, scrape-proxy' -- d06 scripts
+   ```
+
+   emporia-collector: one commit by hand, as the other code of asyla #1811 is now for every holder (`git show d848523 ad36c4c`
    has its old lines):
    - `compose.yml`: the image at `${OBSERVABILITY_TAG:?}`, and `OPENBAO_WRAPPED_TOKEN` from the service's variable. Out:
      `OPENBAO_IDENTITY`, `OPENBAO_SPIFFE_ROLE` and the socket volume.
@@ -825,7 +846,8 @@ name. Never move only the image back: an image from before SPIFFE does not know 
    ([the commands](#a-merge-is-the-decision-to-deploy)). Do not leave this for the night: a heal stops as long as d06's
    scripts list a pin that master does not have, and it may stop until the deploy has pulled the service's `latest`. If d06 restarts
    before that, no alert is delivered.
-3. In host-maintenance, put `emporia-collector-1` into `TOKENED` (`runner/heal.py`) again, so that a heal looks at it.
+3. In host-maintenance, put its container (`emporia-collector-1` or `scrape-proxy-1`) into `TOKENED` (`runner/heal.py`) again, so
+   that a heal looks at it.
 
 ## Known limits
 
