@@ -283,19 +283,39 @@ identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay
 - **d05's image list**: SPIRE gives the identity to the container of compose project
   `communications`, service `mail-relay`, only while it runs an image whose id d05's
   `hostid/image-digests.json` lists for it (d05 `workload-identity` README, Holders).
-  `relay_holder.py` puts the id there. For a new pin, `add` before the deploy, then the deploy,
-  then `only` after a verify that passed (`only` runs that verify first itself):
+  `relay_holder.py` puts the id there.
+- **The deploy is `relay_holder.py deploy`**, not a plain `build_host.py` run, whenever the relay's
+  pin changes (and for the first move): a relay on an image d05 does not list gets no identity, and
+  mail stops until `add`. `deploy` runs `add`, then `build_host.py d06 build --only apps --app
+  communications --apply` with the same environment, then `only` (which first wants `verify` to
+  print `mail-relay healthy, signed in by its SPIFFE identity`; its exit 0 alone is not enough).
+  The names are host.toml's `pull_token_env` and `start_env`, then its `start_env_optional` names
+  (optional: each the capability has is passed). `--dry-run` prints the plan and contacts nothing:
 
   ```bash
-  cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- \
-      python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py add
-  cd ~/local/asyla && python3 core/tools/credentials.py exec ... -- \
-      python3 projects/asyla-hosts/scripts/build_host.py d06 build --only apps --app communications --apply
-  cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- \
-      python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py only
+  cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN \
+      COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD \
+      COMMS_CHAT_API_TOKEN COMMS_VIKUNJA_WEBHOOK_SECRET COMMS_CHAT_OIDC_CLIENT_SECRET \
+      COMMS_MQ_USER_STAFF_WORKER_1_USERNAME COMMS_MQ_USER_STAFF_WORKER_1_PASSWORD \
+      COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_USERNAME COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_PASSWORD \
+      COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_USERNAME COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_PASSWORD \
+      COMMS_MQ_USER_STAFF_QA_1_USERNAME COMMS_MQ_USER_STAFF_QA_1_PASSWORD -- \
+      python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py deploy
   ```
 
-  `add` leaves d05 accepting the old image and the new one, so either can run until `only`.
+  A failed `add` builds nothing. A failed build stops before `only`: d05 then accepts both images,
+  the old one and the new one, so either runs. `add` and `only` stay for a step-by-step run
+  (`relay_holder.py add`, the build, `relay_holder.py only`; the script's docstring has the
+  commands).
+- **First move, a restart check** (theOrg communications DEPLOY.md, "Mail relay by SPIFFE
+  identity", step 4): after the deploy, `docker restart communications-mail-relay-1` once, then
+  check again, with no heal run in between: the gauge
+  `mail_relay_openbao_login_current{mode="spiffe"}` is 1 (`curl -s 127.0.0.1:9116/metrics`), the
+  relay's log since the restart has `OpenBao login as role spiffe-communications-mail-relay`, and
+  `communications.sh verify` passes its probe. This proves the relay signs in again by itself.
+- **`up` waits for the relay**: `up` (and so a deploy or `restart`) exits 1 when the relay does not
+  turn healthy in time (no SPIRE agent on d06, d05 or OpenBao down, its image not on d05's list),
+  while the rest of the stack runs; the relay keeps trying by itself.
 - **A new pin** changes three things: the image in `compose.yml` (tag and digest), the keep pattern
   in `d04/apps/gitea` (its README) so gitea keeps the tag, and d05's list through `relay_holder.py`
   as above.
