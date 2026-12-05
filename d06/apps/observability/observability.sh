@@ -1175,7 +1175,9 @@ vector_lines() {
 # Only lines from after vector-1's start count (asyla #1844): right after vector-1 is recreated, the
 # old Vector's lines would otherwise pass verify though the new one ships nothing (a 403 from
 # docker-ro-proxy, say). The window starts at the first whole second after vector-1's
-# .State.StartedAt (at least 1 s); with no start time it is the last 10 minutes, and the log says so.
+# .State.StartedAt (at least 1 s) and reaches back 10 minutes at most, so a Vector that has run
+# for weeks is not asked for weeks of lines (Loki refuses a query longer than its
+# max_query_length); with no start time it is the last 10 minutes, and the log says so.
 check_vector_logs() {
   local deadline got="" since="" range window
   since="$(started_at vector-1 2>/dev/null)" || since=""
@@ -1184,7 +1186,12 @@ check_vector_logs() {
     if [ -n "$since" ]; then
       range=$(( $(date +%s) - ${since%.*} - 1 ))
       [ "$range" -ge 1 ] || range=1
-      window="in the ${range} s since vector-1 started"
+      if [ "$range" -gt 600 ]; then
+        range=600
+        window="in the last 10 minutes (vector-1 started before them)"
+      else
+        window="in the ${range} s since vector-1 started"
+      fi
     else
       range=600
       window="in the last 10 minutes (no start time for vector-1, so lines from before its start count too)"

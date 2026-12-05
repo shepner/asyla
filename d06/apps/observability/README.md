@@ -716,8 +716,8 @@ are healthy (`docker-ro-proxy-1` among them: it has a health check), Prometheus 
 Alertmanager, `docker_container_running` on `9099` (read through the proxy),
 the trends retention is a size, the three blackbox self-probes, every target of the operations
 Prometheus (below), and (not on a replica) that Vector's container logs reach Loki: lines labelled
-`forwarder="vector-observability"` since `vector-1` started (so a recreated Vector must ship its
-own; the last 10 minutes when its start time cannot be read), read from inside the network
+`forwarder="vector-observability"` since `vector-1` started, 10 minutes at most (so a recreated Vector
+must ship its own; the last 10 minutes when its start time cannot be read), read from inside the network
 (`vector-1`'s wget to `loki:3100`). Each waits up to `VERIFY_WAIT_S`, the targets up to
 `SCRAPE_GRACE_S` after the self-probes. For alert-relay and the gateways, each
 when its container exists, it then checks that the service read its secrets. alert-relay has one more wait of

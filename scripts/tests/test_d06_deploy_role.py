@@ -1989,6 +1989,10 @@ docker() { printf '%s\n' "$*" >> "$STUB/docker"; echo '{"data":{"result":[{"valu
                      rc == 0 and len(got) == 1 and 39 <= got[0] <= 43
                      and f"3 lines in Loki from this stack's containers in the {got[0]} s since vector-1 started" in so,
                      repr((rc, so, calls))))
+    rc, so, calls = run("%.3f" % (time.time() - 30 * 86400))
+    out.append(check("vector check: a vector-1 that started 30 days ago is asked for 10 minutes, not 30 days",
+                     rc == 0 and len(calls) == 1 and "[600s]" in calls[0]
+                     and "in the last 10 minutes (vector-1 started before them)" in so, repr((rc, so, calls))))
     rc, so, calls = run("")
     out.append(check("vector check: with no start time for vector-1 the window is the last 10 minutes, and it says so",
                      rc == 0 and any("[600s]" in c for c in calls)
