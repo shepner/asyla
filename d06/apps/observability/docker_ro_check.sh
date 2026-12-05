@@ -12,7 +12,7 @@
 #                                       the proxy GET /containers/json (200), POST /containers/create
 #                                       (405) and GET /containers/<id>/export (403), then is removed.
 #   docker_ro_check.sh restart          docker restart docker-ro-proxy-1, then waits for it to be
-#                                       healthy and for new Loki lines from both stacks after it.
+#                                       healthy and for new Loki lines from both stacks from then on.
 #
 # From the workstation (bash -s reads the script from stdin, so every docker exec or run below
 # takes </dev/null and never eats the rest of it):
@@ -175,18 +175,21 @@ do_probe() {
 }
 
 do_restart() {
-  local t0 deadline h f got done_all
-  t0="$(date +%s)"
-  note "docker restart $PROXY at $(date -u -d "@$t0" +%FT%TZ)"
+  # t_issue: when the restart was issued. t0: when the proxy is healthy again; only Loki lines
+  # from then on count, so lines the old log streams wrote before the proxy stopped prove nothing.
+  local t_issue t0 deadline h f got done_all
+  t_issue="$(date +%s)"
+  note "docker restart $PROXY at $(date -u -d "@$t_issue" +%FT%TZ)"
   docker restart "$PROXY" </dev/null >/dev/null || { bad "docker restart $PROXY failed"; return; }
-  deadline=$(( t0 + 120 ))
+  deadline=$(( t_issue + 120 ))
   while :; do
     h="$(docker inspect -f '{{.State.Health.Status}}' "$PROXY" </dev/null 2>/dev/null)"
     [ "$h" = "healthy" ] && break
     [ "$(date +%s)" -lt "$deadline" ] || { bad "$PROXY not healthy 120 s after its restart ($h)"; return; }
     sleep 3
   done
-  ok "$PROXY healthy again"
+  t0="$(date +%s)"
+  ok "$PROXY healthy again at $(date -u -d "@$t0" +%FT%TZ); counting Loki lines from then"
   deadline=$(( t0 + WAIT_S ))
   while :; do
     done_all=1
@@ -200,8 +203,8 @@ do_restart() {
   done
   for f in $FORWARDERS; do
     got="$(loki_lines "$f" "$t0" 2>/dev/null)"
-    [[ "$got" =~ ^[1-9][0-9]*$ ]] && ok "Loki: $got lines with forwarder $f after the restart" \
-      || bad "Loki: '${got:-nothing}' lines with forwarder $f in the ${WAIT_S} s after the restart"
+    [[ "$got" =~ ^[1-9][0-9]*$ ]] && ok "Loki: $got lines with forwarder $f since $PROXY was healthy again" \
+      || bad "Loki: '${got:-nothing}' lines with forwarder $f in the ${WAIT_S} s since $PROXY was healthy again"
   done
 }
 

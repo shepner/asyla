@@ -935,7 +935,8 @@ Put `probe` or `restart` in place of `status` for the others (the script's heade
   `GET /containers/json` (200), `POST /containers/create` (405) and `GET /containers/<id>/export`
   (403), then is removed.
 - `restart`: `docker restart docker-ro-proxy-1`, then waits for it to be healthy and for new Loki
-  lines from both stacks after it.
+  lines from both stacks from the moment it is healthy again (lines from before the proxy stopped
+  prove nothing).
 
 ### Rollout
 
