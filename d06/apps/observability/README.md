@@ -272,11 +272,16 @@ Thursday at 05:00 deploys it, with nobody watching. So do these in one sitting:
    ```
 
 3. [Deploy](#deploy), without `--installed`.
+4. When this deploy moved a service from its token to its SPIFFE identity, and host-maintenance lists its container in `TOKENED`
+   (`runner/heal.py`): merge the change there that takes it out, right after the deploy has verified. Earlier, nothing would heal it if
+   it restarted on its spent token. Later, a container that loops would start a heal each hour, which restarts alert-relay and the gateways
+   and does not help it.
 
 A heal between the merge of a new pin and its deploy brings the tokens back and goes on without the new pin, with a
 WARNING. It pulls nothing and tells d05 nothing about that holder. The holder keeps its old image, and one that is down may stay down
 until the deploy.
-If d06's scripts are from before asyla #1811, the heal may also be reported as failed, though the tokens are back.
+If d06's scripts are from before a service became a holder, they still count it as one with a token. After a restart it then loops on
+its spent token, and the heal is reported as failed, though the other tokens are back. host-maintenance holds the next heals for 6 hours.
 
 ### What d05 gets
 
