@@ -29,12 +29,18 @@ main `10b25f39` (`10b25f3905dd3240cf9651773a17b8d41eb29adb`, identity-platform#1
 without PKCE; asyla #645, theOrg 1031). From `d706369c` to `10b25f39` nothing under `deploy/d05/`
 changed, nor `scripts/keycloak_backup.sh`, `scripts/openldap_backup.sh` or
 `scripts/cutover_bundle.sh`; `Dockerfile.cutover-bundle` changed one comment and
-`scripts/keycloak_realm.py` only `NO_PKCE`, adding Keycloak client `gitea`.
-theOrg's four images and the cutover-bundle image are tagged with that sha by `publish-images.yml`
-on a push to main (`docker-compose.yml:438-442` at `d706369c`); at `10b25f39` all five were read
-present in the registry (at `bb456ee` on 2026-11-21); the two upstream digests did not change.
+`scripts/keycloak_realm.py` only `NO_PKCE`, adding Keycloak client `gitea`; then to merged main
+`2c9beed9` (`2c9beed9b87b48d5fd24df784bcac3c18b112afa`, the #115 merge, after #110, #113 and #114;
+theOrg #1716): the keycloak-spiffe image and `deploy/d05/compose.keycloak-spiffe.yml`, the only
+change under `deploy/d05/` ("Keycloak through SecretSpec (theOrg #1716)" below). From `10b25f39` to `2c9beed9` no source input of the
+other five images changed: they were rebuilt with equal content (equal image config; only `.pyc`
+bytecode in keycloak-configure and apt logs in cutover-bundle differ, read 2026-12-05).
+theOrg's four images, the cutover-bundle image and keycloak-spiffe are tagged with that sha by
+`publish-images.yml` on a push to main (`docker-compose.yml:438-442` at `d706369c`); at `2c9beed9`
+all six were read present in the registry (2026-12-05); the two upstream digests did not change.
 
-This folder is **M1** (agreed with theOrg): `up` creates the two networks, pulls the six images,
+This folder is **M1** (agreed with theOrg): `up` creates the two networks, pulls the six images
+(keycloak-spiffe in place of upstream keycloak, which compose.yml still names),
 places theOrg's root CA, reports on the openldap leaf, and starts **keycloak-db alone**. openldap
 and keycloak first start at the M5 cutover (DEPLOY.md steps 5-6), after a restore into empty
 targets; `configure` runs keycloak-configure after them (behind the cutover marker gate below),
@@ -46,13 +52,28 @@ bundle's switches, the two restores, `start-openldap` / `start-keycloak`, `confi
 `rollback-stop` / `rollback-reset` stand d05's copy down and clear it after a rollback to the Mini
 ("Rollback inside the Mini's window (M5)"). Once `cutover-done` exists (on d05,
 never a replica), `up` starts keycloak-db, openldap and keycloak together and needs
-`IDP_LDAP_ADMIN_PASSWORD` too, and `verify` checks all three. The ops
+`IDP_LDAP_ADMIN_PASSWORD` too, and `verify` checks all three, and that keycloak runs through
+SecretSpec ("Keycloak through SecretSpec (theOrg #1716)"). The ops
 one-shots (backups, keycloak-configure) are never started by `up`.
 
 - `compose.yml`: the example with both networks external, every secret passed by name only,
   `KC_BOOTSTRAP_ADMIN_*` left out, keycloak and openldap in profile `restored` (as the example),
   and keycloak-configure's settings filled in (its header lists each change). After the M5 cutover
   every compose command needs `COMPOSE_PROFILES=restored` (DEPLOY.md); M1 never sets it.
+- `compose.keycloak-spiffe.yml`: asyla's, written from theOrg identity-platform `2c9beed9`
+  `deploy/d05/compose.keycloak-spiffe.yml` with two asyla changes, each said in its header:
+  `KC_BOOTSTRAP_ADMIN_USERNAME` and `KC_BOOTSTRAP_ADMIN_PASSWORD` left out (as `compose.yml`), and
+  the image pinned by digest
+  (`gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:2c9beed9...@sha256:c3a67e46...`, the
+  index digest), not by `${IDENTITY_PLATFORM_TAG}`. It replaces keycloak's image and environment
+  (`environment: !override`: `compose.yml`'s list without `KC_DB_PASSWORD`, plus `OPENBAO_ADDR`,
+  `OPENBAO_SPIFFE_ROLE`, `OPENBAO_CACERT` and `KEYCLOAK_SECRETSPEC_PROFILE`), adds `init: true` and
+  mounts the external volume `workload-identity-agent-socket` read-only. `identity-platform.sh`
+  names it after `compose.yml` on every compose call (`COMPOSE_F`), so no call here creates keycloak
+  from `compose.yml` alone.
+- `keycloak_holder.py`: runs on the workstation; puts keycloak's image id on d05's
+  `hostid/image-digests.json` for its SPIFFE identity, and is keycloak's deploy (`add`, the build,
+  `only`; "Keycloak through SecretSpec (theOrg #1716)"). Its docstring has the step-by-step commands.
 - Networks (created by `identity-platform.sh up`, idempotent; an existing one with other settings
   is refused, never changed, its IPAM compared whole): `identity-platform-net` 10.213.5.64/26,
   gateway .65, and `identity-platform-edge`
@@ -65,7 +86,7 @@ one-shots (backups, keycloak-configure) are never started by `up`.
 - openldap leaf: `/mnt/docker/IdentityPlatform/openldap-tls/{ldap.crt,ldap.key,ca.crt}`. `up` and
   `verify` only report it (missing is a warning, never fatal) and never issue.
   - `openldap-leaf.sh`: a byte-identical copy of theOrg identity-platform
-    `deploy/d05/openldap-leaf.sh` at `10b25f39`, unchanged since `fcbed3fe` (git blob `1fae6b5c1c598e76e586899fca9250781825aea4`,
+    `deploy/d05/openldap-leaf.sh` at `2c9beed9`, unchanged since `fcbed3fe` (git blob `1fae6b5c1c598e76e586899fca9250781825aea4`,
     SHA-256 `2ea98d896a8c6085ea30f539883c33a543204fe994e231ef8663f2ff740681b1`). Never edit it
     here; a new version is a new copy and a new provenance line. It needs util-linux `flock` on the
     host (d05: util-linux 2.41.5, read 2026-11-14) and pulls `smallstep/step-cli:0.30.2` (pinned by
@@ -126,10 +147,16 @@ one-shots (backups, keycloak-configure) are never started by `up`.
   deploy (`d05/host.toml`: `start_env` `IDP_KEYCLOAK_DB_PASSWORD` and `IDP_LDAP_ADMIN_PASSWORD`;
   `up` unsets the LDAP value before `cutover-done` and refuses (exit 1, nothing started) without
   either after it; `IDP_DEPLOY_DEX_CLIENT_SECRET` goes only to `configure`, `check-reset-off` and `check-mail-off`, on stdin), and `identity-platform.sh` maps them
-  onto the compose names (its header). Only the long-running services (keycloak, keycloak-db,
-  openldap) name a secret in `compose.yml`; every one-shot (configure, the backup and restore runs)
-  takes its value on stdin, as theOrg's merged main since `5dd8de6` (PR #88); the image tag is
-  pinned to `10b25f39` (`compose.yml` header). Images are pulled with the theorg-registry token the
+  onto the compose names (its header). `IDP_KEYCLOAK_DB_PASSWORD` becomes keycloak-db's
+  `POSTGRES_PASSWORD` alone: `KC_DB_PASSWORD` is no longer passed. keycloak reads its database
+  password from OpenBao by its SPIFFE identity ("Keycloak through SecretSpec (theOrg #1716)"), and
+  the override's `!override` list drops the `KC_DB_PASSWORD` that `compose.yml` still names.
+  keycloak-db keeps `POSTGRES_PASSWORD` in compose's environment, as a long-running service may
+  under the operator's rule of 2026-11-16 (`identity-platform.sh` header); ending that exception is
+  the operator's call. So only keycloak-db and openldap get a secret from compose; every one-shot
+  (configure, the backup and restore runs) takes its value on stdin, as theOrg's merged main since
+  `5dd8de6` (PR #88); the image tag is pinned to `2c9beed9` (`IDENTITY_PLATFORM_TAG` in
+  `identity-platform.sh`). Images are pulled with the theorg-registry token the
   workstation hands over at use (`pull_token_env`, as `IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN`)
   through `docker-credential-identity-platform-env`, under a throwaway `DOCKER_CONFIG`.
 - Data: `/mnt/docker/IdentityPlatform/{ca,keycloak-db}` in M1. The system of record stays on the
@@ -138,6 +165,123 @@ one-shots (backups, keycloak-configure) are never started by `up`.
   image for build_host.py's egress probe; `up` on a host not named d05 makes the networks, places
   the CA and starts keycloak-db alone with a throwaway password made at run time (a replica gets no
   `start_env`; d05's value is never used there). openldap and keycloak never start on a replica.
+
+## Keycloak through SecretSpec (theOrg #1716)
+
+Keycloak no longer gets its database password from compose. It runs theOrg's keycloak-spiffe image
+(`compose.keycloak-spiffe.yml`), in which SecretSpec signs in to OpenBao by keycloak's SPIFFE
+identity, `spiffe://theorg.asyla.org/d05/identity-platform/keycloak`, reads the password and starts
+Keycloak with it. d05's SPIRE gives that identity only to the container of compose project
+`identity-platform`, service `keycloak`, on d05, and only while it runs an image whose id d05's
+`hostid/image-digests.json` lists for it (`d05/apps/workload-identity/README.md`, Holders).
+`keycloak_holder.py` puts the id there.
+
+- **Every start of Keycloak now depends on** OpenBao on the Mac Mini, reached through d03's Caddy
+  at `vault.asyla.org`; DNS for that name; and d05's SPIRE agent (`workload-identity-agent`, which
+  serves the socket in the volume `workload-identity-agent-socket`) with d05's SPIRE server behind
+  it. If one of them is down when keycloak starts (a restart, a recreate, a d05 reboot), keycloak
+  gets no database password and does not become healthy, so sign-in at https://id.asyla.org is down
+  until it is back (the restart policy, `unless-stopped`, starts it again). The operator accepted
+  this dependency on 2026-12-05. A keycloak that is already running is not affected.
+- **`image-id keycloak`** (`identity-platform.sh`, runs alone): prints the id of the image here
+  that the merged compose config names for keycloak, `sha256:<64 hex>`. With d05's containerd image
+  store that is the index digest the override pins. Local only: no pull, no token, no start. Exit 2
+  for any other ARG, 1 when the image is missing (`images` pulls it). `keycloak_holder.py` compares
+  it with the pin before it writes anything on d05.
+- **`verify`**, on d05 once `cutover-done` exists and keycloak is healthy, also checks that
+  keycloak's container runs that image and that its environment names neither `KC_DB_PASSWORD` nor
+  any name containing `TOKEN` (names only, read by a docker template; no value passes through the
+  shell). Then it prints `[INFO] keycloak healthy, started through SecretSpec by its SPIFFE
+  identity`. Its exit 0 alone proves nothing: before the cutover it exits 0 without that check.
+- **The first start is the test**: nothing can prove the OpenBao side ahead of it. A
+  `docker compose run` one-off carries `com.docker.compose.oneoff=True`, which the SPIRE entry
+  excludes (theOrg workload-identity `hostid/controller.go`, `wantedHolders`), so it gets no
+  identity. Have the rollback commands (below) ready before the deploy. Deploy promptly after the
+  merge: once master is installed on d05, its nightly ops runs use the new tag's images
+  (`up` and `images` pull them).
+- **The order**:
+  1. The holder-table MR, https://gitlab.com/asyla/asyla-hosts/-/merge_requests/19, is merged and
+     deployed to d05, and SPIRE has its entry for keycloak's identity
+     (`hostid.holder.any-image.d05.identity-platform.keycloak`; `holder-image add` also waits up to
+     3 minutes for the entry and stops without it).
+  2. theOrg's keep pattern in Gitea (`d04/apps/gitea/README.md`, Registry retention) is set, in
+     Gitea's UI, to the block that README has, with `2c9beed9`: otherwise the registry deletes the
+     pinned tags 7 days after they were pushed.
+  3. This change is merged, and master's scripts tree is installed on d05 (the bootstrap below).
+  4. `keycloak_holder.py deploy`, its `--dry-run` first: `add` (the images, `image-id keycloak`
+     against the pin, then `holder-image add`), the deploy (`build_host.py d05 build --only apps
+     --app identity-platform --apply`), then `only` (`verify` with the line above, then
+     `holder-image only`). The deploy's post-cutover `up` (no `--no-deps`) recreates keycloak on
+     the new image and openldap too: openldap's image is
+     `identity-platform-openldap:${IDENTITY_PLATFORM_TAG}` (`compose.yml`), and the tag moves to
+     `2c9beed9`. Its content equals `10b25f39`'s (only rebuilt layers, the same files; registry
+     comparison 2026-12-05). So sign-in is down once: keycloak's start, plus openldap's restart.
+     If openldap is not healthy in time, `up --wait` fails after keycloak was recreated. A failed
+     `add` builds nothing. A failed deploy stops before `only`: d05 then accepts both images, but
+     keycloak may be down (restarting over and over) if SPIRE, OpenBao (role
+     `spiffe-identity-platform-keycloak`, policy `identity-platform-d05-keycloak`) or the record
+     (`secret/data/v2/identity-platform/keycloak-db`) fails; the way back is the rollback below
+     (revert, bootstrap, deploy). `--confirm d05` is not needed: `build_host.py` asks it only for a
+     VM recreate or a destroy. The script's docstring has the step-by-step commands (`add`, the
+     build, `only`).
+- **The commands**, each run alone from the workstation. Install master's scripts on d05:
+
+  ```bash
+  cd ~/local/asyla && python3 core/tools/credentials.py exec ASYLA_HOSTS_DEPLOY_USER ASYLA_HOSTS_DEPLOY_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --only bootstrap --apply
+  ```
+
+  The plan, which contacts nothing:
+
+  ```bash
+  cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD -- python3 projects/asyla-hosts/d05/apps/identity-platform/keycloak_holder.py deploy --dry-run
+  ```
+
+  The deploy:
+
+  ```bash
+  cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD -- python3 projects/asyla-hosts/d05/apps/identity-platform/keycloak_holder.py deploy
+  ```
+
+- **Verification**:
+  - The deploy's `only` step shows `verify`'s line `[INFO] keycloak healthy, started through
+    SecretSpec by its SPIFFE identity`. To check again later, `only` alone needs no value; with the
+    same image it changes nothing in `image-digests.json`:
+
+    ```bash
+    cd ~/local/asyla && python3 projects/asyla-hosts/d05/apps/identity-platform/keycloak_holder.py only
+    ```
+
+  - keycloak's environment, names only: no `KC_DB_PASSWORD` and no name containing `TOKEN` in the
+    list:
+
+    ```bash
+    cd ~/local/asyla && ssh -i ~/.ssh/docker_rsa docker@d05 'docker inspect -f "{{range .Config.Env}}{{index (split . \"=\") 0}}{{println}}{{end}}" identity-platform-keycloak-1'
+    ```
+
+  - A sign-in at https://id.asyla.org.
+  - A d05 reboot that recovers with no person (keycloak healthy again, then a sign-in): only with
+    the operator's approval of that exact step. There is no scripted reboot path for d05; the reboot
+    is the operator's step.
+- **Rollback**: revert this change's merge on master (an MR): the pin goes back to `10b25f39`,
+  there is no override, and `identity-platform.sh` maps `IDP_KEYCLOAK_DB_PASSWORD` onto
+  `KC_DB_PASSWORD` again. `10b25f39` stays in Gitea's keep pattern for this. The revert also takes
+  `2c9beed9` out of `d04/apps/gitea/gitea.sh`'s keep pattern (and Gitea's README); leave Gitea's
+  field as it is, with `2c9beed9`, until that tag is no longer needed: `gitea.sh verify` warns for
+  theOrg meanwhile (and still passes). Then install master on d05 (the bootstrap command above) and
+  deploy, whose `up` recreates keycloak on the plain image and openldap on `10b25f39`'s:
+
+  ```bash
+  cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --only apps --app identity-platform --apply
+  ```
+
+  `image-digests.json` may keep keycloak-spiffe's entry: harmless, the plain image mounts no socket
+  and asks for no identity.
+- **After a d05 rebuild**, `image-digests.json` is the repo's empty table again
+  (`d05/apps/workload-identity/README.md`, When d05 was rebuilt, step 6): SPIRE then gives keycloak
+  its identity by its compose labels alone, until `keycloak_holder.py add` and `only` put its image
+  back. Keycloak starts only once d05's SPIRE runs again.
+- Tests: `scripts/tests/test_d05_keycloak_holder.py` (stubs, no network) and the
+  `scripts/tests/test_identity_platform*` suites.
 
 ## Cutover bundle (M5 G2)
 
@@ -148,8 +292,10 @@ runs the cutover image's `unpack` into the two dirs the restores read (`backup/`
 `openldap-backup/` under `/mnt/docker/IdentityPlatform`).
 
 - Pin: `CUTOVER_BUNDLE_COMMIT` in `identity-platform.sh` (one line) is theOrg identity-platform
-  merged main `10b25f39` (`10b25f3905dd3240cf9651773a17b8d41eb29adb`, identity-platform#112; #87
-  merged as `8ff2201a`, #89 as `bb456ee`, #98 as `d706369c`), the same commit as `IDENTITY_PLATFORM_TAG`. The image is
+  merged main `2c9beed9` (`2c9beed9b87b48d5fd24df784bcac3c18b112afa`, the #115 merge; #87
+  merged as `8ff2201a`, #89 as `bb456ee`, #98 as `d706369c`, #112 in `10b25f39`), the same commit
+  as `IDENTITY_PLATFORM_TAG`. From `10b25f39` the cutover image's inputs did not change: it was
+  rebuilt, differing only in apt logs (above). The image is
   `gitea.asyla.org/theorg/identity-platform-cutover-bundle:<that commit>`.
 - The relay: the operator copies pack's output on the Mini into the commands below: its `version`
   line (`m5-<12 hex>`, fetch-bundle's ARG) and its three sha256 lines, `manifests-sha256`,
@@ -221,12 +367,17 @@ runs the cutover image's `unpack` into the two dirs the restores read (`backup/`
     ldaps://localhost:636 -D cn=admin,dc=theorg,dc=local -y /dev/stdin`, the value on its stdin
     with no newline. A failed bind (49: the copy's password is not OpenBao's) leaves openldap
     running, writes no marker and exits 1. Writes `started-openldap` (`date`, `admin-bind ok`).
-  - `start-keycloak` (cutover step 6): the same `up` for keycloak, with `IDP_KEYCLOAK_DB_PASSWORD`'s
-    value as `KC_DB_PASSWORD`; keycloak-db must be running and healthy. Writes `started-keycloak`.
-  - Both starts take no ARG and refuse (exit 3, no docker call, nothing changed) with the value's
-    name in the environment, on a replica, without their markers (below), once their own
-    `started-*` marker or `cutover-done` exists, or with a terminal or an empty read on stdin; a
-    service not healthy in time is exit 1 with no marker.
+  - `start-keycloak` (cutover step 6): the same `up` for keycloak, with no value: it reads nothing
+    on stdin and passes keycloak no password (keycloak reads its database password from OpenBao by
+    its SPIFFE identity, "Keycloak through SecretSpec (theOrg #1716)"); an
+    `IDP_KEYCLOAK_DB_PASSWORD` or `KC_DB_PASSWORD` set by hand is dropped from compose's
+    environment, not refused. Before the `up` it creates the external volume
+    `workload-identity-agent-socket` empty if it is absent (a failure is exit 1, no marker).
+    keycloak-db must be running and healthy. Writes `started-keycloak`.
+  - Both starts take no ARG (exit 2 with one) and refuse (exit 3, no docker call, nothing changed)
+    on a replica, without their markers (below), or once their own `started-*` marker or
+    `cutover-done` exists; `start-openldap` also with its value's name in the environment, or with
+    a terminal or an empty read on stdin. A service not healthy in time is exit 1 with no marker.
   - `configure` (cutover step 6): reads `IDP_LDAP_ADMIN_PASSWORD`'s then
     `IDP_DEPLOY_DEX_CLIENT_SECRET`'s value, one line each on stdin (`scripts/app_switch.sh` writes
     them in host.toml's `switch_env` order), and writes both, in theOrg's form (DEPLOY.md "Secrets on
@@ -484,7 +635,7 @@ cd ~/local/asyla && projects/asyla-hosts/scripts/app_switch.sh d05 identity-plat
 cd ~/local/asyla && python3 core/tools/credentials.py exec LDAP_PROVISIONER_PASSWORD -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform leaf-issue LDAP_PROVISIONER_PASSWORD
 cd ~/local/asyla && projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform leaf-schedule-install
 cd ~/local/asyla && python3 core/tools/credentials.py exec IDP_LDAP_ADMIN_PASSWORD -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform start-openldap IDP_LDAP_ADMIN_PASSWORD
-cd ~/local/asyla && python3 core/tools/credentials.py exec IDP_KEYCLOAK_DB_PASSWORD -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform start-keycloak IDP_KEYCLOAK_DB_PASSWORD
+cd ~/local/asyla && projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform start-keycloak
 cd ~/local/asyla && python3 core/tools/credentials.py exec IDP_LDAP_ADMIN_PASSWORD IDP_DEPLOY_DEX_CLIENT_SECRET -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform configure IDP_LDAP_ADMIN_PASSWORD IDP_DEPLOY_DEX_CLIENT_SECRET
 cd ~/local/asyla && python3 core/tools/credentials.py exec IDP_DEPLOY_DEX_CLIENT_SECRET -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform check-reset-off IDP_DEPLOY_DEX_CLIENT_SECRET
 cd ~/local/asyla && python3 core/tools/credentials.py exec IDP_DEPLOY_DEX_CLIENT_SECRET -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform check-mail-off IDP_DEPLOY_DEX_CLIENT_SECRET

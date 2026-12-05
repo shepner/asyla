@@ -209,8 +209,11 @@ GITEA_CLEANUP_OWNERS="theOrg asyla personal"
 # Gitea matches \A<pattern>\z. No single quote in it: it goes into a SQL string.
 # The eighth, 3572ad8 (alert-relay, as d06's compose.yml pins it), is theOrg observability PR 403's
 # merge (asyla #1849). The ninth, 6ff1842a (mail-relay, as d06's communications compose.yml pins
-# it), is theOrg communications PR 57's merge (asyla #1861).
-GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|hostid-[0-9]{8}(\.[0-9]+)?)'
+# it), is theOrg communications PR 57's merge (asyla #1861). The tenth, 2c9beed9 (keycloak-spiffe,
+# as d05's compose.keycloak-spiffe.yml pins it, and d05's other identity-platform images), is
+# theOrg identity-platform's merged main (theOrg #1716); 10b25f39, d05's pin before it, stays for
+# the back-out.
+GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|hostid-[0-9]{8}(\.[0-9]+)?)'
 
 gitea_sql_ro() {
   docker exec -u git gitea sqlite3 -readonly -cmd ".timeout 5000" /data/gitea/gitea.db "$1"

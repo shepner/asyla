@@ -53,7 +53,9 @@ PY
 # loki-gateway, one commit (asyla #1835), in the rule since 2026-12-05 (KEEP_1205). The seventh is
 # d06's communications vector (asyla #1844; KEEP_1844 with it). The eighth is d06's alert-relay
 # (asyla #1849), theOrg observability PR 403's merge (KEEP_1849 with it). The ninth is d06's
-# mail-relay (asyla #1861), theOrg communications PR 57's merge.
+# mail-relay (asyla #1861), theOrg communications PR 57's merge (KEEP_1861 with it). The tenth is
+# d05's identity-platform pin with keycloak-spiffe (theOrg #1716), theOrg identity-platform's merged
+# main; d05's pin before it, the fourth, stays for the back-out.
 PINS_1126='aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51'
 PINS_1203="$PINS_1126|10b25f3905dd3240cf9651773a17b8d41eb29adb"
 KEEP_1203="($PINS_1203"'|hostid-[0-9]{8}(\.[0-9]+)?)'
@@ -67,7 +69,10 @@ KEEP_1844="($PINS_1844"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 PINS_1849="$PINS_1844|3572ad8b14ca020ecf8eace649e9b1b4027a7585"
 KEEP_1849="($PINS_1849"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 RELAY_PIN=6ff1842a27931ec34c30abda10803643d984a18c
-PINS="$PINS_1849|$RELAY_PIN"
+PINS_1861="$PINS_1849|$RELAY_PIN"
+KEEP_1861="($PINS_1861"'|hostid-[0-9]{8}(\.[0-9]+)?)'
+IDP_PIN=2c9beed9b87b48d5fd24df784bcac3c18b112afa
+PINS="$PINS_1861|$IDP_PIN"
 KEEP="($PINS"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 cat > "$T/sqlite_stub.py" <<'PY'
 import sqlite3, sys
@@ -200,19 +205,20 @@ run_gitea 1 0 verify
 check "verify prints the three cleanup rules and the cron keys, no warning" \
   '[ "$RC" -eq 0 ] && grep -qF "1|theOrg|1|container|0|7|'"'\$KEEP'|''"'" <<<"$OUT" && grep -qF "2|asyla|1|container|0|7|" <<<"$OUT" && grep -qF "3|personal|1|container|0|7|" <<<"$OUT" && grep -qF "Cleanup rules for theOrg, asyla, personal as in the README" <<<"$OUT" && grep -qF "[INFO] app.ini [cron.cleanup_packages]: RUN_AT_START = false, SCHEDULE = 10 3 * * * as in the README" <<<"$OUT" && ! grep -q "WARN" <<<"$OUT"'
 
-# 7a. The change-over (asyla #1861): theOrg's rule is still the one with #1849's pin, without d06's
-#     mail-relay. verify warns for theOrg only, prints the pattern to set, and still exits 0.
-make_db "update package_cleanup_rule set keep_pattern = '$KEEP_1849' where id = 1;"
+# 7a. The change-over (theOrg #1716): theOrg's rule is still the one with #1861's pin, without d05's
+#     keycloak-spiffe pin. verify warns for theOrg only, prints the pattern to set, and still exits 0.
+make_db "update package_cleanup_rule set keep_pattern = '$KEEP_1861' where id = 1;"
 run_gitea 1 0 verify
 check "verify warns for theOrg until its rule has the new pattern, exit 0" \
   '[ "$RC" -eq 0 ] && grep -qE "^\[WARN\] No enabled .* for: theOrg \(README" <<<"$OUT" && grep -qF "[WARN] theOrg'"'"'s keep pattern in the README: $KEEP" <<<"$OUT" && ! grep -q "Cleanup rules for .* as in the README" <<<"$OUT"'
 
 # 7b. Drift too: every pin but no hostid, the pins of 2026-11-26 alone and with hostid, the rule of
 #     2026-12-03, of 2026-12-04 and of 2026-12-05, hostid alone (the pins lost), no pattern at all,
-#     and the right alternatives in another order (the new pin typed before the last parenthesis):
-#     verify compares the text.
+#     the rules of #1844 and #1849, and the right alternatives in another order (the new pin typed
+#     before the last parenthesis): verify compares the text.
 for p in "($PINS)" "($PINS_1126)" "($PINS_1126"'|hostid-[0-9]{8}(\.[0-9]+)?)' "$KEEP_1203" \
-  "$KEEP_1204" "$KEEP_1205" 'hostid-[0-9]{8}(\.[0-9]+)?' '' "$KEEP_1844" "${KEEP_1849%)}|$RELAY_PIN)"; do
+  "$KEEP_1204" "$KEEP_1205" 'hostid-[0-9]{8}(\.[0-9]+)?' '' "$KEEP_1844" "$KEEP_1849" \
+  "${KEEP_1849%)}|$RELAY_PIN)" "${KEEP_1861%)}|$IDP_PIN)"; do
   make_db "update package_cleanup_rule set keep_pattern = '$p' where id = 1;"
   run_gitea 1 0 verify
   check "verify warns for theOrg with keep pattern '$p', exit 0" \
@@ -231,7 +237,7 @@ OUT="$(python3 - "$REPO/d04/apps/gitea/README.md" "$KEEP" "${PINS//|/ }" <<'PY' 
 import re, sys
 readme, keep, pins = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2], sys.argv[3].split()
 assert f"```text\n{keep}\n```" in readme, "README's keep pattern differs"
-assert len(pins) == 9, pins
+assert len(pins) == 10, pins
 rx = re.compile(r"(?i)\A%s\Z" % keep)   # Python's \Z is Go's \z
 for tag in pins + ["hostid-20261202", "hostid-20261202.2", "hostid-20261202.10"]:
     assert rx.search(tag), f"not kept: {tag}"

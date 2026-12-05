@@ -1,0 +1,69 @@
+# Keycloak on d05 gets KC_DB_PASSWORD from OpenBao by its SPIFFE identity, through SecretSpec,
+# instead of from compose environment (theOrg #1716, workload identity task 8). Written by asyla
+# from theOrg identity-platform deploy/d05/compose.keycloak-spiffe.yml at 2c9beed9 (the pin in
+# identity-platform.sh). identity-platform.sh names it after compose.yml on every compose call
+# (`-f compose.yml -f compose.keycloak-spiffe.yml`), so keycloak always runs this image. d05 runs
+# the workload-identity stack's SPIRE agent; that stack owns the socket volume (external below).
+# identity-platform.sh creates it empty when it is absent (before workload-identity's agent made it)
+# only where keycloak starts: the post-cutover `up` and `start-keycloak` (ensure_volume). A replica
+# never starts keycloak and never creates it.
+#
+# Before keycloak starts from it:
+# - the image is published (gitea.asyla.org/theorg/identity-platform-keycloak-spiffe, built from
+#   theOrg's Dockerfile.keycloak-spiffe) and pulled by `identity-platform.sh images`;
+# - secrets-vault's holder table has the row d05/identity-platform/keycloak, whose policy reads
+#   secret/data/v2/identity-platform/keycloak-db, and SPIRE has the entry
+#   (d05/apps/workload-identity/hostid/spiffe-roles.json);
+# - d05's $ROOT/hostid/image-digests.json names this image's ID under
+#   spiffe://theorg.asyla.org/d05/identity-platform/keycloak (keycloak_holder.py add).
+# identity-platform.sh no longer sets KC_DB_PASSWORD (keycloak-db still takes POSTGRES_PASSWORD).
+# The environment below replaces compose.yml's list (`!override`; d05 has Compose 5.8.1), and
+# keycloak-spiffe/start.sh refuses to start if the value reaches the container anyway. The JWT-SVID
+# stays in SecretSpec's own process environment, Keycloak's parent, until it expires (5 minutes);
+# never in Keycloak's, in `docker inspect`, the image or a file (operator, 2026-12-05).
+# Changes from theOrg's file, each asyla's (its settings are otherwise theOrg's; only comments
+# differ besides these two):
+# - KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out, as compose.yml leaves
+#   them out: asyla has no read of them, and the M5 cutover restored a sealed database that already
+#   has its admin;
+# - the image is pinned by digest, as compose.yml pins the upstream keycloak, not by
+#   ${IDENTITY_PLATFORM_TAG}: its tag is identity-platform.sh's IDENTITY_PLATFORM_TAG, and the
+#   digest is the one keycloak_holder.py checks against the image ID d05 reports.
+# OPENBAO_CACERT's default is empty, as in theOrg's file; asyla sets no KEYCLOAK_OPENBAO_CACERT:
+# vault.asyla.org's certificate is Let's Encrypt's, which the system store holds, so never the
+# theorg-ca root.
+services:
+  keycloak:
+    # Its own name: under the upstream name a pull would start Keycloak without SecretSpec and
+    # without its password.
+    image: gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:2c9beed9b87b48d5fd24df784bcac3c18b112afa@sha256:c3a67e46a96608a338c351512a66e30cf3d5fb242514d95493f8dd4a5b16c107
+    # SecretSpec starts kc.sh as its child and forwards SIGTERM, SIGINT and SIGHUP, but reaps no
+    # grandchildren: an init process does.
+    init: true
+    # compose.yml's list without KC_DB_PASSWORD, plus where SecretSpec finds OpenBao.
+    # scripts/tests holds the two lists equal but for those.
+    environment: !override
+      - KC_DB=postgres
+      - KC_DB_URL_HOST=keycloak-db
+      - KC_DB_URL_DATABASE=keycloak
+      - KC_DB_USERNAME=keycloak
+      - KC_HOSTNAME=https://id.asyla.org
+      - KC_HTTP_ENABLED=true
+      - KC_PROXY_HEADERS=xforwarded
+      - KC_PROXY_TRUSTED_ADDRESSES=10.213.5.2
+      - KC_TRUSTSTORE_PATHS=/opt/keycloak/conf/theorg-ca/root_ca.crt
+      - KC_HEALTH_ENABLED=true
+      - KC_HTTP_MANAGEMENT_SCHEME=http
+      - OPENBAO_ADDR=${KEYCLOAK_OPENBAO_ADDR:-https://vault.asyla.org}
+      - OPENBAO_SPIFFE_ROLE=${KEYCLOAK_OPENBAO_SPIFFE_ROLE:-spiffe-identity-platform-keycloak}
+      # A CA bundle for OpenBao's certificate, when the system store does not hold its root. Empty:
+      # vault.asyla.org is Let's Encrypt (above).
+      - OPENBAO_CACERT=${KEYCLOAK_OPENBAO_CACERT:-}
+      # The profile in theOrg's keycloak-spiffe/secretspec.toml: which record holds the password.
+      - KEYCLOAK_SECRETSPEC_PROFILE=${KEYCLOAK_SECRETSPEC_PROFILE:-d05}
+    volumes:
+      # The directory, not the socket: the agent replaces api.sock whenever it starts.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
+volumes:
+  workload-identity-agent-socket:
+    external: true

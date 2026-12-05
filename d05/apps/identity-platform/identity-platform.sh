@@ -1,7 +1,7 @@
 #!/bin/bash
 # theOrg's identity-platform on d05 (Keycloak, keycloak-db, openldap). Usage:
 # identity-platform.sh [switch ...], e.g. up|pull|images|verify|down|logs|leaf-issue|leaf-renew.
-# Switches can be combined.
+# Switches can be combined; `image-id keycloak` runs alone.
 # From theOrg identity-platform DEPLOY.md "Production on d05" and deploy/d05/compose.example.yml at
 # 701e893 (main, the #82 merge), carried to 47f65add (profile `restored`, deploy/d05/openldap-leaf.sh)
 # and fcbed3fe (#85: openldap-leaf.sh issue takes the provisioner password on stdin), then to
@@ -9,7 +9,18 @@
 # bb456ee (#89: keycloak-configure's read-only check-reset-off, DEPLOY.md cutover step 6), then
 # d706369c (#98: the explicit mail switch KEYCLOAK_MAIL, unset is off, and the read-only
 # check-mail-off; d05's compose.yml sets KEYCLOAK_MAIL=on for keycloak-configure, operator yes, asyla #657),
-# then 10b25f39 (identity-platform#112: client gitea without PKCE; asyla #645).
+# then 10b25f39 (identity-platform#112: client gitea without PKCE; asyla #645), then 2c9beed9
+# (#110: publish-images pushes from main or a tag only; #113, #114, #115: the keycloak-spiffe image
+# and deploy/d05/compose.keycloak-spiffe.yml added; theOrg #1716). From 10b25f39 to 2c9beed9 no
+# source input of the other images changed: they were rebuilt with equal content (equal image
+# config; only .pyc bytecode and apt logs differ).
+# Keycloak through SecretSpec (theOrg #1716): every compose call names compose.yml, then
+# compose.keycloak-spiffe.yml (COMPOSE_F), so keycloak runs theOrg's keycloak-spiffe image, which
+# reads KC_DB_PASSWORD from OpenBao by its SPIFFE identity (d05/identity-platform/keycloak); no
+# compose process here passes keycloak that value. Its socket volume, workload-identity-agent-socket,
+# is workload-identity's; ensure_volume creates it empty when absent, before a compose up that may
+# create keycloak. image-id keycloak prints the id of the image the override names
+# (keycloak_holder.py puts it on d05's image-digests.json), and verify checks that keycloak runs it.
 # This is M1 (agreed with theOrg): networks, images, theOrg's root
 # CA, a report on the openldap leaf, and keycloak-db alone. openldap and keycloak are never started
 # here: their first start is the M5 cutover (DEPLOY.md steps 5-6), after a restore, and theOrg's
@@ -29,25 +40,28 @@
 # No secret is in any file here or on the host. The workstation resolves the values from OpenBao
 # at deploy (build_host.py start_env, pull_token_env) and hands them to this process's environment;
 # this script maps them onto the names compose.yml passes by name. Only the long-running services
-# (keycloak, keycloak-db, openldap) name a secret; every one-shot (configure, the backup and
-# restore runs, break-glass) takes its value on stdin (theOrg bb456ee, the operator's rule of
-# 2026-11-16), so map_secrets exports nothing a one-shot would read:
-#   IDP_KEYCLOAK_DB_PASSWORD       -> KC_DB_PASSWORD (keycloak), POSTGRES_PASSWORD (keycloak-db);
-#                                     up needs it. keycloak-backup takes it on stdin (restore-keycloak
-#                                     reads it on this script's stdin), never PGPASSWORD.
+# keycloak-db and openldap name a secret; keycloak gets its database password from OpenBao by its
+# SPIFFE identity (compose.keycloak-spiffe.yml), never from here. Every one-shot (configure, the
+# backup and restore runs, break-glass) takes its value on stdin (theOrg bb456ee, the operator's
+# rule of 2026-11-16), so map_secrets exports nothing a one-shot would read:
+#   IDP_KEYCLOAK_DB_PASSWORD       -> POSTGRES_PASSWORD (keycloak-db) alone, never KC_DB_PASSWORD
+#                                     (keycloak-db keeping it is the operator's call); up needs it.
+#                                     keycloak-backup takes it on stdin (restore-keycloak reads it
+#                                     on this script's stdin), never PGPASSWORD.
 #   IDP_LDAP_ADMIN_PASSWORD        -> LDAP_ADMIN_PASSWORD, LDAP_CONFIG_PASSWORD (openldap); up needs it
 #                                     once cutover-done exists and ignores it before
 #   IDP_DEPLOY_DEX_CLIENT_SECRET   -> never exported: keycloak-configure takes it on stdin (#86; M5;
 #                                     not sent in M1)
-# docker compose hands a name only to the services that list it, and M1 starts keycloak-db alone,
-# so in M1 only POSTGRES_PASSWORD reaches a container.
+# docker compose hands a name only to the services that list it (the override's keycloak lists no
+# KC_DB_PASSWORD), so only POSTGRES_PASSWORD, to keycloak-db, and past cutover-done the LDAP names,
+# to openldap, reach a container.
 # On any host but d05 (test01 as a replica of d05) up runs in replica mode: build_host.py sends a
 # replica no start_env, so keycloak-db gets a throwaway password made at run time (never d05's,
 # never written to a file by this script); the rest of up is as on d05, and openldap and keycloak
 # still never start.
 # The openldap leaf (DEPLOY.md "Production on d05: directory (R10)"): openldap-leaf.sh beside this
-# script, a byte-identical copy of theOrg's deploy/d05/openldap-leaf.sh at 10b25f39, the same blob
-# as at fcbed3fe, bb456ee and d706369c (README).
+# script, a byte-identical copy of theOrg's deploy/d05/openldap-leaf.sh at 2c9beed9, the same blob
+# as at fcbed3fe, bb456ee, d706369c and 10b25f39 (README).
 #   leaf-issue  reads step-ca's `ldap` provisioner password (OpenBao secret/v2/certificate-management/
 #               step-ca/provisioners/ldap, field password) as one line on its own stdin, which the
 #               workstation writes (scripts/app_switch.sh, over ssh stdin), and writes it to
@@ -131,10 +145,13 @@
 #               `--profile restored up -d --no-deps --wait --wait-timeout START_WAIT_S openldap`; then
 #               an admin bind (ldapwhoami -y /dev/stdin through docker exec -i, the value on its
 #               stdin). A failed bind: openldap left running, no marker, exit 1.
-#   start-keycloak  the same for keycloak with IDP_KEYCLOAK_DB_PASSWORD's value as KC_DB_PASSWORD;
+#   start-keycloak  the same up for keycloak, with no value: no stdin read and no KC_DB_PASSWORD
+#               (keycloak reads its database password from OpenBao by its SPIFFE identity,
+#               compose.keycloak-spiffe.yml); the socket volume made first if absent (ensure_volume);
 #               keycloak-db must be healthy, and started-openldap valid. Both refuse (exit 3, no
-#               docker call) with the value's name in the environment, on a replica, past their own
-#               started-* marker or cutover-done, a terminal or an empty read.
+#               docker call) on a replica and past their own started-* marker or cutover-done;
+#               start-openldap also with its value's name in the environment, a terminal or an
+#               empty read.
 #   restore refuses (exit 1: never build_host.py's skip status 3)
 #   and points at restore-openldap and restore-keycloak. reset-cutover and unpack-bundle refuse
 #   (exit 3) when a target or cutover-state/ is a symlink.
@@ -264,7 +281,11 @@ export -n LDAP_ADMIN_KEPT
 unset IDP_LDAP_ADMIN_PASSWORD
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-COMPOSE_FILE="$SCRIPT_DIR/compose.yml"
+# Both files on every compose call: compose.keycloak-spiffe.yml replaces keycloak's image and
+# environment (the header), so no call here can create keycloak from compose.yml's alone.
+COMPOSE_F=(-f "$SCRIPT_DIR/compose.yml" -f "$SCRIPT_DIR/compose.keycloak-spiffe.yml")
+# workload-identity's volume, which the override mounts read-only (its SPIRE agent's socket dir).
+SOCKET_VOLUME="workload-identity-agent-socket"
 
 if [ -f "$HOME/scripts/docker/common.env" ]; then
   # shellcheck source=/dev/null
@@ -275,9 +296,11 @@ DOCKER_DL="${DOCKER_DL:-/mnt/docker}"
 APP_ROOT="$DOCKER_DL/IdentityPlatform"
 IDENTITY_PLATFORM_ROOT="$APP_ROOT"
 # theOrg's four images are pinned to the commit this folder is written from; the two upstream
-# images (keycloak, postgres) are pinned by digest in compose.yml. A pin by hand:
+# images (keycloak, postgres) are pinned by digest in compose.yml, and keycloak-spiffe, which
+# replaces upstream keycloak, by this tag and its digest in compose.keycloak-spiffe.yml (a test
+# holds that tag equal to this default). A pin by hand:
 # IDENTITY_PLATFORM_TAG_OVERRIDE=<a theOrg main sha whose images are published>.
-IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-10b25f3905dd3240cf9651773a17b8d41eb29adb}"
+IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-2c9beed9b87b48d5fd24df784bcac3c18b112afa}"
 REGISTRY="gitea.asyla.org"
 export IDENTITY_PLATFORM_ROOT IDENTITY_PLATFORM_TAG
 
@@ -290,11 +313,13 @@ CA_FILE="$APP_ROOT/ca/root_ca.crt"
 LEAF_DIR="$APP_ROOT/openldap-tls"
 LEAF_SCRIPT="$SCRIPT_DIR/openldap-leaf.sh"
 
-# The M5 cutover bundle. The image is pinned to theOrg identity-platform's merged main 10b25f39
-# (#87, #88, #89, #98 and #112 merged; its image published there, publish-images.yml tagging every
-# image with the main sha), the same commit as IDENTITY_PLATFORM_TAG. cutover_bundle.sh is unchanged
-# from bb456ee, and Dockerfile.cutover-bundle too but for one comment changed from d706369c to 10b25f39.
-CUTOVER_BUNDLE_COMMIT="10b25f3905dd3240cf9651773a17b8d41eb29adb"
+# The M5 cutover bundle. The image is pinned to theOrg identity-platform's merged main 2c9beed9
+# (#87, #88, #89, #98, #112 and #113-#115 merged; its image published there, publish-images.yml
+# tagging every image with the main sha), the same commit as IDENTITY_PLATFORM_TAG. cutover_bundle.sh
+# is unchanged from bb456ee, and Dockerfile.cutover-bundle too but for one comment changed from
+# d706369c to 10b25f39; at 2c9beed9 the image is rebuilt from the same inputs (its files equal but
+# for apt logs).
+CUTOVER_BUNDLE_COMMIT="2c9beed9b87b48d5fd24df784bcac3c18b112afa"
 CUTOVER_IMAGE="$REGISTRY/theorg/identity-platform-cutover-bundle:$CUTOVER_BUNDLE_COMMIT"
 CUTOVER_PKG_URL="https://$REGISTRY/api/packages/theorg/generic/identity-platform-cutover"
 CUTOVER_VERSION_RE='^m5-[0-9a-f]{12}$'
@@ -358,7 +383,7 @@ is_replica() {
 }
 
 run_compose() {
-  docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" "$@"
+  docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" "$@"
 }
 
 # Presence only; never prints a value.
@@ -413,14 +438,15 @@ replica_db_secret() {
   echo "[INFO] Replica of $SERVING_HOST ($(hostname -s)): keycloak-db with a throwaway password; openldap and keycloak never start"
 }
 
-# Exports only the names a long-running service lists (compose.yml). Never PGPASSWORD or
-# VAULT_DEX_CLIENT_SECRET: their one-shots take the value on stdin. The LDAP names are not exported
-# here: do_up's post-cutover compose up alone gets them, from LDAP_ADMIN_KEPT.
+# Exports only the names a long-running service lists (compose.yml): POSTGRES_PASSWORD, for
+# keycloak-db. Never KC_DB_PASSWORD (keycloak reads it from OpenBao by its SPIFFE identity,
+# compose.keycloak-spiffe.yml), PGPASSWORD or VAULT_DEX_CLIENT_SECRET (their one-shots take the
+# value on stdin). The LDAP names are not exported here: do_up's post-cutover compose up alone gets
+# them, from LDAP_ADMIN_KEPT.
 map_secrets() {
   if [ -n "${IDP_KEYCLOAK_DB_PASSWORD:-}" ]; then
-    KC_DB_PASSWORD="$IDP_KEYCLOAK_DB_PASSWORD"
     POSTGRES_PASSWORD="$IDP_KEYCLOAK_DB_PASSWORD"
-    export KC_DB_PASSWORD POSTGRES_PASSWORD
+    export POSTGRES_PASSWORD
   fi
 }
 
@@ -631,9 +657,10 @@ check_post_cutover_data() {   # check_post_cutover_data WHO
 # M1: networks, images, the root CA, the leaf report, then keycloak-db alone, waited for until
 # healthy. --no-deps and the one service name: nothing else starts, whatever its profile.
 # POST_CUTOVER (up_secrets): the same, with the data check (check_post_cutover_data) before
-# ensure_dirs, then keycloak-db, openldap and keycloak together (--profile restored, no ops
-# one-shot), waited for START_WAIT_S, with map_secrets' exports and the LDAP names from
-# LDAP_ADMIN_KEPT in that compose process's environment alone (its own subshell).
+# ensure_dirs, then the socket volume if absent (ensure_volume), then keycloak-db, openldap and
+# keycloak together (--profile restored, no ops one-shot), waited for START_WAIT_S, with
+# map_secrets' export and the LDAP names from LDAP_ADMIN_KEPT in that compose process's
+# environment alone (its own subshell).
 do_up() {
   ensure_networks || return
   pull_missing || return
@@ -644,9 +671,10 @@ do_up() {
   place_ca || return
   check_leaf
   if [ "$POST_CUTOVER" = true ]; then
+    ensure_volume || return
     ( LDAP_ADMIN_PASSWORD="$LDAP_ADMIN_KEPT" LDAP_CONFIG_PASSWORD="$LDAP_ADMIN_KEPT"
       builtin export LDAP_ADMIN_PASSWORD LDAP_CONFIG_PASSWORD
-      builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" --profile restored \
+      builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" --profile restored \
         up -d --wait --wait-timeout "$START_WAIT_S" keycloak-db openldap keycloak ) || {
       echo "[ERROR] keycloak-db, openldap and keycloak did not all become healthy within ${START_WAIT_S}s" >&2
       return 1
@@ -668,8 +696,102 @@ db_health() {
   docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}no healthcheck{{end}}' "$id" 2>/dev/null || echo "unknown"
 }
 
+# The keycloak override's external volume (compose.keycloak-spiffe.yml): made here, empty, only when
+# it is absent, before a compose up that may create keycloak (post-cutover up, start-keycloak), so
+# compose never refuses keycloak for it. workload-identity's SPIRE agent owns it and serves its
+# socket there; until that agent runs, keycloak has no SPIFFE identity and so no database password.
+# As d06 communications.sh's. Never removed here.
+ensure_volume() {
+  if docker volume inspect "$SOCKET_VOLUME" >/dev/null 2>&1 </dev/null; then return 0; fi
+  echo "[INFO] volume $SOCKET_VOLUME: creating (workload-identity's SPIRE agent has not made it; keycloak gets no database password until that agent runs)"
+  docker volume create "$SOCKET_VOLUME" >/dev/null </dev/null || {
+    echo "[ERROR] cannot create volume $SOCKET_VOLUME; keycloak cannot start without it" >&2
+    return 1
+  }
+}
+
+# The image the merged compose config (COMPOSE_F) names for keycloak, on one line: `config --images
+# keycloak` lists keycloak-db's too (keycloak's depends_on), so keycloak-db's own list is taken away.
+# 1 when compose fails or not exactly one image is left.
+kc_image() {
+  local all db line ref="" n=0
+  all="$(run_compose --profile restored config --images keycloak </dev/null)" \
+    && db="$(run_compose --profile restored config --images keycloak-db </dev/null)" \
+    || { echo "[ERROR] docker compose config failed" >&2; return 1; }
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if printf '%s\n' "$db" | grep -qxF -- "$line"; then continue; fi
+    ref="$line"
+    n=$((n + 1))
+  done <<< "$all"
+  if [ "$n" -ne 1 ]; then
+    echo "[ERROR] the compose config names $n images for keycloak besides keycloak-db's, not one" >&2
+    return 1
+  fi
+  echo "$ref"
+}
+
+# image-id keycloak: the id of the image here that the merged compose config names for keycloak
+# (compose.keycloak-spiffe.yml's), "sha256:<64 hex>", on one line: what SPIRE's agent compares with
+# d05's image-digests.json before it gives keycloak its identity (keycloak_holder.py puts it
+# there). With d05's containerd image store it is the image's index digest, the one the override
+# pins. Local only: no pull, no token, no start. Exit 2 for anything but the one ARG keycloak; 1
+# when the image is missing here.
+do_image_id() {
+  local ref id
+  if [ "$#" -ne 1 ] || [ "$1" != keycloak ]; then
+    echo "[ERROR] image-id: usage: image-id keycloak (the one service here with a SPIFFE identity)" >&2
+    return 2
+  fi
+  ref="$(kc_image)" || return 1
+  if ! id="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null </dev/null)" || [[ ! "$id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "[ERROR] image-id: no image $ref on this host (\`images\` pulls it)" >&2
+    return 1
+  fi
+  echo "$id"
+}
+
+# The line keycloak_holder.py's only and deploy look for (its VERIFY_OK).
+KC_SPIFFE_OK="[INFO] keycloak healthy, started through SecretSpec by its SPIFFE identity"
+
+# verify's keycloak check on d05 past cutover-done, once keycloak is healthy (theOrg #1716): its
+# container runs the image the merged compose config names (its .Image is image-id keycloak's), and
+# its environment has neither KC_DB_PASSWORD nor a name containing TOKEN. The environment is read as
+# names only, by a docker template; a value never passes through this shell. Then KC_SPIFFE_OK.
+# 1, naming what failed, otherwise.
+check_kc_spiffe() {
+  local id want got names bad
+  id="$(run_compose --profile restored ps -q keycloak 2>/dev/null </dev/null)" || id=""
+  if [ -z "$id" ]; then
+    echo "[ERROR] keycloak: its container not found; not checked that it runs through SecretSpec" >&2
+    return 1
+  fi
+  want="$(do_image_id keycloak)" || {
+    echo "[ERROR] keycloak: the id of compose.keycloak-spiffe.yml's image could not be read here" >&2
+    return 1
+  }
+  got="$(docker inspect -f '{{.Image}}' "$id" 2>/dev/null </dev/null)" || got=""
+  if [ "$got" != "$want" ]; then
+    echo "[ERROR] keycloak: its container runs image ${got:-unknown}, not $want (compose.keycloak-spiffe.yml's); up recreates it" >&2
+    return 1
+  fi
+  names="$(docker inspect -f '{{range .Config.Env}}{{index (split . "=") 0}}{{"\n"}}{{end}}' "$id" 2>/dev/null </dev/null)" || names=""
+  if [ -z "$names" ]; then
+    echo "[ERROR] keycloak: its environment's names could not be read" >&2
+    return 1
+  fi
+  bad="$(printf '%s\n' "$names" | grep -x -e KC_DB_PASSWORD -e '.*TOKEN.*' | tr '\n' ' ')" || true
+  if [ -n "$bad" ]; then
+    echo "[ERROR] keycloak: its environment names ${bad% } (KC_DB_PASSWORD or a name containing TOKEN); it must get its password through SecretSpec only" >&2
+    return 1
+  fi
+  echo "$KC_SPIFFE_OK"
+}
+
 # Fatal: both networks as DEPLOY.md has them, the placed root CA, keycloak-db healthy; on d05 once
-# cutover-done exists, openldap and keycloak healthy too. Reported: the openldap leaf.
+# cutover-done exists, openldap and keycloak healthy too, and keycloak running
+# compose.keycloak-spiffe.yml's image with no KC_DB_PASSWORD and no TOKEN name in its environment
+# (check_kc_spiffe). Reported: the openldap leaf.
 do_verify() {
   local rc=0 got h svc
   got="$(net_state "$NET_NAME")" || got=""
@@ -699,6 +821,7 @@ do_verify() {
       h="$(restored_health "$svc")"
       if [ "$h" = healthy ]; then
         echo "[INFO] $svc healthy"
+        if [ "$svc" = keycloak ]; then check_kc_spiffe || rc=1; fi
       else
         echo "[ERROR] $svc: $h ($CUTOVER_DONE exists)" >&2
         rc=1
@@ -1401,7 +1524,7 @@ do_restore_keycloak() {
   # run_compose's argv, with `builtin exec docker` in its own subshell: the docker program, never a
   # function (a common.env function named docker would otherwise get the value on its stdin).
   builtin printf '%s\n' "$pw" \
-    | (builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" \
+    | (builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" \
         --profile ops run --rm -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup restore) || rc=$?
   unset -v pw
   restore_done "$sw" restored-keycloak "$RESTORE_MANIFESTS" "$rc"
@@ -1465,28 +1588,34 @@ dhparam_ensure() {   # dhparam_ensure SWITCH
 
 # start-openldap and start-keycloak (DEPLOY.md "Production on d05", cutover steps 5-6, at theOrg
 # bb456ee): `--profile restored up -d --no-deps --wait SERVICE` over the restored data, with
-# --wait-timeout START_WAIT_S (IDENTITY_PLATFORM_START_WAIT_S, default 300; asyla's, as up's). The
-# value (start-openldap: IDP_LDAP_ADMIN_PASSWORD; start-keycloak: IDP_KEYCLOAK_DB_PASSWORD) is one
-# line on this script's stdin (scripts/app_switch.sh writes it), read as leaf-issue reads its value,
-# and reaches the docker compose process alone, in its environment under the names compose.yml
-# passes by name (LDAP_ADMIN_PASSWORD and LDAP_CONFIG_PASSWORD; KC_DB_PASSWORD): never an argv, a
-# file or a log. start-openldap then checks an admin bind with it (step 5: the admin password is
+# --wait-timeout START_WAIT_S (IDENTITY_PLATFORM_START_WAIT_S, default 300; asyla's, as up's).
+# start-openldap's value (IDP_LDAP_ADMIN_PASSWORD) is one line on this script's stdin
+# (scripts/app_switch.sh writes it), read as leaf-issue reads its value, and reaches the docker
+# compose process alone, in its environment under the names compose.yml passes by name
+# (LDAP_ADMIN_PASSWORD and LDAP_CONFIG_PASSWORD): never an argv, a file or a log. start-keycloak
+# takes no value (theOrg #1716): no stdin read, no KC_DB_PASSWORD; keycloak reads its database
+# password from OpenBao by its SPIFFE identity (compose.keycloak-spiffe.yml), and its socket volume
+# is made first when absent (ensure_volume; a failure exits 1 with no up and no marker). An
+# IDP_KEYCLOAK_DB_PASSWORD set by hand is not refused; it never reaches the compose process.
+# start-openldap then checks an admin bind with it (step 5: the admin password is
 # then the copy's) in theOrg's stdin form (scripts/rotate_ldap_admin_lab.py at bb456ee):
 # ldapwhoami -y /dev/stdin in the container through docker exec -i, the value on its stdin with no
 # newline, as that lab sends it. A failed bind leaves openldap running, writes no marker and exits
 # 1. On success each writes its started-* marker (date; start-openldap also "admin-bind ok").
-# Refused (exit 3, no docker call, nothing changed) with the value's name in the environment
-# (checked before any child runs), on a replica, cutover-state/ a symlink, the lock busy, a missing
-# or invalid marker (cutover_gate; start-keycloak needs started-openldap too), its own started-*
-# marker or cutover-done present, keycloak-db not running and healthy (start-keycloak), a terminal
-# on stdin or an empty read. Exit 2 for an ARG; 1 when the service does not become healthy.
+# Refused (exit 3, no docker call, nothing changed) on a replica, cutover-state/ a symlink, the
+# lock busy, a missing or invalid marker (cutover_gate; start-keycloak needs started-openldap too),
+# its own started-* marker or cutover-done present, keycloak-db not running and healthy
+# (start-keycloak); start-openldap also with its value's name in the environment (checked before
+# any child runs), a terminal on stdin or an empty read. Exit 2 for an ARG; 1 when the service does not become healthy.
 # start-openldap, after those refusals and before the up, ensures dhparam.pem (dhparam_ensure): a
 # failure there exits 1 with no up and no marker.
-do_start() {   # do_start SWITCH VALUE_NAME SERVICE MARKER [ARG...]
+do_start() {   # do_start SWITCH VALUE_NAME|- SERVICE MARKER [ARG...]
   local sw="$1" name="$2" svc="$3" marker="$4" h id rc=0 in_env=false
   shift 4
-  # IDP_LDAP_ADMIN_PASSWORD is unset at the top; its presence is LDAP_ADMIN_IN_ENV.
-  if [ "$name" = IDP_LDAP_ADMIN_PASSWORD ]; then in_env="$LDAP_ADMIN_IN_ENV"
+  # IDP_LDAP_ADMIN_PASSWORD is unset at the top; its presence is LDAP_ADMIN_IN_ENV. "-": no value
+  # (start-keycloak), so nothing in the environment to refuse.
+  if [ "$name" = - ]; then in_env=false
+  elif [ "$name" = IDP_LDAP_ADMIN_PASSWORD ]; then in_env="$LDAP_ADMIN_IN_ENV"
   elif [ -n "${!name+x}" ]; then in_env=true; fi
   if [ "$in_env" = true ]; then
     echo "[ERROR] $sw: refused: $name is set in the environment; unset it and write the value as one line to $sw's stdin (scripts/app_switch.sh does); nothing changed" >&2
@@ -1517,37 +1646,46 @@ do_start() {   # do_start SWITCH VALUE_NAME SERVICE MARKER [ARG...]
       return 3
     fi
   fi
-  if [ -t 0 ]; then
-    echo "[ERROR] $sw: refused: stdin is a terminal; $sw reads $name's value as one line on stdin (scripts/app_switch.sh writes it); nothing changed" >&2
-    return 3
-  fi
-  { set +x; } 2>/dev/null
-  set +a
   unset -v pw
   local +x pw=""
-  IFS= builtin read -r pw || true
-  exec </dev/null
-  if [[ -z $pw ]]; then
-    echo "[ERROR] $sw: refused: no value read on stdin; nothing changed" >&2
-    return 3
+  if [ "$name" != - ]; then
+    if [ -t 0 ]; then
+      echo "[ERROR] $sw: refused: stdin is a terminal; $sw reads $name's value as one line on stdin (scripts/app_switch.sh writes it); nothing changed" >&2
+      return 3
+    fi
+    { set +x; } 2>/dev/null
+    set +a
+    IFS= builtin read -r pw || true
+    exec </dev/null
+    if [[ -z $pw ]]; then
+      echo "[ERROR] $sw: refused: no value read on stdin; nothing changed" >&2
+      return 3
+    fi
+  else
+    exec </dev/null
   fi
   if [ "$svc" = openldap ] && ! dhparam_ensure "$sw"; then
     unset -v pw
     echo "[ERROR] $sw: refused: dhparam.pem could not be checked or written in $LEAF_DIR; openldap not started; no $marker marker" >&2
     return 1
   fi
+  if [ "$svc" = keycloak ] && ! ensure_volume; then
+    echo "[ERROR] $sw: keycloak not started (its socket volume $SOCKET_VOLUME is missing); no $marker marker" >&2
+    return 1
+  fi
   echo "[INFO] $sw: starting $svc (--profile restored, --no-deps; healthy within ${START_WAIT_S}s)"
   # run_compose's argv, with `builtin exec docker` in its own subshell: the docker program, never a
-  # function; the value only in that subshell's environment.
+  # function; the value only in that subshell's environment. keycloak gets none: it reads its
+  # database password from OpenBao by its SPIFFE identity (compose.keycloak-spiffe.yml), and a
+  # by-hand IDP_KEYCLOAK_DB_PASSWORD is dropped from that subshell.
   if [ "$svc" = openldap ]; then
     ( LDAP_ADMIN_PASSWORD="$pw" LDAP_CONFIG_PASSWORD="$pw"
       builtin export LDAP_ADMIN_PASSWORD LDAP_CONFIG_PASSWORD
-      builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" --profile restored \
+      builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" --profile restored \
         up -d --no-deps --wait --wait-timeout "$START_WAIT_S" openldap ) || rc=$?
   else
-    ( KC_DB_PASSWORD="$pw"
-      builtin export KC_DB_PASSWORD
-      builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" --profile restored \
+    ( builtin unset IDP_KEYCLOAK_DB_PASSWORD KC_DB_PASSWORD
+      builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" --profile restored \
         up -d --no-deps --wait --wait-timeout "$START_WAIT_S" keycloak ) || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
@@ -1576,7 +1714,7 @@ do_start() {   # do_start SWITCH VALUE_NAME SERVICE MARKER [ARG...]
   write_state "$marker" "date $(date -u +%Y-%m-%dT%H:%M:%SZ </dev/null)" "admin-bind ok"
 }
 do_start_openldap() { do_start start-openldap IDP_LDAP_ADMIN_PASSWORD openldap started-openldap "$@"; }
-do_start_keycloak() { do_start start-keycloak IDP_KEYCLOAK_DB_PASSWORD keycloak started-keycloak "$@"; }
+do_start_keycloak() { do_start start-keycloak - keycloak started-keycloak "$@"; }
 
 # keycloak's health, as db_health's (keycloak is in profile restored, so ps names it).
 kc_health() { restored_health keycloak; }
@@ -1669,7 +1807,7 @@ do_configure() {
     # run_compose's argv, with `builtin exec docker` in its own subshell: the docker program, never a
     # function (a common.env function named docker would otherwise get the values on its stdin).
     builtin printf 'LDAP_ADMIN_PASSWORD=%s\nVAULT_DEX_CLIENT_SECRET=%s\n' "$ldap" "$dex" \
-      | (builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" \
+      | (builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" \
           --profile ops run --rm -T keycloak-configure "$cmd") || rc=$?
     if [ "$rc" -ne 0 ]; then
       unset -v ldap dex
@@ -1741,7 +1879,7 @@ do_check_reset_off() {
   echo "[INFO] $sw: keycloak-configure check-reset-off"
   # As configure's runs: run_compose's argv, the docker program in its own subshell.
   builtin printf 'VAULT_DEX_CLIENT_SECRET=%s\n' "$dex" \
-    | (builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" \
+    | (builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" \
         --profile ops run --rm -T keycloak-configure check-reset-off) || rc=$?
   unset -v dex
   if [ "$rc" -ne 0 ]; then
@@ -1828,7 +1966,7 @@ do_check_mail_off() {
   fi
   # As check-reset-off's run: run_compose's argv, the docker program in its own subshell.
   builtin printf 'VAULT_DEX_CLIENT_SECRET=%s\n' "$dex" \
-    | (builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" \
+    | (builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" \
         --profile ops run --rm -T keycloak-configure check-mail-off ${args[@]+"${args[@]}"}) || rc=$?
   unset -v dex
   if [ "$rc" -ne 0 ]; then
@@ -1980,7 +2118,7 @@ do_count_check() {
   rc=0
   # run_compose's argv, with `builtin exec docker` in its own subshell, as do_backup.
   builtin printf '%s\n' "$pw" \
-    | (builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" \
+    | (builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" \
         --profile ops run --rm -T -v "$COUNT_DIR:/backup" -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup backup) || rc=$?
   pw=""
   unset -v pw
@@ -2103,7 +2241,7 @@ do_backup() {
   # run_compose's argv, with `builtin exec docker` in its own subshell: the docker program, never a
   # function (a common.env function named docker would otherwise get the value on its stdin).
   builtin printf '%s\n' "$pw" \
-    | (builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" \
+    | (builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" \
         --profile ops run --rm -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup backup) || rc=$?
   pw=""
   unset -v pw
@@ -2514,7 +2652,7 @@ mirror_restore() {
     echo "[INFO] $sw: keycloak-backup restore of $KC_TARGET into keycloak-db (keycloak-db's password on its stdin)"
     # run_compose's argv, with `builtin exec docker` in its own subshell, as do_backup.
     builtin printf '%s\n' "$pw" \
-      | (builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" \
+      | (builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" \
           --profile ops run --rm -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup restore) || rc=$?
     pw=""
     unset -v pw
@@ -2787,7 +2925,7 @@ do_mirror_check() {
   kc_db_password "$sw" || { echo "[ERROR] $sw: no keycloak backup run, no mirror-checked marker" >&2; return 1; }
   # run_compose's argv, with `builtin exec docker` in its own subshell, as do_backup.
   builtin printf '%s\n' "$pw" \
-    | (builtin exec docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" \
+    | (builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" \
         --profile ops run --rm -T -v "$COUNT_DIR:/backup" -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup backup) || rc=$?
   pw=""
   unset -v pw
@@ -3197,10 +3335,13 @@ usage() {
   echo "                    Once cutover-done exists (d05): keycloak-db, openldap and keycloak together" >&2
   echo "                    (--profile restored up -d --wait); needs IDP_LDAP_ADMIN_PASSWORD too, else exit 1;" >&2
   echo "                    exit 1 too when openldap-data, openldap-config or keycloak-db is missing or empty" >&2
-  echo "  pull           - Pull all six images now (needs IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN)" >&2
+  echo "  pull           - Pull all six images now, keycloak-spiffe's included (needs IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN)" >&2
   echo "  images          - Pull missing images, then list the default services' images (build_host.py's replica guard)" >&2
+  echo "  image-id keycloak - The id of the image here that compose.keycloak-spiffe.yml names for keycloak" >&2
+  echo "                    (sha256:<64 hex>; local, no pull: exit 1 when missing, \`images\` pulls it). Runs alone" >&2
   echo "  verify          - Networks, the root CA and keycloak-db healthy (fatal; once cutover-done exists on" >&2
-  echo "                    d05, openldap and keycloak healthy too); the openldap leaf (reported)" >&2
+  echo "                    d05, openldap and keycloak healthy too, and keycloak on that image with no" >&2
+  echo "                    KC_DB_PASSWORD or TOKEN name in its environment); the openldap leaf (reported)" >&2
   echo "  down            - Stop keycloak-db (never removes a container's data, a volume or a network)" >&2
   echo "  leaf-issue      - Issue the openldap leaf into openldap-tls (openldap-leaf.sh issue), before" >&2
   echo "                    openldap's first start; reads the provisioner password as one line on stdin" >&2
@@ -3228,9 +3369,10 @@ usage() {
   echo "                    volumes, then check an admin bind; reads IDP_LDAP_ADMIN_PASSWORD's value as one" >&2
   echo "                    line on stdin (scripts/app_switch.sh); needs unpacked and restored-openldap;" >&2
   echo "                    writes started-openldap. Runs alone. Not on a replica" >&2
-  echo "  start-keycloak  - M5: start keycloak the same way; reads IDP_KEYCLOAK_DB_PASSWORD's value as one" >&2
-  echo "                    line on stdin; keycloak-db must be healthy; needs unpacked, restored-keycloak" >&2
-  echo "                    and started-openldap; writes started-keycloak. Runs alone. Not on a replica" >&2
+  echo "  start-keycloak  - M5: start keycloak the same way; no value (it reads its database password from" >&2
+  echo "                    OpenBao by its SPIFFE identity); makes the volume $SOCKET_VOLUME if absent;" >&2
+  echo "                    keycloak-db must be healthy; needs unpacked, restored-keycloak and" >&2
+  echo "                    started-openldap; writes started-keycloak. Runs alone. Not on a replica" >&2
   echo "  configure       - M5: keycloak-configure apply, then reconcile; reads IDP_LDAP_ADMIN_PASSWORD's then" >&2
   echo "                    IDP_DEPLOY_DEX_CLIENT_SECRET's value as one line each on stdin (scripts/app_switch.sh)" >&2
   echo "                    and writes both to each run's stdin; keycloak must be healthy; needs both restored-*" >&2
@@ -3394,6 +3536,11 @@ case "$1" in
     do_rollback_reset "${@:2}" || exit $?
     exit 0
     ;;
+  image-id)
+    # Not a cutover switch, but it takes an ARG and prints only the id: alone, first.
+    do_image_id "${@:2}" || exit $?
+    exit 0
+    ;;
 esac
 
 # leaf-issue runs alone: its stdin carries the provisioner password, and no other switch's
@@ -3401,7 +3548,7 @@ esac
 if [ $# -gt 1 ]; then
   for cmd in "$@"; do
     case "$cmd" in
-      leaf-issue|fetch-bundle|unpack-bundle|reset-cutover|cutover-clean|restore-keycloak|restore-openldap|start-openldap|start-keycloak|configure|check-reset-off|check-mail-off|count-check|cutover-done|backup|restore-mirror|restore-mirror-accept-age|reset-mirror|mirror-check|rollback-stop|rollback-reset)
+      leaf-issue|fetch-bundle|unpack-bundle|reset-cutover|cutover-clean|restore-keycloak|restore-openldap|start-openldap|start-keycloak|configure|check-reset-off|check-mail-off|count-check|cutover-done|backup|restore-mirror|restore-mirror-accept-age|reset-mirror|mirror-check|rollback-stop|rollback-reset|image-id)
         echo "[ERROR] $cmd: refused: run it alone (it reads a value on stdin, takes ARGs or holds the cutover lock), not with: $*" >&2
         exit 3
         ;;
