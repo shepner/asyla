@@ -1956,6 +1956,46 @@ def alert_test_cases() -> list[bool]:
     return out
 
 
+def vector_logs_cases() -> list[bool]:
+    """verify's Vector check, run offline: observability.sh's own vector_lines and check_vector_logs
+    in a local bash, docker a stand-in that keeps the URL vector-1's wget asks and answers 3 lines.
+    The query's window starts at vector-1's start (asyla #1844): a vector-1 started 42.5 s ago is
+    asked for about 41 s, not the old fixed 10 minutes; with no start time it is 10 minutes, said so."""
+    import re
+    import time
+    import urllib.parse
+    sh = (dr.HERE / "observability.sh").read_text()
+    funcs = "\n".join(shell_function(sh, n) for n in ("vector_lines", "check_vector_logs"))
+    stubs = r'''
+VERIFY_WAIT_S=0
+info() { echo "[INFO] $*"; }
+sleep() { :; }
+started_at() { [ "$1" = vector-1 ] && [ -n "${SINCE:-}" ] && echo "$SINCE"; }
+docker() { printf '%s\n' "$*" >> "$STUB/docker"; echo '{"data":{"result":[{"value":[0,"3"]}]}}'; }
+'''
+
+    def run(since: str) -> tuple[int, str, list[str]]:
+        with tempfile.TemporaryDirectory() as stub:
+            p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{funcs}\n{stubs}\ncheck_vector_logs"],
+                         env={"PATH": os.environ["PATH"], "STUB": stub, "SINCE": since},
+                         capture_output=True, text=True, timeout=60)
+            calls = Path(stub, "docker").read_text().splitlines() if Path(stub, "docker").exists() else []
+        return p.returncode, p.stdout + p.stderr, [urllib.parse.unquote(c) for c in calls]
+
+    out = []
+    rc, so, calls = run("%.3f" % (time.time() - 42.5))
+    got = [int(m) for c in calls for m in re.findall(r'\{forwarder="vector-observability"\}\[(\d+)s\]', c)]
+    out.append(check("vector check: the query window follows vector-1's start (about 41 s, not 10 minutes)",
+                     rc == 0 and len(got) == 1 and 39 <= got[0] <= 43
+                     and f"3 lines in Loki from this stack's containers in the {got[0]} s since vector-1 started" in so,
+                     repr((rc, so, calls))))
+    rc, so, calls = run("")
+    out.append(check("vector check: with no start time for vector-1 the window is the last 10 minutes, and it says so",
+                     rc == 0 and any("[600s]" in c for c in calls)
+                     and "in the last 10 minutes (no start time for vector-1" in so, repr((rc, so, calls))))
+    return out
+
+
 def data_dirs_cases() -> list[bool]:
     """Every bind volume compose.yml puts under OBSERVABILITY_ROOT is made by ensure_dirs and owned
     by own_dirs, prometheus-ingest-data among them as nobody (65534) like the other Prometheus data
@@ -2892,6 +2932,7 @@ results = [
     d06_spec_case(),
     *relay_records_cases(),
     *alert_test_cases(),
+    *vector_logs_cases(),
     *data_dirs_cases(),
     *gateway_check_cases(),
     *service_state_cases(),

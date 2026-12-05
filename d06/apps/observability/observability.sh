@@ -1156,13 +1156,14 @@ check_delivery() {
   return 1
 }
 
-# The lines Vector's container-log pipeline put in Loki in the last 10 minutes (theOrg
+# The lines Vector's container-log pipeline put in Loki in the last $1 seconds (theOrg
 # vector-docker-logs.toml labels every one forwarder="vector-observability"), asked from inside
 # observability-net: vector-1's own wget (Dockerfile.vector installs it) to loki:3100, the address
 # Vector pushes to. Prints the count, 0 for none.
 vector_lines() {
   local q
-  q="$(python3 -c 'import urllib.parse; print(urllib.parse.quote("sum(count_over_time({forwarder=\"vector-observability\"}[10m]))", safe=""))')" || return
+  [[ "${1:-}" =~ ^[1-9][0-9]*$ ]] || return 1
+  q="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote("sum(count_over_time({forwarder=\"vector-observability\"}[%ss]))" % sys.argv[1], safe=""))' "$1")" || return
   docker exec vector-1 wget -q -O- "http://loki:3100/loki/api/v1/query?query=$q" < /dev/null \
     | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(int(float(r[0]["value"][1])) if r else 0)'
 }
@@ -1171,19 +1172,32 @@ vector_lines() {
 # moment it starts, so a quiet stack could leave nothing; but Loki logs every query at info
 # (caller=metrics.go; measured on grafana/loki:2.9.4, 2026-11-03, and theOrg's config sets no
 # log_level), so this check's own first query gives Vector a line to ship.
+# Only lines from after vector-1's start count (asyla #1844): right after vector-1 is recreated, the
+# old Vector's lines would otherwise pass verify though the new one ships nothing (a 403 from
+# docker-ro-proxy, say). The window starts at the first whole second after vector-1's
+# .State.StartedAt (at least 1 s); with no start time it is the last 10 minutes, and the log says so.
 check_vector_logs() {
-  local deadline got=""
+  local deadline got="" since="" range window
+  since="$(started_at vector-1 2>/dev/null)" || since=""
   deadline=$(( $(date +%s) + VERIFY_WAIT_S ))
   while :; do
-    got="$(vector_lines 2>/dev/null)" || got=""
+    if [ -n "$since" ]; then
+      range=$(( $(date +%s) - ${since%.*} - 1 ))
+      [ "$range" -ge 1 ] || range=1
+      window="in the ${range} s since vector-1 started"
+    else
+      range=600
+      window="in the last 10 minutes (no start time for vector-1, so lines from before its start count too)"
+    fi
+    got="$(vector_lines "$range" 2>/dev/null)" || got=""
     if [[ "$got" =~ ^[1-9][0-9]*$ ]]; then
-      info "vector: $got lines in Loki from this stack's containers in the last 10 minutes (forwarder vector-observability, read from vector-1 at loki:3100)"
+      info "vector: $got lines in Loki from this stack's containers $window (forwarder vector-observability, read from vector-1 at loki:3100)"
       return 0
     fi
     [ "$(date +%s)" -lt "$deadline" ] || break
     sleep 5
   done
-  echo "[ERROR] vector: Loki holds '${got:-nothing}' lines with forwarder vector-observability in the last 10 minutes, not 1 or more" >&2
+  echo "[ERROR] vector: Loki holds '${got:-nothing}' lines with forwarder vector-observability $window, not 1 or more" >&2
   return 1
 }
 
