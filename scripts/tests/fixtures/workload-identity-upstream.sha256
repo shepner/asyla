@@ -3,7 +3,7 @@
 76b0e0fcb3e648f0f9609a73fcbd2226482d0366e81cc7016fcd6aaf49e3d7d3  d05/apps/workload-identity/smoke/smoke.sh
 22c1dc2f12c8946bfde1175901150a301584f97af48ae7c7dc1434efb543285d  d05/apps/workload-identity/spire/oidc.conf
 c492a337806c5a5d34f45952c40592d940463a50ae0e2f6bc08182a04b7da51b  d05/apps/workload-identity/spire/server.conf
-30f1cbfc92102fe1921209acadf11ad2708beb494fc6538c5a90569facc17d2b  d05/apps/workload-identity/hostid/spiffe-roles.json
+0b52967de1579debfa26fae01d4c0ad846ee4b9a1e10d36e5fd684e57ad5d509  d05/apps/workload-identity/hostid/spiffe-roles.json
 e0eff3bbb1d5602a4cb480ba9ec71431250d49151efcb0859ad15ae73e23e36a  d05/apps/workload-identity-agent/compose.yml
 6745862fca3493571b7fc5d82eb448bf115a4ebe5b4dbd31fad19833833122b2  d05/apps/workload-identity-agent/host-certificate.sh
 c27e85d14b075430571608a614fb76574381a149b877a3036caad89748daae0e  d05/apps/workload-identity-agent/host-certificate.service

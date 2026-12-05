@@ -28,6 +28,21 @@
         "token_explicit_max_ttl": "24h",
         "token_type": "service"
       },
+      "spiffe-identity-platform-keycloak": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d05/identity-platform/keycloak",
+        "token_policies": [
+          "identity-platform-d05-keycloak"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
+      },
       "spiffe-observability-alert-relay": {
         "role_type": "jwt",
         "user_claim": "sub",
@@ -121,6 +136,14 @@
     }
   },
   "holders": [
+    {
+      "host": "d05",
+      "stack": "identity-platform",
+      "service": "keycloak",
+      "spiffe_id": "spiffe://theorg.asyla.org/d05/identity-platform/keycloak",
+      "role": "spiffe-identity-platform-keycloak",
+      "policy": "identity-platform-d05-keycloak"
+    },
     {
       "host": "d06",
       "stack": "communications",
