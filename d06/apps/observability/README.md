@@ -949,12 +949,16 @@ In one sitting ([A merge is the decision to deploy](#a-merge-is-the-decision-to-
 
 1. Merge, and install the scripts on d06.
 2. [Deploy](#deploy) observability.
-3. Deploy communications. Neither its README nor `d06/host.toml` writes a command for it. This is
-   the `build_host.py` pattern observability uses (Deploy, above), with `--app communications` and
-   the pull token its entry names (`pull_token_env`, `d06/host.toml:143`):
+3. Deploy communications with `build_host.py` (its `[[app]]` in `d06/host.toml`: `start = ["pull", "up"]`).
+   It takes the pull token and every `start_env` value from its own environment and fails naming
+   one that is unset (`scripts/build_host.py`, its "App environment" header), so the command names
+   them all. The Staff workers' NATS users (`start_env_optional`) are left out: on 2026-12-05 d06's
+   `users.conf` named `webhook-mq` alone, so none is provisioned, and a deploy without them changes
+   no NATS user. Name a pair here once identity-platform has provisioned it (`d06/host.toml`, above
+   that `[[app]]`).
 
    ```sh
-   cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d06 build --only apps --app communications --apply
+   cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD COMMS_CHAT_API_TOKEN COMMS_VIKUNJA_WEBHOOK_SECRET COMMS_CHAT_OIDC_CLIENT_SECRET -- python3 projects/asyla-hosts/scripts/build_host.py d06 build --only apps --app communications --apply
    ```
 
 4. `docker_ro_check.sh status`, then `probe`, then `restart` (Checks, above).
