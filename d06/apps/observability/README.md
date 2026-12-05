@@ -307,7 +307,7 @@ A heal between the merge of a new pin and its deploy brings the tokens back and 
 WARNING. It pulls nothing and tells d05 nothing about that holder. The holder keeps its old image, and one that is down may stay down
 until the deploy.
 If d06's scripts are from before a service became a holder, they still count it as one with a token. After a restart it then loops on
-its spent token, and the heal is reported as failed, though the other tokens are back. host-maintenance holds the next heals for 6 hours.
+its spent token, and the heal is reported as failed, though the other tokens are back. host-maintenance then holds its next scheduled heals for 6 hours.
 
 ### What d05 gets
 
