@@ -5,11 +5,15 @@
 # profile `restored`), fcbed3fe (#85: the example unchanged; no image or digest changed),
 # 5dd8de6 (the #88 merge), bb456ee (the #89 merge: keycloak-configure's check-reset-off),
 # d706369c (the #98 merge: the mail switch KEYCLOAK_MAIL and keycloak-configure's check-mail-off;
-# read 2026-11-22) and 10b25f39 (theOrg merged main, below). Run it with identity-platform.sh,
-# which sets IDENTITY_PLATFORM_ROOT and IDENTITY_PLATFORM_TAG and keeps M1's rule: only keycloak-db starts.
-# Pinned to theOrg's merged main 10b25f3905dd3240cf9651773a17b8d41eb29adb (identity-platform#112:
-# client gitea without PKCE; asyla #645), whose images are published; from d706369c to 10b25f39
-# nothing under deploy/d05/ changed. From bb456ee to d706369c the example's only change adds `- KEYCLOAK_MAIL` by name to
+# read 2026-11-22), 10b25f39 (identity-platform#112: client gitea without PKCE; asyla #645) and
+# 2c9beed9 (theOrg merged main, below). Run it with identity-platform.sh, which sets
+# IDENTITY_PLATFORM_ROOT and IDENTITY_PLATFORM_TAG, names compose.keycloak-spiffe.yml after this
+# file on every compose call, and keeps M1's rule: only keycloak-db starts.
+# Pinned to theOrg's merged main 2c9beed9b87b48d5fd24df784bcac3c18b112afa (the #115 merge, after
+# #113 and #114: Keycloak through SecretSpec, theOrg #1716), whose images are published; from
+# d706369c to 10b25f39 nothing under deploy/d05/ changed, and from 10b25f39 to 2c9beed9 only
+# deploy/d05/compose.keycloak-spiffe.yml was added (asyla's copy is compose.keycloak-spiffe.yml
+# here); compose.example.yml did not change. From bb456ee to d706369c the example's only change adds `- KEYCLOAK_MAIL` by name to
 # keycloak-configure; this file sets it, `- KEYCLOAK_MAIL=on`, by the operator's decision ("yes",
 # turning on Keycloak's mail once asyla #657, the d06 relay, landed; this replaces R3's mail off), so
 # configure turns on mail, the SMTP server and "Forgot password?" when the relay record is complete
@@ -18,9 +22,10 @@
 # `run -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1`), keycloak-configure lists no
 # VAULT_DEX_CLIENT_SECRET (its secrets go on stdin, #86), and openldap's healthcheck is an
 # anonymous rootDSE read with no password. Only the long-running services (keycloak, keycloak-db,
-# openldap) name a secret; no ops one-shot does. theOrg's own images are pinned by
-# IDENTITY_PLATFORM_TAG (identity-platform.sh); keycloak's and keycloak-db's digests are the
-# example's at 10b25f39, unchanged since 701e893.
+# openldap) name a secret; no ops one-shot does (keycloak's KC_DB_PASSWORD is never passed: below).
+# theOrg's own images are pinned by IDENTITY_PLATFORM_TAG (identity-platform.sh); keycloak's and
+# keycloak-db's digests are the example's at 2c9beed9, unchanged since 701e893. keycloak's image
+# here is never run by identity-platform.sh: compose.keycloak-spiffe.yml replaces it with keycloak-spiffe's.
 # Changes from the example, each asyla's choice:
 # - both networks are external: identity-platform.sh creates them (edge with --internal), so
 #   internal-access hosts/d05's Caddy can join edge at 10.213.5.2 whichever project starts first;
@@ -29,7 +34,7 @@
 #   identity-platform.sh maps the workstation's IDP_* values onto these names;
 # - KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out: asyla has no read of
 #   them, and the M5 cutover restores a sealed database that already has its admin;
-# - keycloak and openldap are in profile `restored`, as in the example since 47f65add (still at 10b25f39), so no
+# - keycloak and openldap are in profile `restored`, as in the example since 47f65add (still at 2c9beed9), so no
 #   compose call without it (a bare `docker compose up -d` here included) can start them before the
 #   M5 cutover. After the cutover every compose command (pull, up, down, a recreate) needs
 #   COMPOSE_PROFILES=restored, or compose leaves both out with no error (DEPLOY.md, measured with
@@ -47,7 +52,9 @@ services:
       - KC_DB_URL_HOST=keycloak-db
       - KC_DB_URL_DATABASE=keycloak
       - KC_DB_USERNAME=keycloak
-      # Name only: identity-platform.sh sets it from IDP_KEYCLOAK_DB_PASSWORD.
+      # Name only, kept as the example has it, but never passed: compose.keycloak-spiffe.yml's
+      # `environment: !override` list drops it, and identity-platform.sh no longer sets it (keycloak
+      # reads its database password from OpenBao by its SPIFFE identity, theOrg #1716).
       - KC_DB_PASSWORD
       - KC_HOSTNAME=https://id.asyla.org
       # Edge TLS termination at d05's Caddy (https://www.keycloak.org/server/reverseproxy).

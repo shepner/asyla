@@ -20,15 +20,17 @@
 # keycloak-spiffe/start.sh refuses to start if the value reaches the container anyway. The JWT-SVID
 # stays in SecretSpec's own process environment, Keycloak's parent, until it expires (5 minutes);
 # never in Keycloak's, in `docker inspect`, the image or a file (operator, 2026-12-05).
-# Changes from theOrg's file, each asyla's:
+# Changes from theOrg's file, each asyla's (its settings are otherwise theOrg's; only comments
+# differ besides these two):
 # - KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out, as compose.yml leaves
 #   them out: asyla has no read of them, and the M5 cutover restored a sealed database that already
 #   has its admin;
 # - the image is pinned by digest, as compose.yml pins the upstream keycloak, not by
 #   ${IDENTITY_PLATFORM_TAG}: its tag is identity-platform.sh's IDENTITY_PLATFORM_TAG, and the
-#   digest is the one keycloak_holder.py checks against the image ID d05 reports;
-# - OPENBAO_CACERT stays empty by default: vault.asyla.org's certificate is Let's Encrypt's, which
-#   the system store holds, never the theorg-ca root.
+#   digest is the one keycloak_holder.py checks against the image ID d05 reports.
+# OPENBAO_CACERT's default is empty, as in theOrg's file; asyla sets no KEYCLOAK_OPENBAO_CACERT:
+# vault.asyla.org's certificate is Let's Encrypt's, which the system store holds, so never the
+# theorg-ca root.
 services:
   keycloak:
     # Its own name: under the upstream name a pull would start Keycloak without SecretSpec and
