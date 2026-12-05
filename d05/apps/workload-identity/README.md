@@ -138,13 +138,15 @@ A holder is a container that may have an identity. theOrg says which, in secrets
 - **The image.** `/mnt/docker/WorkloadIdentity/hostid/image-digests.json` maps an identity to the ids of the images it may have, as
   `docker image inspect -f '{{.Id}}' IMAGE` prints them on the holder's host. **The script that updates a holder changes this file on d05, and nobody
   else does**: `holder-image add` with the new image, then it updates the holder, then `holder-image only`, which takes the old one out. For
-  `emporia-collector` that is d06's observability `deploy_role.py`. The holder's host has a new entry some 10 s after SPIRE's server.
+  `emporia-collector` that is d06's observability `deploy_role.py`; for `mail-relay`, d06's communications `relay_holder.py`
+  (asyla #1861). The holder's host has a new entry some 10 s after SPIRE's server.
   A holder's first image in the file shuts out every other image, the running one too. `up` writes the file only if it is
   missing, because the repo's empty table would take the check off every holder. `status` says when the two differ, which is normal.
   A holder that is not in the file gets its identity by its compose labels alone. One that follows `latest` cannot be in it: pin it by digest first.
 - **The socket.** The holder's compose file mounts the volume `workload-identity-agent-socket` (external) at `/run/spire/agent/public`, read-only.
 
-`alert-relay` and `mail-relay` must not move yet: they deliver the alerts about this stack (DEPLOY.md, "Holders").
+`mail-relay` moves to its SPIFFE identity with asyla #1861, after the alert path that needs no OpenBao was proven (asyla #1849).
+`alert-relay` is still held: it delivers the alerts about this stack (DEPLOY.md, "Holders"; theOrg #1125).
 
 ## A new pin
 
