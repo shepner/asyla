@@ -5,15 +5,25 @@
 # (secrets-vault policies/hubs.toml, [token_roles.observability-d06]).
 #
 # d06's loki-gateway (compose.yml; theOrg's option B, asyla #1268) checks these accounts: it reads
-# each record at start with its own token (deploy_role.py IDENTITIES, derived from this file) and
-# takes LOKI_GATEWAY_ACCOUNTS from observability.sh, which lists them in this file's order. A push
+# each record at start, signed in by its SPIFFE identity (asyla #1835), and takes
+# LOKI_GATEWAY_ACCOUNTS from observability.sh, which lists them in this file's order. A push
 # account may only push, a query account may only query. Callers reach it as https://loki.asyla.org
 # (internal-access hosts/d06). Loki itself, inside the stack, still has auth_enabled false.
 #
 # The accounts are in name order, the order theOrg's `loki_clients.py gateway-accounts` prints. None
-# has a `container` key: no sender runs on d06 (check-senders there would see none). Adding or
-# removing one is an edit here and of LOKI_GATEWAY_ACCOUNTS (a test checks they agree), then
-# `loki_accounts.py` (creates the record), then a deploy.
+# has a `container` key: no sender runs on d06 (check-senders there would see none).
+#
+# Adding one, in this order:
+# 1. its record in the policy `observability-d06-loki-gateway` (secrets-vault policies/hubs.toml),
+#    applied there;
+# 2. the account here and in LOKI_GATEWAY_ACCOUNTS (a test checks they agree), on a branch, not
+#    merged yet;
+# 3. `loki_accounts.py` from that checkout: it creates the record;
+# 4. merge, install the scripts on d06, deploy (README.md, "A merge is the decision to deploy").
+# No step of the deploy checks 1 and 3. A gateway that cannot read one of its accounts waits at its
+# start, and until it can, all pushes and queries through loki.asyla.org stop.
+# Removing one: the edit of step 2, then step 4, and only then the policy and the record (README.md,
+# "Removing an account of loki-gateway", says what to look at first).
 
 # alert-relay's query account: it runs an alert's logql annotation and puts the lines in the task
 # it opens. It reads the password from OpenBao itself, with its own token (compose.yml
