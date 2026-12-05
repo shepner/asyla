@@ -289,17 +289,16 @@ identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay
   mail stops until `add`. `deploy` runs `add`, then `build_host.py d06 build --only apps --app
   communications --apply` with the same environment, then `only` (which first wants `verify` to
   print `mail-relay healthy, signed in by its SPIFFE identity`; its exit 0 alone is not enough).
-  The names are host.toml's `pull_token_env` and `start_env`, then its `start_env_optional` names
-  (optional: each the capability has is passed). `--dry-run` prints the plan and contacts nothing:
+  The names are host.toml's `pull_token_env` and `start_env`. Add a `start_env_optional` pair (a Staff
+  worker's NATS user) only once its OpenBao record exists: `credentials.py exec` refuses a name whose
+  record is missing, and none of the four existed on 2026-12-05 (asyla #1861). `--dry-run` prints the
+  plan and contacts nothing:
 
   ```bash
   cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN \
       COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD \
       COMMS_CHAT_API_TOKEN COMMS_VIKUNJA_WEBHOOK_SECRET COMMS_CHAT_OIDC_CLIENT_SECRET \
-      COMMS_MQ_USER_STAFF_WORKER_1_USERNAME COMMS_MQ_USER_STAFF_WORKER_1_PASSWORD \
-      COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_USERNAME COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_PASSWORD \
-      COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_USERNAME COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_PASSWORD \
-      COMMS_MQ_USER_STAFF_QA_1_USERNAME COMMS_MQ_USER_STAFF_QA_1_PASSWORD -- \
+      -- \
       python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py deploy
   ```
 
