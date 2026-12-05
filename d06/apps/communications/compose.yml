@@ -4,7 +4,7 @@
 # item "d06: deploy theOrg communications at beff7c55"). Changes from theOrg's file, each asyla's:
 # - images only, no build: (theOrg's publish-images pushes them to gitea.asyla.org/theorg);
 # - no cloudflared (not part of this hand-off); mail-relay from DEPLOY.md "Mail relay on d06" at
-#   aa1af97a (asyla #657), on its own tag and its own network, with 2587 on d06's LAN only;
+#   aa1af97a (asyla #657), pinned by digest (asyla #1861) and on its own network, with 2587 on d06's LAN only;
 # - no container_name but vector's, so containers are communications-<service>-1 (the anonymous
 #   check's NATS_CONTAINER=communications-nats-1); vector keeps the name vector-http.toml excludes;
 # - the network is named communications_net, so internal-access hosts/d06 can join it; vector is
@@ -23,8 +23,10 @@
 # communications.sh, which the workstation hands the values at deploy and which refuses to start
 # when one is empty. nats gets its users' passwords from a compose override communications.sh
 # generates at each start (environment NAMES only); without it nats refuses to start (fail closed).
-# Run with communications.sh (it sets COMMS_ROOT, COMMS_REGISTRY, COMMS_TAG, COMMS_RELAY_TAG and
-# COMMS_VECTOR_TAG and keeps the order).
+# - mail-relay is pinned by digest and signs in to OpenBao by its SPIFFE identity (asyla #1861):
+#   its block below.
+# Run with communications.sh (it sets COMMS_ROOT, COMMS_REGISTRY, COMMS_TAG and COMMS_VECTOR_TAG
+# and keeps the order).
 name: communications
 
 services:
@@ -226,24 +228,35 @@ services:
     networks: [communications_net, observability, docker-ro]
 
   # theOrg's SMTP submission relay, mail-relay.asyla.org:2587 (STARTTLS and AUTH required), from
-  # DEPLOY.md "Mail relay on d06" at aa1af97a (asyla #657, theOrg #1097). Its own tag
-  # (COMMS_RELAY_TAG), so the chat images stay where COMMS_TAG pins them. It takes its token from
-  # no file and no environment: started, it logs "wrapped token spent: waiting for the token
-  # broker" and stays unhealthy until host-maintenance's hourly heal arms it through
-  # `communications.sh relay-arm` (a single-use wrapping token over ssh's stdin). Then it makes its
-  # own leaf from step-ca (key in memory, never stored), so no TLS or key mount. The only mount is
-  # step-ca's public root, which communications.sh up places and checks against its pin; the relay
-  # checks it again against MAIL_RELAY_STEPCA_ROOT_SHA256 (the same pin, lower-case hex) before it
-  # takes a token. No container_name: communications.sh finds it by its compose labels.
+  # DEPLOY.md "Mail relay on d06" at aa1af97a (asyla #657, theOrg #1097). It signs in to OpenBao by
+  # its SPIFFE identity (asyla #1861, theOrg #1124; DEPLOY.md "Mail relay by SPIFFE identity" and
+  # compose.mail-relay-spiffe.yml at 6ff1842a, folded in): it asks d06's SPIRE agent, over the socket
+  # in the external volume workload-identity-agent-socket, for a JWT-SVID and logs in as
+  # spiffe-communications-mail-relay, by itself after any restart or reboot, with no heal. SPIRE
+  # gives that identity to the container of compose project communications, service mail-relay
+  # (name: above), and only to the image ids d05's hostid/image-digests.json lists for it
+  # (relay_holder.py puts them there). So the image is pinned by digest, at theOrg communications
+  # 6ff1842a (publish-images run 33499; the tag is kept on gitea by d04/apps/gitea/gitea.sh's keep
+  # pattern): one that followed a tag would change by itself and lose its identity. Then it makes its
+  # own leaf from step-ca (key in memory, never stored), so no TLS or key mount. Its mounts are
+  # step-ca's public root, which communications.sh up places and checks against its pin (the relay
+  # checks it again against MAIL_RELAY_STEPCA_ROOT_SHA256, the same pin in lower-case hex, before it
+  # starts), and the agent's socket directory. No container_name: communications.sh finds it by its
+  # compose labels. Back out (README.md, Mail relay): this whole block and communications.sh as
+  # they were before asyla #1861, in one deploy; never the image alone, as an older image does not
+  # know OPENBAO_IDENTITY.
   mail-relay:
-    image: ${COMMS_REGISTRY:?}/communications-mail-relay:${COMMS_RELAY_TAG:?}
+    image: gitea.asyla.org/theorg/communications-mail-relay:6ff1842a27931ec34c30abda10803643d984a18c@sha256:3aba55c2407a3b4936f2bbf0c0c52b84c619a8f1cfcd47eff9116cfb748c13fa
     environment:
-      # None of these is a secret (DEPLOY.md's table). There is no OPENBAO_WRAPPED_TOKEN.
+      # None of these is a secret (DEPLOY.md's table). There is no OPENBAO_WRAPPED_TOKEN (with one
+      # set as well, the relay exits 2), no OPENBAO_BROKER_PORT and no MAIL_RELAY_TOKEN_ROLE: they
+      # are the wrapped mode's, before asyla #1861.
       - OPENBAO_ADDR=https://vault.asyla.org
-      # The relay's own loopback, inside this container only; never published.
-      - OPENBAO_BROKER_PORT=9117
+      - OPENBAO_IDENTITY=spiffe
+      # secrets-vault policies/spiffe.toml; its policy communications-d06-mail-relay has the same
+      # three records as token role communications-d06.
+      - OPENBAO_SPIFFE_ROLE=spiffe-communications-mail-relay
       - MAIL_RELAY_TLS=stepca
-      - MAIL_RELAY_TOKEN_ROLE=communications-d06
       - MAIL_RELAY_STEPCA_ROOT_SHA256=cd391a56ae000b01a4433a73f22d98a373e5bb08e8d77531df2db86a4f2987d3
       # theOrg's defaults, spelled out so this file shows the whole contract.
       - MAIL_RELAY_STEPCA_URL=https://ca.asyla.org:9000
@@ -254,6 +267,9 @@ services:
     volumes:
       # The file, not its directory: the public root only.
       - ${COMMS_ROOT:?}/mail-relay-ca/root_ca.crt:/etc/mail-relay/ca/root_ca.crt:ro
+      # The SPIRE agent's socket: the directory, not the socket, as the agent replaces api.sock
+      # whenever it starts. Read-only.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
     ports:
       # SMTP on d06's LAN address only (d05's Keycloak reaches it as mail-relay.asyla.org, a CNAME
       # to d06); metrics on loopback only.
@@ -270,7 +286,9 @@ services:
     mem_limit: 256m
     restart: unless-stopped
     healthcheck:
-      # theOrg's, unchanged: 200 only when it can take and send mail.
+      # theOrg's, unchanged: 200 only when it can take and send mail. By SPIFFE identity /healthz
+      # turns 503 after 15 minutes without a current login, and before its first login it serves
+      # nothing (DEPLOY.md, Mail relay by SPIFFE identity), so ContainerUnhealthy reports both.
       test: ["CMD", "python", "/app/smoke.py", "health"]
       interval: 30s
       timeout: 5s
@@ -303,4 +321,11 @@ networks:
   # it. communications.sh starts vector only when it exists, as for observability's network.
   docker-ro:
     name: docker-ro
+    external: true
+
+volumes:
+  # The SPIRE agent's socket directory, owned by d06/apps/workload-identity-agent (mail-relay's
+  # SPIFFE identity, asyla #1861). External, so compose neither makes nor removes it;
+  # communications.sh up makes it, empty, only when that app has not (ensure_volume).
+  workload-identity-agent-socket:
     external: true

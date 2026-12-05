@@ -3,7 +3,11 @@
 # the mail relay, asyla #657).
 # Usage: communications.sh [switch ...], e.g. up|down|restart|backup|restore|verify|update|logs|relay-status;
 # switches can be combined; `import PATH` stands alone (C4: another host's backup into the mirror,
-# never restored by it), as does `relay-arm` (the heal's wrapping token on stdin, for the relay).
+# never restored by it), as does `relay-arm` (the heal's wrapping token on stdin, for the relay;
+# kept for the back-out only since asyla #1861), and `image-id SERVICE` (the id of the image here
+# that compose.yml names for it: d05 lists the relay's, relay_holder.py).
+# The mail relay signs in to OpenBao by its SPIFFE identity (asyla #1861): no token reaches it, so
+# `up` waits for it as for the rest, and it logs in by itself after any restart or reboot.
 # Loads ~/scripts/docker/common.env. No file asyla writes, here or on the
 # host, holds a secret: the workstation resolves the six values below from OpenBao at deploy and
 # hands them to this process's environment (build_host.py [[app]] start_env); up and restart refuse
@@ -50,10 +54,9 @@ REGISTRY="gitea.asyla.org"
 COMMS_REGISTRY="${COMMS_REGISTRY_OVERRIDE:-$REGISTRY/theorg}"
 SERVED_NAME="theorg.asyla.org"
 
-# The mail relay's own tag (asyla #657): theOrg communications aa1af97a, whose relay image
-# publish-images pushed (theOrg #1097). Separate from COMMS_TAG, so moving one does not move the
-# other. Pin another by hand with COMMS_RELAY_TAG_OVERRIDE=<a published theOrg sha>.
-COMMS_RELAY_TAG="${COMMS_RELAY_TAG_OVERRIDE:-aa1af97aba037256eb10b0de16bd5b91bcab870e}"
+# The mail relay's image is pinned by digest in compose.yml (asyla #1861), not by a tag here: SPIRE
+# gives its identity only to the image ids d05 lists for it, so it never moves by itself or by an
+# override. A new pin is a change of compose.yml and of d05's list (README.md, Mail relay).
 # vector's own tag (asyla #1844): theOrg communications 696e155 (#58, theOrg #1824), whose vector
 # reads the Docker API through observability's read-only proxy (DOCKER_HOST) and is Vector 0.56;
 # publish-images run 33543 pushed it. Its other changes since beff7c55 are vector's alone
@@ -65,7 +68,18 @@ COMMS_VECTOR_TAG="${COMMS_VECTOR_TAG_OVERRIDE:-696e15527e0dedc6d58f405b920f9382d
 # Found by its compose labels (no container_name); one container is expected.
 RELAY_SERVICE="mail-relay"
 RELAY_TLS_NAME="mail-relay.asyla.org"
-# The relay's log lines (theOrg scripts/openbao.py BROKER_WAITING, mail-relay/relay.py:646).
+# The relay's metrics on d06's loopback (compose.yml publishes 9116 on 127.0.0.1 only), and the
+# gauge that is 1 while it holds a current OpenBao login by its SPIFFE identity (theOrg
+# communications mail-relay/relay.py at 6ff1842a, Metrics.login_current). COMMS_LOCAL_RELAY_METRICS
+# overrides the URL for tests only.
+RELAY_METRICS="${COMMS_LOCAL_RELAY_METRICS:-http://127.0.0.1:9116/metrics}"
+RELAY_LOGIN_GAUGE='mail_relay_openbao_login_current{mode="spiffe"}'
+# The directory with the socket of d06's SPIRE agent, which the app workload-identity-agent owns and
+# normally makes (compose.yml, volumes).
+SOCKET_VOLUME="workload-identity-agent-socket"
+# The wrapped mode's log lines, before asyla #1861 (theOrg scripts/openbao.py BROKER_WAITING,
+# mail-relay/relay.py:646). By its SPIFFE identity the relay never logs them, so relay-status never
+# says waiting or armed then, and host-maintenance's heal leaves it alone (it arms on waiting only).
 RELAY_WAITING_LINE="wrapped token spent: waiting for the token broker"
 RELAY_LISTENING_LINE="listening on 2587"
 # Logged once the heal's wrapping token reached it, before its leaf (mail-relay/token_role.py:156).
@@ -82,7 +96,7 @@ CA_FINGERPRINT="CD:39:1A:56:AE:00:0B:01:A4:43:3A:73:F2:2D:98:A3:73:E5:BB:08:E8:D
 CA_DIR="$APP_ROOT/mail-relay-ca"
 CA_FILE="$CA_DIR/root_ca.crt"
 
-export DOCKER_DL DOCKER_D1 COMMS_ROOT COMMS_TAG COMMS_REGISTRY COMMS_RELAY_TAG COMMS_VECTOR_TAG
+export DOCKER_DL DOCKER_D1 COMMS_ROOT COMMS_TAG COMMS_REGISTRY COMMS_VECTOR_TAG
 
 # The values the start needs, from OpenBao at deploy (d06/host.toml start_env).
 START_ENV=(COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD
@@ -423,13 +437,64 @@ do_relay_arm() {
 
 COMMS_RELAY_WAIT_S="${COMMS_RELAY_WAIT_S:-60}"
 
-# verify's relay check. Waits up to COMMS_RELAY_WAIT_S for it to reach waiting (just started:
-# not yet logged) or healthy. absent and waiting warn: the heal arms it, so a build's verify right
-# after up passes. healthy: theOrg's STARTTLS probe, verified for mail-relay.asyla.org against
-# step-ca's root (fatal). Anything else (armed but still not healthy, running but unhealthy,
-# stopped, restarting) is fatal.
+# The image compose.yml names for service $1, on one line (docker compose config, so as compose
+# itself resolves it). 1 when compose fails or has no such service.
+service_image() {
+  local conf ref
+  conf="$(run_compose config --format json </dev/null)" \
+    || { echo "[ERROR] docker compose config failed" >&2; return 1; }
+  ref="$(printf '%s' "$conf" | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["services"].get(sys.argv[1], {}).get("image", ""))' "$1")" \
+    || { echo "[ERROR] cannot read docker compose config" >&2; return 1; }
+  if [ -z "$ref" ]; then
+    echo "[ERROR] compose.yml has no service $1" >&2
+    return 1
+  fi
+  echo "$ref"
+}
+
+# The id of the image here that compose.yml names for service $1, "sha256:<64 hex>", on one line:
+# what SPIRE's agent compares with d05's list before it gives the relay its identity
+# (relay_holder.py puts it there). Local only: no pull, no token, no start.
+do_image_id() {
+  local svc="${1:-}" ref id
+  if [ "$#" -ne 1 ] || [ -z "$svc" ]; then
+    echo "[ERROR] image-id takes one service name" >&2
+    return 1
+  fi
+  ref="$(service_image "$svc")" || return 1
+  if ! id="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null </dev/null)" || [[ ! "$id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "[ERROR] image-id: no image $ref on this host (\`images\` pulls it)" >&2
+    return 1
+  fi
+  echo "$id"
+}
+
+# The relay's external volume (compose.yml): made here, empty, only when it is absent. A rebuilt d06
+# is not enrolled yet (a person approves that), so the agent's app has started nothing and made no
+# volume, and compose would refuse the relay. An empty one is enough: the relay starts without a
+# login and tries again, and the agent's app uses this volume later. Never removed here.
+ensure_volume() {
+  if docker volume inspect "$SOCKET_VOLUME" >/dev/null 2>&1 </dev/null; then return 0; fi
+  echo "[INFO] volume $SOCKET_VOLUME: creating (the app workload-identity-agent has not made it; the mail relay has no login until that app's agent runs)"
+  docker volume create "$SOCKET_VOLUME" >/dev/null </dev/null || {
+    echo "[ERROR] cannot create volume $SOCKET_VOLUME; the mail relay cannot start without it" >&2
+    return 1
+  }
+}
+
+# What a relay that is not healthy needs by its SPIFFE identity, for the errors below.
+RELAY_NEEDS="it needs d06's SPIRE agent (d06/apps/workload-identity-agent), d05's SPIRE server and OpenBao, and its image id on d05's list (relay_holder.py); its log has OpenBao's or the agent's reason"
+
+# verify's relay check (asyla #1861: by its SPIFFE identity). Waits up to COMMS_RELAY_WAIT_S for it
+# to be healthy. absent warns (not deployed). healthy: it runs the image compose.yml names, its
+# login gauge is 1 on its metrics, and theOrg's STARTTLS probe, verified for mail-relay.asyla.org
+# against step-ca's root, passes (each fatal). waiting or armed (the wrapped mode's states: an
+# image or settings from before asyla #1861, which up recreates) and anything else not healthy are
+# fatal.
 check_relay() {
-  local health deadline
+  local health deadline want got metrics
   deadline=$(( $(date +%s) + COMMS_RELAY_WAIT_S ))
   while :; do
     relay_state || { echo "[ERROR] mail-relay: its state could not be read" >&2; return 1; }
@@ -437,29 +502,40 @@ check_relay() {
     if [ "$RELAY_STATE" = running ]; then
       health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$RELAY_CID" </dev/null 2>/dev/null)" || health=""
     fi
-    case "$RELAY_STATE:$health" in absent:*|waiting:*|running:healthy) break ;; esac
+    case "$RELAY_STATE:$health" in absent:*|waiting:*|armed:*|running:healthy) break ;; esac
     [ "$(date +%s)" -lt "$deadline" ] || break
     sleep 5
   done
   case "$RELAY_STATE:$health" in
     absent:*)
-      echo "[WARN] mail-relay is not deployed (no container in project communications)" >&2 ;;
-    waiting:*)
-      echo "[WARN] mail-relay is running unarmed, waiting to be armed; host-maintenance's hourly heal arms it (runner/heal.py; a TASK=heal pipeline arms it now)" >&2 ;;
-    armed:*)
-      echo "[ERROR] mail-relay is armed (its wrapping token delivered) but not healthy after ${COMMS_RELAY_WAIT_S} s: no leaf certificate yet; check step-ca's reach, this host's clock, and the relay's provisioner record (the heal does not re-arm it)" >&2
+      echo "[WARN] mail-relay is not deployed (no container in project communications)" >&2
+      return 0 ;;
+    waiting:*|armed:*)
+      echo "[ERROR] mail-relay is $RELAY_STATE, the wrapped mode's state: it runs an image or settings from before its SPIFFE identity (asyla #1861); up recreates it from compose.yml" >&2
       return 1 ;;
-    running:healthy)
-      if docker exec "$RELAY_CID" python3 /app/smoke.py probe --tls-name "$RELAY_TLS_NAME" </dev/null; then
-        echo "[INFO] mail-relay healthy; smoke.py probe (STARTTLS, verified for $RELAY_TLS_NAME) OK"
-      else
-        echo "[ERROR] mail-relay smoke.py probe --tls-name $RELAY_TLS_NAME failed" >&2
-        return 1
-      fi ;;
+    running:healthy) ;;
     *)
-      echo "[ERROR] mail-relay is $RELAY_STATE${health:+ ($health)}: neither waiting for its token nor healthy" >&2
+      echo "[ERROR] mail-relay is $RELAY_STATE${health:+ ($health)}, not healthy after ${COMMS_RELAY_WAIT_S} s: $RELAY_NEEDS" >&2
       return 1 ;;
   esac
+  # Only the image reference from its Config, never the rest (which holds its environment).
+  want="$(service_image "$RELAY_SERVICE")" || want=""
+  got="$(docker inspect -f '{{.Config.Image}}' "$RELAY_CID" </dev/null 2>/dev/null)" || got=""
+  if [ -z "$want" ] || [ "$got" != "$want" ]; then
+    echo "[ERROR] mail-relay runs the image '${got:-unknown}', not compose.yml's '${want:-unknown}': up recreates it" >&2
+    return 1
+  fi
+  metrics="$(curl -s --max-time 10 "$RELAY_METRICS" </dev/null)" || metrics=""
+  if ! grep -qE '^mail_relay_openbao_login_current\{mode="spiffe"\} 1(\.0)?$' <<< "$metrics"; then
+    echo "[ERROR] mail-relay: $RELAY_LOGIN_GAUGE is not 1 on $RELAY_METRICS: no current OpenBao login by its SPIFFE identity; $RELAY_NEEDS" >&2
+    return 1
+  fi
+  if docker exec "$RELAY_CID" python3 /app/smoke.py probe --tls-name "$RELAY_TLS_NAME" </dev/null; then
+    echo "[INFO] mail-relay healthy, signed in by its SPIFFE identity ($RELAY_LOGIN_GAUGE 1), on compose.yml's image; smoke.py probe (STARTTLS, verified for $RELAY_TLS_NAME) OK"
+  else
+    echo "[ERROR] mail-relay smoke.py probe --tls-name $RELAY_TLS_NAME failed" >&2
+    return 1
+  fi
 }
 
 COMMS_WAIT_S="${COMMS_WAIT_S:-180}"
@@ -499,12 +575,11 @@ do_up() {
   else
     run_compose up -d vector || return
   fi
-  # No --wait: the relay stays unhealthy until host-maintenance's heal arms it (relay-arm).
-  run_compose up -d "$RELAY_SERVICE" || return
-  if relay_state; then
-    echo "[INFO] mail-relay container started (unarmed until the heal; relay-status says waiting once it waits for its token); now: $RELAY_STATE"
-  else
-    echo "[WARN] mail-relay started, but its state could not be read" >&2
+  # The relay signs in by its SPIFFE identity (asyla #1861), so it is waited for as the rest.
+  ensure_volume || return
+  if ! run_compose up -d --wait --wait-timeout "$COMMS_WAIT_S" "$RELAY_SERVICE"; then
+    echo "[ERROR] mail-relay did not turn healthy within $COMMS_WAIT_S s: $RELAY_NEEDS. It keeps trying by itself" >&2
+    return 1
   fi
 }
 
@@ -759,7 +834,7 @@ do_images() {
 }
 
 do_update() {
-  echo "[INFO] Pulling images for tag $COMMS_TAG, the mail relay's for $COMMS_RELAY_TAG, vector's for $COMMS_VECTOR_TAG (not starting; use up or restart)"
+  echo "[INFO] Pulling images for tag $COMMS_TAG, vector's for $COMMS_VECTOR_TAG and the mail relay's pin in compose.yml (not starting; use up or restart)"
   do_pull
 }
 
@@ -935,19 +1010,23 @@ usage() {
   echo "  pull     - Pull the images now (inline)" >&2
   echo "  images   - Pull missing images, then list the default services' images (build_host.py's replica guard)" >&2
   echo "  up       - Place and check step-ca's root, write the NATS users, then start in DEPLOY.md's order" >&2
-  echo "             (pulls missing images first), the mail relay last with no wait (unarmed until the heal);" >&2
+  echo "             (pulls missing images first), the mail relay last, waited for as the rest (it signs" >&2
+  echo "             in by its SPIFFE identity; makes the volume $SOCKET_VOLUME when it is absent);" >&2
   echo "             refused unless ${START_ENV[*]}" >&2
   echo "             are in the environment (from OpenBao at deploy; in no file asyla writes)" >&2
   echo "  down     - Stop and remove the containers" >&2
   echo "  restart  - Down then up (checks the environment first, as up)" >&2
   echo "  verify   - chat-api /health and chat_smoke.py, nats /healthz, anonymous refused on 4222 and 8080," >&2
   echo "             webhook-to-mq-vikunja /health (all fatal; waits up to COMMS_WAIT_S, 180 s, for chat-api);" >&2
-  echo "             mail-relay: absent or waiting warns, healthy runs smoke.py probe (fatal), else fatal," >&2
-  echo "             armed but not healthy included (waits up to COMMS_RELAY_WAIT_S, 60 s, for waiting or healthy)" >&2
+  echo "             mail-relay: absent warns; healthy (waits up to COMMS_RELAY_WAIT_S, 60 s) on compose.yml's" >&2
+  echo "             image, its SPIFFE login gauge 1 and smoke.py probe, each fatal; anything else fatal" >&2
   echo "  relay-status - one word for the mail relay: absent, waiting, armed, running, stopped or restarting;" >&2
-  echo "             exit 0, armed exit $RELAY_ARMED_RC (token delivered, no leaf yet: the heal must not re-arm), 1 unreadable" >&2
+  echo "             exit 0, armed exit $RELAY_ARMED_RC (token delivered, no leaf yet: the heal must not re-arm), 1 unreadable;" >&2
+  echo "             by its SPIFFE identity never waiting or armed (those are the wrapped mode's, for a back-out)" >&2
   echo "  relay-arm - alone: the wrapping token on stdin to arm.py in the relay as uid $RELAY_ARM_UID" >&2
-  echo "             (host-maintenance's heal sends it over ssh's stdin); prints arm.py's ok or fail" >&2
+  echo "             (host-maintenance's heal sends it over ssh's stdin); prints arm.py's ok or fail; the" >&2
+  echo "             wrapped mode's, for a back-out: a relay on its SPIFFE identity has no broker" >&2
+  echo "  image-id - image-id <service>, alone: the id of the image here that compose.yml names for it" >&2
   echo "  logs     - Follow logs (optionally for one service)" >&2
 }
 
@@ -968,6 +1047,12 @@ if [ "$1" = "import" ]; then
     exit 1
   fi
   do_import "$2" || exit 1
+  exit 0
+fi
+
+# Takes a service name, so it combines with no other switch.
+if [ "$1" = "image-id" ]; then
+  do_image_id "${@:2}" || exit 1
   exit 0
 fi
 
