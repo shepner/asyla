@@ -9,6 +9,10 @@
 #   check's NATS_CONTAINER=communications-nats-1); vector keeps the name vector-http.toml excludes;
 # - the network is named communications_net, so internal-access hosts/d06 can join it; vector is
 #   also on observability's network, where Loki is loki:3100 (plain HTTP, no account);
+# - vector mounts no Docker socket: it reads the Docker API through observability's read-only proxy
+#   on the network docker-ro (theOrg compose.docker-ro-proxy.yml at 696e155, folded in; theOrg
+#   #1824, asyla #1844), on its own tag, COMMS_VECTOR_TAG (Vector 0.56; 0.40 never reopened its
+#   events stream after the proxy restarted);
 # - published on 127.0.0.1 only: chat-api 9098, nats monitoring 8222, the exporter 7777 (verify
 #   reads 9098 and 8222 on the host). 4222, 8080 (NATS over WebSocket) and 9092 are not published;
 # - nothing scrapes communications yet: the prometheus.* labels below are theOrg's and do nothing
@@ -19,8 +23,8 @@
 # communications.sh, which the workstation hands the values at deploy and which refuses to start
 # when one is empty. nats gets its users' passwords from a compose override communications.sh
 # generates at each start (environment NAMES only); without it nats refuses to start (fail closed).
-# Run with communications.sh (it sets COMMS_ROOT, COMMS_REGISTRY, COMMS_TAG and COMMS_RELAY_TAG and
-# keeps the order).
+# Run with communications.sh (it sets COMMS_ROOT, COMMS_REGISTRY, COMMS_TAG, COMMS_RELAY_TAG and
+# COMMS_VECTOR_TAG and keeps the order).
 name: communications
 
 services:
@@ -188,8 +192,16 @@ services:
       - ${COMMS_ROOT:?}/backup:/backup
     networks: [communications_net]
 
+  # Reads the Docker API through docker-ro-proxy-1 (d06/apps/observability, compose.yml), not the
+  # socket: a socket mounted :ro still gives its holder the whole API. The label is theOrg's, the GET
+  # calls Vector's docker_logs source makes; the proxy refuses any other method (405) or GET (403).
+  # vector-entrypoint.sh (theOrg 52294ca) starts Vector only once GET /containers/json answers,
+  # logging "waiting for the Docker API" until then: Vector lists the containers once at start and
+  # never retries. Nothing scrapes this Vector, so a wait is seen in its log and as missing
+  # communications lines in Loki, not as an alert. Its own tag (communications.sh,
+  # COMMS_VECTOR_TAG), so the rest of the stack stays at COMMS_TAG.
   vector:
-    image: ${COMMS_REGISTRY:?}/communications-vector:${COMMS_TAG:?}
+    image: ${COMMS_REGISTRY:?}/communications-vector:${COMMS_VECTOR_TAG:?}
     # vector-http.toml excludes its own logs by this name.
     container_name: communications-vector-1
     user: root
@@ -199,8 +211,10 @@ services:
       # network on this host. chronicle-ingest is memory-system's, off the host.
       LOKI_ADDRESS: loki:3100
       CHRONICLE_VECTOR_ADDRESS: 10.0.0.150:6000
+      DOCKER_HOST: tcp://docker-ro-proxy-1:2375
+    labels:
+      socket-proxy.allow.get: '(/v1\.[0-9]+)?/(events|containers/json|containers/[0-9a-f]{64}/(json|logs))'
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - ${COMMS_ROOT:?}/vector:/var/lib/vector
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:9598/metrics >/dev/null || exit 1"]
@@ -209,7 +223,7 @@ services:
       retries: 3
       start_period: 30s
     restart: unless-stopped
-    networks: [communications_net, observability]
+    networks: [communications_net, observability, docker-ro]
 
   # theOrg's SMTP submission relay, mail-relay.asyla.org:2587 (STARTTLS and AUTH required), from
   # DEPLOY.md "Mail relay on d06" at aa1af97a (asyla #657, theOrg #1097). Its own tag
@@ -283,4 +297,10 @@ networks:
   # another for a lab only.
   ticketing:
     name: ${COMMS_TICKETING_NET:-ticketing_net}
+    external: true
+  # The read-only Docker proxy's network (asyla #1844): d06/apps/observability's observability.sh
+  # makes it (internal) and starts docker-ro-proxy-1 on it. External: communications never creates
+  # it. communications.sh starts vector only when it exists, as for observability's network.
+  docker-ro:
+    name: docker-ro
     external: true

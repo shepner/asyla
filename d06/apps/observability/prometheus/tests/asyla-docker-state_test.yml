@@ -1,0 +1,56 @@
+# promtool unit test of ../rules/asyla-docker-state.yml (asyla #1844). Run as asyla-hw_test.yml is:
+#   docker run --rm -v "$PWD/d06/apps/observability/prometheus:/r:ro" -w /r/tests --entrypoint promtool prom/prometheus:v2.55.1 test rules asyla-docker-state_test.yml
+# Series in the shape d06's operations Prometheus held them on 2026-12-05: the exporter's job
+# docker-state-exporter with host d06, and the Mini's remote-written host-docker-state beside it.
+rule_files:
+  - ../rules/asyla-docker-state.yml
+evaluation_interval: 1m
+
+tests:
+  # The proxy fails at 5m: the scrape answers (up 1) with no container series. In promtool its
+  # last sample goes stale after the 5m lookback (9m), so it fires at 19m; a live scrape that answers
+  # without the series marks it stale at once. Quiet once the series come back.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="docker-state-exporter",instance="docker-state-exporter:9099",host="d06"}'
+        values: '1x40'
+      - series: 'docker_container_running{job="docker-state-exporter",instance="docker-state-exporter:9099",host="d06",name="vector-1",project="observability",service="vector"}'
+        values: '1x4 _x20 1x15'
+      # The Mini's series never hide d06's blindness.
+      - series: 'docker_container_running{job="host-docker-state",instance="docker-state-exporter:9099",host="ws02",name="chat-api-1",project="communications",service="chat-api"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DockerStateExporterBlind
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: DockerStateExporterBlind
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: DockerStateExporterBlind
+        exp_alerts:
+          - exp_labels:
+              alertname: DockerStateExporterBlind
+              job: docker-state-exporter
+              instance: docker-state-exporter:9099
+              host: d06
+              severity: urgent
+              alert_repo: asyla/asyla-hosts
+              name: d06:docker-state:blind
+            exp_annotations:
+              summary: "d06: container-state monitoring is blind (no container series for 10 minutes)"
+              description: "docker-state-exporter answers its scrape but reads no container from the Docker API, so no container lifecycle alert can fire. On d06 it reads through docker-ro-proxy-1: check that container (docker ps, its health, `docker logs docker-ro-proxy-1` for blocked request) and the exporter's own log (scrape failed)."
+              runbook_url: https://gitlab.com/asyla/asyla-hosts/-/blob/master/d06/apps/observability/README.md#docker-socket-behind-a-read-only-proxy-asyla-1844
+      - eval_time: 27m
+        alertname: DockerStateExporterBlind
+        exp_alerts: []
+
+  # A down exporter is DockerStateExporterDown's (theOrg), not this one's.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="docker-state-exporter",instance="docker-state-exporter:9099",host="d06"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: DockerStateExporterBlind
+        exp_alerts: []

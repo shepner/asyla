@@ -1,6 +1,6 @@
 {
   "_comment": "Rendered from policies/spiffe.toml by scripts/hub_vault.py render. Do not edit by hand.",
-  "apply": false,
+  "apply": true,
   "trust_domain": "theorg.asyla.org",
   "mounts": {
     "spiffe": {
@@ -73,6 +73,36 @@
         "token_explicit_max_ttl": "24h",
         "token_type": "service"
       },
+      "spiffe-observability-prometheus-write-gateway": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d06/observability/prometheus-write-gateway",
+        "token_policies": [
+          "observability-d06-prometheus-write-gateway"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
+      },
+      "spiffe-observability-pushgateway-gateway": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d06/observability/pushgateway-gateway",
+        "token_policies": [
+          "observability-d06-pushgateway-gateway"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
+      },
       "spiffe-observability-scrape-proxy": {
         "role_type": "jwt",
         "user_claim": "sub",
@@ -122,6 +152,22 @@
       "spiffe_id": "spiffe://theorg.asyla.org/d06/observability/loki-gateway",
       "role": "spiffe-observability-loki-gateway",
       "policy": "observability-d06-loki-gateway"
+    },
+    {
+      "host": "d06",
+      "stack": "observability",
+      "service": "prometheus-write-gateway",
+      "spiffe_id": "spiffe://theorg.asyla.org/d06/observability/prometheus-write-gateway",
+      "role": "spiffe-observability-prometheus-write-gateway",
+      "policy": "observability-d06-prometheus-write-gateway"
+    },
+    {
+      "host": "d06",
+      "stack": "observability",
+      "service": "pushgateway-gateway",
+      "spiffe_id": "spiffe://theorg.asyla.org/d06/observability/pushgateway-gateway",
+      "role": "spiffe-observability-pushgateway-gateway",
+      "policy": "observability-d06-pushgateway-gateway"
     },
     {
       "host": "d06",

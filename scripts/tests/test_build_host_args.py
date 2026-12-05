@@ -334,9 +334,9 @@ def replica_start_drops_pull_case() -> bool:
 ENV_APP = ('[[app]]\nname = "tk"\npull_token_env = "PULL_X"\nstart_env = ["START_A", "START_B"]\n')
 ENV_NAMES = ["PULL_X", "START_A", "START_B", "OPT_C"]
 ENV_OPT_APP = ENV_APP + 'start_env_optional = ["OPT_C"]\n'
-# d06 observability's wrapped vault tokens (deploy_role.py mints them; a plain build lacks them).
-D06_OBS_TOKENS = ["PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN",
-                  "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN"]
+# d06 observability's wrapped vault tokens (deploy_role.py mints them; a plain build lacks them):
+# none since asyla #1849, every service signs in by its SPIFFE identity, so no start_env_optional.
+D06_OBS_TOKENS: list[str] = []
 # The Staff workers' NATS users (theOrg secrets-vault #55): optional until identity-platform provisions them.
 D06_COMMS_MQ = sorted(f"COMMS_MQ_USER_{p}_{f}" for p in ("STAFF_WORKER_1", "STAFF_ALERT_TRIAGE_1",
                       "STAFF_DELIVERY_MANAGER_1", "STAFF_QA_1") for f in ("USERNAME", "PASSWORD"))
