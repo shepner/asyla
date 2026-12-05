@@ -507,6 +507,32 @@ job and the last job's four addresses and relabelling.
 Check the scrape files before a deploy: `bash scripts/tests/test_d06_scrape_files.sh` (promtool, in
 Docker); the two lists against them: `python3 scripts/tests/test_d06_deploy_role.py`.
 
+### The alert path drill (asyla #1849)
+
+Before alert-relay signs in by SPIFFE, an alert path that needs no OpenBao has to be shown to work with
+d06's identity gone (theOrg's plan workload-identity-spiffe, "Rule for every task that moves a holder";
+theOrg #1125). The operator chose a simulated drill (2026-12-05). The path is d03's host-maintenance
+monitor: its `[[status]]` entry `alert-path-drill-d06` (`mail = true`) reads
+`/mnt/docker/AlertPathDrill/status.json` and mails `[URGENT]` with its own SMTP login.
+
+`theorg/alert_path_drill.sh` is theOrg observability's `scripts/alert_path_drill.sh`, vendored
+byte-identical: `alert_path_drill.sh` is theOrg's blob `6b4d23f8fd2e59aee1c5502d5c7fe7dda5e33eaf`
+(PR 403's merge commit 3572ad8b14ca020ecf8eace649e9b1b4027a7585, the same blob as its head addb8b9; compare `git hash-object` with `git rev-parse <commit>:scripts/alert_path_drill.sh`
+in theOrg observability). Its header is the manual. Update it only by copying a later theOrg commit's
+file whole, with the blob here; `bash scripts/tests/test_d06_alert_path_drill.sh` checks both.
+
+It runs on d06 as `docker`, from the installed scripts tree, `~/scripts/d06/apps/observability/theorg/`:
+
+- `init` writes a clean status file and nothing else (no docker call). Run it once after the install,
+  and before the `[[status]]` entry reaches host-maintenance main, or the monitor mails "unreadable".
+- `check` only reads: spire-agent, emporia-collector's login, alert-relay, the status file.
+- `start` is the drill: it stops spire-agent for up to 30 minutes, restarts emporia-collector, and
+  writes a DRILL "certificate has expired" problem that stays 75 minutes. Only with the operator's
+  approval of the run. A background job undoes it; `stop` undoes it at once (`stop --force` starts
+  spire-agent in any case). After a reboot of d06 during a drill, run `stop`.
+
+The status entry stays after the drill: a clean file never goes stale (`max_age_minutes = 5256000`).
+
 ## cAdvisor (asyla #1694)
 
 Per-container CPU, memory and network use for every container on d06 (theOrg #1669): theOrg's
