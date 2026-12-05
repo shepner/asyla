@@ -77,9 +77,15 @@ LOKI_IMAGE="$REGISTRY/theorg/observability-loki:$OBSERVABILITY_TAG"
 # episodes would reach production's memory-system). prometheus-ingest runs on a replica too: it
 # reads nothing off this host, and the operations Prometheus's ingest-federate job reads it. So
 # does cadvisor (asyla #1694): it reads this host's own daemon only, and the operations
-# Prometheus's cadvisor job reads it.
+# Prometheus's cadvisor job reads it. docker-ro-proxy runs wherever docker-state-exporter does: the
+# exporter reads the Docker API through it (asyla #1844).
 SERVING_HOST="d06"
-REPLICA_SERVICES="loki prometheus prometheus-trends prometheus-ingest alertmanager pushgateway docker-state-exporter blackbox-exporter cadvisor"
+REPLICA_SERVICES="loki prometheus prometheus-trends prometheus-ingest alertmanager pushgateway docker-ro-proxy docker-state-exporter blackbox-exporter cadvisor"
+# docker-ro-proxy runs as nobody with the group that owns this host's Docker socket (compose.yml,
+# docker-ro-proxy; theOrg DEPLOY.md at 08ae3c6: `stat -c %g /var/run/docker.sock`). Read at every
+# run, so a socket whose group changes is followed at the next deploy; compose refuses to run
+# without it, so a host with no socket stops there.
+DOCKER_SOCKET_GID="$(stat -c %g /var/run/docker.sock 2>/dev/null || true)"
 
 # The services that read OpenBao in-process through the single-use wrapped token in the variable
 # token_var names. Each starts only when its token is here: started without one, it serves nothing
@@ -214,7 +220,7 @@ DELIVERY_WAIT_S="${OBSERVABILITY_DELIVERY_WAIT_S:-180}"
 export DOCKER_DL OBSERVABILITY_ROOT OBSERVABILITY_TAG PROMETHEUS_EXTERNAL_URL STACK_HOST ALERTMANAGER_EXTERNAL_URL \
   ALERT_PROJECTS CHRONICLE_VECTOR_ADDRESS COMPOSE_PROJECT_NAME \
   OPENBAO_ADDR ALERT_EMAIL_TO ALERT_WATCHDOG_PING HOME_ASSISTANT_URL LOKI_GATEWAY_ACCOUNTS \
-  PROMETHEUS_WRITE_GATEWAY_ACCOUNTS PUSHGATEWAY_GATEWAY_ACCOUNTS
+  PROMETHEUS_WRITE_GATEWAY_ACCOUNTS PUSHGATEWAY_GATEWAY_ACCOUNTS DOCKER_SOCKET_GID
 
 info() { echo "[INFO] $*"; }
 warn() { echo "[WARN] $*" >&2; }
@@ -518,7 +524,10 @@ own_dirs() {
 # every external network a started service joins: prometheus joins ingest and push). Each is made
 # internal (no egress); one that exists but is not internal is refused, as compose would use it as
 # it is. internal-access hosts/d06/networks.txt makes observability-loki-edge the same way.
-NETWORKS="observability-loki-edge observability-ingest observability-push"
+# docker-ro (asyla #1844), where docker-ro-proxy serves the Docker API to the readers whose labels
+# allow it: this stack's docker-state-exporter and Vector, and communications' Vector, which joins
+# it as external, so it is made here before communications' deploy needs it.
+NETWORKS="observability-loki-edge observability-ingest observability-push docker-ro"
 ensure_networks() {
   local net got
   for net in $NETWORKS; do

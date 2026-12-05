@@ -1579,6 +1579,10 @@ WANT_NETS = {
     "prometheus": {"observability-net": [], "ingest": [], "push": []},
     "prometheus-ingest": {"ingest": []},
     "pushgateway": {"push": []},
+    # The read-only Docker proxy and its two readers here (asyla #1844).
+    "docker-ro-proxy": {"docker-ro": []},
+    "vector": {"observability-net": [], "docker-ro": []},
+    "docker-state-exporter": {"observability-net": [], "docker-ro": []},
 }
 # The external networks: compose key, Docker name, who joins it.
 WANT_EXTERNAL = {
@@ -1586,6 +1590,8 @@ WANT_EXTERNAL = {
     "loki-edge": ("observability-loki-edge", ["loki-gateway", "prometheus-write-gateway", "pushgateway-gateway"]),
     "ingest": ("observability-ingest", ["prometheus", "prometheus-ingest", "prometheus-write-gateway"]),
     "push": ("observability-push", ["prometheus", "pushgateway", "pushgateway-gateway"]),
+    # communications' Vector joins it too, from its own compose.yml (asyla #1844).
+    "docker-ro": ("docker-ro", ["docker-ro-proxy", "docker-state-exporter", "vector"]),
 }
 
 
@@ -1649,7 +1655,7 @@ def gateways_cases() -> list[bool]:
                      all(services.get(s) == n for s, n in WANT_NETS.items())
                      and all(n == {"observability-net": []} for s, n in services.items() if s not in WANT_NETS),
                      repr({s: n for s, n in services.items() if n != {"observability-net": []}})))
-    out.append(check("networks: observability-net is the stack's own bridge; the other three are external",
+    out.append(check("networks: observability-net is the stack's own bridge; the others are external",
                      sorted(top) == sorted(["observability-net", *WANT_EXTERNAL])
                      and top["observability-net"] == ["driver: bridge"], repr(top)))
     for key, (name, joiners) in WANT_EXTERNAL.items():
@@ -1671,7 +1677,7 @@ def gateways_cases() -> list[bool]:
     up_body = [ln.strip() for ln in up_fn.splitlines()[1:] if ln.strip() and not ln.strip().startswith(("local ", "#"))]
     restart_arm = sh.split("\n    restart)", 1)[1].split(";;", 1)[0] if "\n    restart)" in sh else ""
     out += [
-        check("networks: observability.sh NETWORKS are compose.yml's three external names",
+        check("networks: observability.sh NETWORKS are compose.yml's external names",
               sorted(nw) == sorted(n for n, _ in WANT_EXTERNAL.values()), repr(nw)),
         check("networks: ensure_networks makes each missing one --internal and refuses one that is not internal",
               'for net in $NETWORKS; do' in fn and 'docker network inspect "$net" >/dev/null' in fn
