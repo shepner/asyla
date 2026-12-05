@@ -1579,6 +1579,10 @@ WANT_NETS = {
     "prometheus": {"observability-net": [], "ingest": [], "push": []},
     "prometheus-ingest": {"ingest": []},
     "pushgateway": {"push": []},
+    # The read-only Docker proxy and its two readers here (asyla #1844).
+    "docker-ro-proxy": {"docker-ro": []},
+    "vector": {"observability-net": [], "docker-ro": []},
+    "docker-state-exporter": {"observability-net": [], "docker-ro": []},
 }
 # The external networks: compose key, Docker name, who joins it.
 WANT_EXTERNAL = {
@@ -1586,6 +1590,8 @@ WANT_EXTERNAL = {
     "loki-edge": ("observability-loki-edge", ["loki-gateway", "prometheus-write-gateway", "pushgateway-gateway"]),
     "ingest": ("observability-ingest", ["prometheus", "prometheus-ingest", "prometheus-write-gateway"]),
     "push": ("observability-push", ["prometheus", "pushgateway", "pushgateway-gateway"]),
+    # communications' Vector joins it too, from its own compose.yml (asyla #1844).
+    "docker-ro": ("docker-ro", ["docker-ro-proxy", "docker-state-exporter", "vector"]),
 }
 
 
@@ -1649,7 +1655,7 @@ def gateways_cases() -> list[bool]:
                      all(services.get(s) == n for s, n in WANT_NETS.items())
                      and all(n == {"observability-net": []} for s, n in services.items() if s not in WANT_NETS),
                      repr({s: n for s, n in services.items() if n != {"observability-net": []}})))
-    out.append(check("networks: observability-net is the stack's own bridge; the other three are external",
+    out.append(check("networks: observability-net is the stack's own bridge; the others are external",
                      sorted(top) == sorted(["observability-net", *WANT_EXTERNAL])
                      and top["observability-net"] == ["driver: bridge"], repr(top)))
     for key, (name, joiners) in WANT_EXTERNAL.items():
@@ -1671,7 +1677,7 @@ def gateways_cases() -> list[bool]:
     up_body = [ln.strip() for ln in up_fn.splitlines()[1:] if ln.strip() and not ln.strip().startswith(("local ", "#"))]
     restart_arm = sh.split("\n    restart)", 1)[1].split(";;", 1)[0] if "\n    restart)" in sh else ""
     out += [
-        check("networks: observability.sh NETWORKS are compose.yml's three external names",
+        check("networks: observability.sh NETWORKS are compose.yml's external names",
               sorted(nw) == sorted(n for n, _ in WANT_EXTERNAL.values()), repr(nw)),
         check("networks: ensure_networks makes each missing one --internal and refuses one that is not internal",
               'for net in $NETWORKS; do' in fn and 'docker network inspect "$net" >/dev/null' in fn
@@ -1947,6 +1953,50 @@ def alert_test_cases() -> list[bool]:
     out.append(check("alert-test: a name not in ALERT_PROJECTS is refused, naming the entries, before any contact",
                      rc == 1 and "ALERT_TEST_PROJECT 'nope' is not in ALERT_PROJECTS (asyla=170 theOrg=169)" in se
                      and calls == [], f"rc={rc} err={se!r} calls={calls}"))
+    return out
+
+
+def vector_logs_cases() -> list[bool]:
+    """verify's Vector check, run offline: observability.sh's own vector_lines and check_vector_logs
+    in a local bash, docker a stand-in that keeps the URL vector-1's wget asks and answers 3 lines.
+    The query's window starts at vector-1's start (asyla #1844): a vector-1 started 42.5 s ago is
+    asked for about 41 s, not the old fixed 10 minutes; with no start time it is 10 minutes, said so."""
+    import re
+    import time
+    import urllib.parse
+    sh = (dr.HERE / "observability.sh").read_text()
+    funcs = "\n".join(shell_function(sh, n) for n in ("vector_lines", "check_vector_logs"))
+    stubs = r'''
+VERIFY_WAIT_S=0
+info() { echo "[INFO] $*"; }
+sleep() { :; }
+started_at() { [ "$1" = vector-1 ] && [ -n "${SINCE:-}" ] && echo "$SINCE"; }
+docker() { printf '%s\n' "$*" >> "$STUB/docker"; echo '{"data":{"result":[{"value":[0,"3"]}]}}'; }
+'''
+
+    def run(since: str) -> tuple[int, str, list[str]]:
+        with tempfile.TemporaryDirectory() as stub:
+            p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{funcs}\n{stubs}\ncheck_vector_logs"],
+                         env={"PATH": os.environ["PATH"], "STUB": stub, "SINCE": since},
+                         capture_output=True, text=True, timeout=60)
+            calls = Path(stub, "docker").read_text().splitlines() if Path(stub, "docker").exists() else []
+        return p.returncode, p.stdout + p.stderr, [urllib.parse.unquote(c) for c in calls]
+
+    out = []
+    rc, so, calls = run("%.3f" % (time.time() - 42.5))
+    got = [int(m) for c in calls for m in re.findall(r'\{forwarder="vector-observability"\}\[(\d+)s\]', c)]
+    out.append(check("vector check: the query window follows vector-1's start (about 41 s, not 10 minutes)",
+                     rc == 0 and len(got) == 1 and 39 <= got[0] <= 43
+                     and f"3 lines in Loki from this stack's containers in the {got[0]} s since vector-1 started" in so,
+                     repr((rc, so, calls))))
+    rc, so, calls = run("%.3f" % (time.time() - 30 * 86400))
+    out.append(check("vector check: a vector-1 that started 30 days ago is asked for 10 minutes, not 30 days",
+                     rc == 0 and len(calls) == 1 and "[600s]" in calls[0]
+                     and "in the last 10 minutes (vector-1 started before them)" in so, repr((rc, so, calls))))
+    rc, so, calls = run("")
+    out.append(check("vector check: with no start time for vector-1 the window is the last 10 minutes, and it says so",
+                     rc == 0 and any("[600s]" in c for c in calls)
+                     and "in the last 10 minutes (no start time for vector-1" in so, repr((rc, so, calls))))
     return out
 
 
@@ -2886,6 +2936,7 @@ results = [
     d06_spec_case(),
     *relay_records_cases(),
     *alert_test_cases(),
+    *vector_logs_cases(),
     *data_dirs_cases(),
     *gateway_check_cases(),
     *service_state_cases(),

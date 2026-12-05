@@ -50,14 +50,17 @@ PY
 # PINS_1126 is the rule's content from 2026-11-26 on; d05's pin of 2026-12-01 is the fourth, in the
 # rule since 2026-12-03 with the hostid releases (KEEP_1203). The fifth is d06's emporia-collector
 # (asyla #1811), in the rule since 2026-12-04 (KEEP_1204). The sixth is d06's scrape-proxy and
-# loki-gateway, one commit (asyla #1835).
+# loki-gateway, one commit (asyla #1835), in the rule since 2026-12-05 (KEEP_1205). The seventh is
+# d06's communications vector (asyla #1844).
 PINS_1126='aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51'
 PINS_1203="$PINS_1126|10b25f3905dd3240cf9651773a17b8d41eb29adb"
 KEEP_1203="($PINS_1203"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 PINS_1204="$PINS_1203|19012224e30a1cfa1b53fc42c1d21d95f23e07cf"
 KEEP_1204="($PINS_1204"'|hostid-[0-9]{8}(\.[0-9]+)?)'
-PROXY_PIN=40afd21b0975e66b9ed69ca3b35c682a77c776db
-PINS="$PINS_1204|$PROXY_PIN"
+PINS_1205="$PINS_1204|40afd21b0975e66b9ed69ca3b35c682a77c776db"
+KEEP_1205="($PINS_1205"'|hostid-[0-9]{8}(\.[0-9]+)?)'
+VECTOR_PIN=696e15527e0dedc6d58f405b920f9382d351e170
+PINS="$PINS_1205|$VECTOR_PIN"
 KEEP="($PINS"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 cat > "$T/sqlite_stub.py" <<'PY'
 import sqlite3, sys
@@ -190,19 +193,19 @@ run_gitea 1 0 verify
 check "verify prints the three cleanup rules and the cron keys, no warning" \
   '[ "$RC" -eq 0 ] && grep -qF "1|theOrg|1|container|0|7|'"'\$KEEP'|''"'" <<<"$OUT" && grep -qF "2|asyla|1|container|0|7|" <<<"$OUT" && grep -qF "3|personal|1|container|0|7|" <<<"$OUT" && grep -qF "Cleanup rules for theOrg, asyla, personal as in the README" <<<"$OUT" && grep -qF "[INFO] app.ini [cron.cleanup_packages]: RUN_AT_START = false, SCHEDULE = 10 3 * * * as in the README" <<<"$OUT" && ! grep -q "WARN" <<<"$OUT"'
 
-# 7a. The change-over (asyla #1835): theOrg's rule is still the one of 2026-12-04, without d06's
-#     scrape-proxy and loki-gateway. verify warns for theOrg only, prints the pattern to set, and
-#     still exits 0.
-make_db "update package_cleanup_rule set keep_pattern = '$KEEP_1204' where id = 1;"
+# 7a. The change-over (asyla #1844): theOrg's rule is still the one of 2026-12-05, without d06's
+#     communications vector. verify warns for theOrg only, prints the pattern to set, and still
+#     exits 0.
+make_db "update package_cleanup_rule set keep_pattern = '$KEEP_1205' where id = 1;"
 run_gitea 1 0 verify
 check "verify warns for theOrg until its rule has the new pattern, exit 0" \
   '[ "$RC" -eq 0 ] && grep -qE "^\[WARN\] No enabled .* for: theOrg \(README" <<<"$OUT" && grep -qF "[WARN] theOrg'"'"'s keep pattern in the README: $KEEP" <<<"$OUT" && ! grep -q "Cleanup rules for .* as in the README" <<<"$OUT"'
 
 # 7b. Drift too: every pin but no hostid, the pins of 2026-11-26 alone and with hostid, the rule of
-#     2026-12-03, hostid alone (the pins lost), no pattern at all, and the right alternatives in
+#     2026-12-03 and of 2026-12-04, hostid alone (the pins lost), no pattern at all, and the right alternatives in
 #     another order (the new pin typed before the last parenthesis): verify compares the text.
 for p in "($PINS)" "($PINS_1126)" "($PINS_1126"'|hostid-[0-9]{8}(\.[0-9]+)?)' "$KEEP_1203" \
-  'hostid-[0-9]{8}(\.[0-9]+)?' '' "${KEEP_1204%)}|$PROXY_PIN)"; do
+  "$KEEP_1204" 'hostid-[0-9]{8}(\.[0-9]+)?' '' "${KEEP_1205%)}|$VECTOR_PIN)"; do
   make_db "update package_cleanup_rule set keep_pattern = '$p' where id = 1;"
   run_gitea 1 0 verify
   check "verify warns for theOrg with keep pattern '$p', exit 0" \
@@ -221,7 +224,7 @@ OUT="$(python3 - "$REPO/d04/apps/gitea/README.md" "$KEEP" "${PINS//|/ }" <<'PY' 
 import re, sys
 readme, keep, pins = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2], sys.argv[3].split()
 assert f"```text\n{keep}\n```" in readme, "README's keep pattern differs"
-assert len(pins) == 6, pins
+assert len(pins) == 7, pins
 rx = re.compile(r"(?i)\A%s\Z" % keep)   # Python's \Z is Go's \z
 for tag in pins + ["hostid-20261202", "hostid-20261202.2", "hostid-20261202.10"]:
     assert rx.search(tag), f"not kept: {tag}"
