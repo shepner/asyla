@@ -42,7 +42,6 @@ dr.http_get = _no_contact
 TAG = "f7579118fdac5d90101a5ec6698200ae2c9d836f"
 REV = "a" * 40   # a stand-in revision
 OBS_TOKENS = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN",
-              "PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN",
               "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN"]
 PULL = "stand-in-pull"
 HUB_STAND_IN = "stand-in-hub"
@@ -73,7 +72,8 @@ SPEC = {"host": "d06", "apps_tree": "d06",
                  "start_env_optional": list(OBS_TOKENS)}]}
 SCRIPT = "~/scripts/d06/apps/observability/observability.sh"
 HOLDERS = {s: f"spiffe://theorg.asyla.org/d06/observability/{s}"
-           for s in ("loki-gateway", "emporia-collector", "scrape-proxy")}   # HOLDERS' order
+           for s in ("loki-gateway", "prometheus-write-gateway",
+                     "emporia-collector", "scrape-proxy")}   # HOLDERS' order
 IMAGE_ID = "sha256:" + "5" * 64   # the stand-in d06's `image-id` answers with, for each holder
 
 
@@ -573,7 +573,7 @@ def main_cases() -> list[bool]:
     try:
         rc, printed = quiet(lambda: with_pull_env(lambda: dr.main(["--dry-run"])))
         out.append(check("dry run: the plan has each pin, each holder and both of its d05 steps, with a failure's end",
-                         len(pin) == len(HOLDERS) and all(p in printed for p in pin) and all(
+                         len(pin) == len({holder_repo(s) for s in HOLDERS}) and all(p in printed for p in pin) and all(
                              f"4. d06: {SCRIPT} image-id {s}:" in printed
                              and f"   d05: {D05} add {i} I (no token; at most 285 s); a failure: exit 1, nothing minted" in printed
                              and f"8. d05: {D05} only {i} I (no token; at most 90 s), after a verify that passed; "
@@ -605,8 +605,9 @@ def main_cases() -> list[bool]:
                          rc == 0 and seen.get("verify") == ("d06", f"OBSERVABILITY_REVISION={REV} {SCRIPT} verify")
                          and "verifies" in printed and REV in printed,
                          repr((rc, seen.get("verify"), printed))))
-        pinned = "".join(f" (observability-{s} pinned at {dr.pin_commit(p)[:12]})"
-                         for s, p in zip(sorted(HOLDERS), pin, strict=True))
+        # One per pin, not per holder: holders that share an image (the gateways) share its pin.
+        pinned = "".join(f" ({r} pinned at {dr.pin_commit(p)[:12]})"
+                         for r, p in zip(sorted({holder_repo(s) for s in HOLDERS}), pin, strict=True))
         out.append(check("run: the last line counts the identities and the holders and has each pin's commit",
                          f"observability started on d06 with {len(OBS_TOKENS)} vault identities and {len(HOLDERS)} SPIFFE "
                          f"holder(s) at theOrg observability {REV}{pinned}, and verifies"
@@ -2132,18 +2133,20 @@ def service_state_cases() -> list[bool]:
     """observability.sh's own service_state, run offline with docker a fake on PATH: a missing
     container (an empty line on stdout, then exit 1) is exactly "missing", a running one is its
     state (verify failed on d06 when "missing" came out as "\\nmissing"); and check_gateway with the
-    real service_state checks a running prometheus-write-gateway (/ready 200) and skips a missing one."""
+    real service_state checks a running prometheus-write-gateway (/ready 200, and /healthz 200 as it is a SPIFFE holder)
+    and skips a missing one."""
     sh = (dr.HERE / "observability.sh").read_text()
     funcs = shell_function(sh, "service_state") + "\n" + gateway_functions(sh)
 
-    def run(call: str, running: str, ready: str = "200", write: str = "401") -> tuple[int, str, str, list[str]]:
+    def run(call: str, running: str, ready: str = "200", write: str = "401",
+            healthz: str = "200") -> tuple[int, str, str, list[str]]:
         with tempfile.TemporaryDirectory() as stub:
             fake = Path(stub, "bin", "docker")
             fake.parent.mkdir()
             fake.write_text(FAKE_DOCKER_INSPECT)
             fake.chmod(0o755)
             env = {"PATH": f"{fake.parent}:{os.environ['PATH']}", "STUB": stub, "STUB_RUNNING": running,
-                   "STUB_READY": ready, "STUB_WRITE": write}
+                   "STUB_READY": ready, "STUB_WRITE": write, "STUB_HEALTHZ": healthz}
             p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{funcs}\ninfo() {{ echo \"[INFO] $*\"; }}\n{call}"],
                          env=env, capture_output=True, text=True, timeout=60)
             calls = Path(stub, "docker").read_text().splitlines() if Path(stub, "docker").exists() else []
@@ -2151,7 +2154,8 @@ def service_state_cases() -> list[bool]:
 
     gw = "prometheus-write-gateway"
     wget = "exec vector-1 wget -S -O /dev/null -T 10 -t 1"
-    want = [f"{wget} http://{gw}:3100/ready", f"{wget} --method=POST --body-data= http://{gw}:3100/api/v1/write"]
+    want = [f"{wget} http://{gw}:3100/ready", *([f"{wget} http://{gw}:3100/healthz"] if gw in HOLDERS else []),
+            f"{wget} --method=POST --body-data= http://{gw}:3100/api/v1/write"]
     out = []
     rc, so, se, _ = run("service_state prometheus-ingest", gw)
     out.append(check("service_state: a missing container (empty line, then exit 1) is exactly missing",
@@ -2160,8 +2164,10 @@ def service_state_cases() -> list[bool]:
     out.append(check("service_state: a running container is its state, running healthy",
                      rc == 0 and so == "running healthy\n", f"rc={rc} out={so!r} err={se!r}"))
     rc, so, se, calls = run("check_gateway", f"{gw} prometheus-ingest")
-    out.append(check("service_state: check_gateway with prometheus-write-gateway running wants /ready 200 and passes",
+    out.append(check("service_state: check_gateway with prometheus-write-gateway running wants /ready 200 (and a "
+                     "holder's /healthz 200) and passes",
                      rc == 0 and f"{gw}: /ready 200 with no account" in so
+                     and (gw not in HOLDERS or f"{gw}: /healthz 200 with no account" in so)
                      and calls == want, f"rc={rc} out={so!r} err={se!r} calls={calls}"))
     rc, so, se, calls = run("check_gateway", "")
     out.append(check("service_state: check_gateway with no gateway container checks nothing and passes",
@@ -2436,11 +2442,13 @@ HOLDER_READS = {
         ("openbao_login", "1", ("0", ""), 9090, "sum", 'scrape_proxy_openbao_login_current{job="scrape-proxy",mode="spiffe"}'),
         ("home_assistant_up", "1", ("0", ""), 9107, "", 'up{job="asyla-home-assistant"}')),
     "loki-gateway": (),   # no Prometheus scrapes it; check_gateway asks it itself (gateway_check_cases)
+    "prometheus-write-gateway": (),   # as loki-gateway
 }
 # Each holder's health check, which asks its /healthz. loki-gateway's is the program's own, which asks it when it
 # signs in by SPIFFE (theOrg loki-gateway/main.go at 40afd21, healthcheck).
 HOLDER_HEALTH = {"emporia-collector": "http://127.0.0.1:9108/healthz'", "scrape-proxy": "http://127.0.0.1:9119/healthz'",
-                 "loki-gateway": '["CMD", "/loki-gateway", "healthcheck"]'}
+                 "loki-gateway": '["CMD", "/loki-gateway", "healthcheck"]',
+                 "prometheus-write-gateway": '["CMD", "/loki-gateway", "healthcheck"]'}
 PROMETHEUS_AT = {9090: "prometheus-1", 9107: "prometheus-trends-1"}   # the container whose start counts too
 
 # do_verify's contacts, stubbed: $EXPECTED are the services, all healthy but those in $BAD, which are in
@@ -2604,7 +2612,16 @@ def spiffe_cases() -> list[bool]:
         """The images on the host without those of the services SVCS."""
         return {r: i for r, i in here.items() if r not in {real[s] for s in svcs}}
 
-    some = [(s, [s]) for s in holders] + [("every holder", holders)]   # each alone, then all together
+    # The holders of each image alone (the gateways share loki-gateway's pin, so its image goes missing for all of
+    # them), then all together.
+    shared = {}
+    for s in holders:
+        shared.setdefault(pin[s], []).append(s)
+    some = [(" and ".join(svcs), svcs) for svcs in shared.values()] + [("every holder", holders)]
+
+    def images_of(svcs: list[str]) -> list[str]:
+        """The images of the holders SVCS, each once, in SPIFFE_HOLDERS' order."""
+        return list(dict.fromkeys(pin[s] for s in svcs))
 
     # images: a pinned one only when it is absent; every `latest` one each time.
     latest = sorted({r for s, r in real.items() if r.startswith(f"{registry}/theorg/") and s not in holders})
@@ -2612,7 +2629,7 @@ def spiffe_cases() -> list[bool]:
         rc, so, se, calls, _ = run("images", images=without(*absent))
         pulled = sorted(c.removeprefix("pull --quiet ") for c in calls if c.startswith("pull "))
         out.append(check(f"spiffe images: of the pinned images only an absent one is pulled ({who}); each latest one is; "
-                         "all are listed", rc == 0 and pulled == sorted([*latest, *(pin[s] for s in absent)])
+                         "all are listed", rc == 0 and pulled == sorted([*latest, *images_of(absent)])
                          and so.split() == sorted(set(real.values())), repr((rc, pulled, so, se))))
 
     # digests: REF as compose.yml has it, with the digests of its own repository only.
@@ -2699,10 +2716,12 @@ def spiffe_cases() -> list[bool]:
                 ("no pull token: nothing is pulled", {}, "", [], holder_ups(svcs))):
             rc, so, se, calls, _ = run("up", images=without(*svcs), pull=pull, **up_env, **env)
             out.append(check(f"spiffe up: no wrapped token and only the image of {who} missing: {name}",
-                             rc == 0 and pulls(calls) == [f"pull --quiet {pin[s]}" for s in want_pulls]
+                             rc == 0 and pulls(calls) == [f"pull --quiet {r}" for r in images_of(want_pulls)]
                              and starts(calls) == [first_up(), *want_ups]
                              and [s for s in holders if f"[WARN] pulling {pin[s]} failed" in se]
-                             == (svcs if "FAIL_CALLS" in env else []), repr((rc, pulls(calls), starts(calls), se))))
+                             == (svcs if "FAIL_CALLS" in env else [])
+                             and se.count("[WARN] pulling ") == (len(images_of(svcs)) if "FAIL_CALLS" in env else 0),
+                             repr((rc, pulls(calls), starts(calls), se))))
         rc, so, se, calls, _ = run("restart", images=without(*svcs), **every)   # `down` would remove a running holder
         out.append(check(f"spiffe restart: the image of {who} missing: refused before down, and named",
                          rc == 1 and [s for s in holders if pin[s] in se] == svcs and "not taking the stack down" in se
@@ -2894,9 +2913,9 @@ results = [
           == ["--identity", "component=a,env=A_T,kv=secret/hubs/asyla/r1,kv=secret/v2/x/y"]),
     stops("identities: one with no record stops (take its line out instead)", "no KV record",
           lambda: dr.identity_args([("a", "A_T", [])])),
-    check("identities: the list is alert-relay, prometheus-write-gateway, pushgateway-gateway",
+    check("identities: the list is alert-relay, pushgateway-gateway",
           [(c, e) for c, e, _ in dr.IDENTITIES] == list(zip(
-              ["alert-relay", "prometheus-write-gateway", "pushgateway-gateway"], OBS_TOKENS, strict=True))),
+              ["alert-relay", "pushgateway-gateway"], OBS_TOKENS, strict=True))),
     *gateway_cases(),
     *gateways_cases(),
     check("identities: every record is a plain name or an own/ path under the hub's KV, or a full secret/ "
@@ -2905,7 +2924,7 @@ results = [
               and all(s and s not in (".", "..") for s in r.split("/"))
               for _, _, rs in dr.IDENTITIES for r in rs)),
     stops("spec: an identity whose variable build_host would not send stops", "start_env_optional lacks",
-          lambda: dr.check_spec({**SPEC, "app": [{**SPEC["app"][0], "start_env_optional": OBS_TOKENS[:2]}]},
+          lambda: dr.check_spec({**SPEC, "app": [{**SPEC["app"][0], "start_env_optional": OBS_TOKENS[:-1]}]},
                                 dr.IDENTITIES)),
     stops("spec: two identities with one variable stop", "each component once",
           lambda: dr.check_spec(SPEC, [("a", OBS_TOKENS[0], ["r"]), ("b", OBS_TOKENS[0], ["r"])])),

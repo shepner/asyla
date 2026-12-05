@@ -117,7 +117,7 @@ name = "observability"
 verify = ["verify"]
 restore = false
 pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
-start_env_optional = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN", "PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN", "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN"]
+start_env_optional = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN", "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN"]
 
 # theOrg's communications (d06/apps/communications, theOrg communications DEPLOY.md at beff7c55;
 # its images pinned to that commit, COMMS_TAG in communications.sh). The theorg-registry pull token

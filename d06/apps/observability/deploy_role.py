@@ -204,6 +204,7 @@ VERIFY_TIMEOUT = 1800   # s: verify waits up to VERIFY_WAIT_S (300 s) per wait, 
 # loki-gateway first: in a heal they share HEAL_BUDGET, and it matters most.
 HOLDERS = [
     ("loki-gateway", "spiffe://theorg.asyla.org/d06/observability/loki-gateway"),
+    ("prometheus-write-gateway", "spiffe://theorg.asyla.org/d06/observability/prometheus-write-gateway"),
     ("emporia-collector", "spiffe://theorg.asyla.org/d06/observability/emporia-collector"),
     ("scrape-proxy", "spiffe://theorg.asyla.org/d06/observability/scrape-proxy"),
 ]
@@ -250,9 +251,6 @@ IDENTITIES = [
     # [clients.<name>] of the file beside this one, so the two never drift. Each is created by
     # loki_accounts.py first, and each gateway needs its own component in the token role, else the
     # mint stops the deploy. loki-gateway itself (Loki's accounts) is in HOLDERS.
-    ("prometheus-write-gateway", "PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN",
-     [f"own/prometheus-write-clients/{name}"
-      for name in loki_client_names(HERE / "prometheus-write-clients.toml")]),
     ("pushgateway-gateway", "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN",
      [f"own/pushgateway-clients/{name}" for name in loki_client_names(HERE / "pushgateway-clients.toml")]),
 ]

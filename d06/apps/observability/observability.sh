@@ -86,7 +86,7 @@ REPLICA_SERVICES="loki prometheus prometheus-trends prometheus-ingest alertmanag
 # (a gateway would have no account), so `up --wait` would fail or the service would sit idle.
 # Without its token a service is left as it is, running or not. Not SPIFFE_HOLDERS (below):
 # they read OpenBao too, but by their SPIFFE identity.
-VAULT_READERS="alert-relay prometheus-write-gateway pushgateway-gateway"
+VAULT_READERS="alert-relay pushgateway-gateway"
 
 # The services that read OpenBao by their SPIFFE identity, with an image pinned by digest (as
 # deploy_role.py HOLDERS). Nothing else in the stack needs one, and `deploy_role.py --installed`,
@@ -95,7 +95,7 @@ VAULT_READERS="alert-relay prometheus-write-gateway pushgateway-gateway"
 # and `verify` with OBSERVABILITY_HEAL=1 in the environment, which deploy_role.py sets with
 # --installed, only warns about one; without it, verify fails as for any other service.
 # loki-gateway first: the others are started after it, and what they wait for does not delay it.
-SPIFFE_HOLDERS="loki-gateway emporia-collector scrape-proxy"
+SPIFFE_HOLDERS="loki-gateway prometheus-write-gateway emporia-collector scrape-proxy"
 
 # loki-gateway's accounts (theOrg's LOKI_GATEWAY_ACCOUNTS format: name:push or name:query,
 # comma-separated), in loki-clients.toml's order (name order, as theOrg's `loki_clients.py
@@ -257,7 +257,6 @@ is_heal() {
 token_var() {
   case "$1" in
     alert-relay) echo ALERT_RELAY_OPENBAO_WRAPPED_TOKEN ;;
-    prometheus-write-gateway) echo PROMETHEUS_WRITE_GATEWAY_OPENBAO_WRAPPED_TOKEN ;;
     pushgateway-gateway) echo PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN ;;
     *) return 1 ;;
   esac
@@ -358,12 +357,14 @@ print(json.load(sys.stdin)["services"].get(sys.argv[1], {}).get("image", ""))' "
 }
 
 # The holders' images (SPIFFE_HOLDERS) that are not on this host, space-separated (empty when none
-# is). Empty on a replica too: it starts no holder.
+# is), each once: holders may share one (the gateways run loki-gateway's pin), and images_ready pulls
+# each listed. Empty on a replica too: it starts no holder.
 missing_holder_images() {
   local svc ref out=""
   is_replica && return 0
   for svc in $SPIFFE_HOLDERS; do
     ref="$(service_image "$svc")" || return
+    if [[ " $out " == *" $ref "* ]]; then continue; fi
     docker image inspect "$ref" >/dev/null 2>&1 || out="$out $ref"
   done
   echo "${out# }"
