@@ -11,13 +11,16 @@ theOrg's own deploy does not target d06.
   no cloudflared, `container_name` dropped except vector's (theOrg's `vector-http.toml` excludes
   `communications-vector-1` by name), the network named `communications_net` (internal-access
   `hosts/d06` joins it), data in bind mounts instead of named volumes, and only `127.0.0.1` ports
-  but the mail relay's SMTP port, which is on d06's LAN address (below, Mail relay).
+  but the mail relay's SMTP port, which is on d06's LAN address (below, Mail relay). With theOrg's
+  `compose.docker-ro-proxy.yml` at 696e155 folded in: vector mounts no Docker socket and reads the
+  Docker API through observability's `docker-ro-proxy-1` (below, Docker API through the read-only proxy).
 - `communications.sh`: `up`, `down`, `restart`, `backup`, `restore`, `verify`, `update`, `pull`,
   `images`, `logs`, `relay-status`; switches combine (`backup update up verify`). `up` starts in
   DEPLOY.md's order: nats, nats-exporter, comms-postgres, chat-api, webhook-to-mq-vikunja, vector,
   then the mail relay with no wait. vector starts only
-  when observability's network (`observability_observability-net`) exists; otherwise `up` warns
-  and the stack's logs and chronicle episodes are lost until it is started again. `import PATH`
+  when observability's networks `observability_observability-net` and `docker-ro` both exist;
+  otherwise `up` warns (for `docker-ro`: deploy observability first) and the stack's logs and
+  chronicle episodes are lost until it is started again. `import PATH`
   stands alone (C4: another host's backup into the mirror; below, Import), as does `relay-arm`
   (the heal's wrapping token on stdin; below, Mail relay).
 - `theorg-v2-root.crt`: step-ca's public root, which `up` places for the mail relay.
@@ -31,7 +34,9 @@ theOrg's own deploy does not target d06.
 
 - Compose project `communications`, so containers are `communications-<service>-1`. Network
   `communications_net`; vector is also on `observability_observability-net`, where Loki is
-  `loki:3100` (plain HTTP). Chronicle episodes go to `10.0.0.150:6000` (memory-system, off the host).
+  `loki:3100` (plain HTTP), and on `docker-ro` (internal, made by observability), where it reaches
+  the Docker API at `tcp://docker-ro-proxy-1:2375` (`DOCKER_HOST`). It mounts no Docker socket.
+  Chronicle episodes go to `10.0.0.150:6000` (memory-system, off the host).
 - webhook-to-mq-vikunja alone also joins ticketing's network (`ticketing_net`, external: ticketing's
   compose owns it, nothing here creates it; `COMMS_TICKETING_NET` names another for a lab), with the
   alias `webhook-to-mq-vikunja`, so Vikunja posts to `http://webhook-to-mq-vikunja:9092/webhook/vikunja`.
@@ -48,7 +53,8 @@ theOrg's own deploy does not target d06.
 
 ## Images and the tag pin
 
-`gitea.asyla.org/theorg/communications-{nats,chat-api,webhook-to-mq,vector,backup}`, all at one tag:
+`gitea.asyla.org/theorg/communications-{nats,chat-api,webhook-to-mq,backup}`, all at one tag
+(vector has its own, below):
 `COMMS_TAG` in `communications.sh`, `beff7c55c9880facd23a1c289f667de5c1692795-20261126`: the same
 `beff7c55` commit, republished as a dated tag after the registry lost the bare-sha tag (asyla #1372,
 theOrg #1373, publish-images run 28646). Unlike ticketing this does not follow `latest`: the hand-off names a commit. Pin another
@@ -57,6 +63,13 @@ environment, then `communications.sh backup update up verify`. Third-party image
 `natsio/prometheus-nats-exporter:0.20.2` by version, and `postgres:16-bookworm` by the digest of
 its multi-arch index (16.15, read with `docker buildx imagetools inspect` on 2026-11-10; to move
 it, read the index digest the same way and change `compose.yml`).
+
+vector is at its own tag, `COMMS_VECTOR_TAG` in `communications.sh`,
+`696e15527e0dedc6d58f405b920f9382d351e170` (theOrg 696e155, Vector 0.56), whose vector reads the
+Docker API through the read-only proxy (asyla #1844). Never one before 696e155 behind the proxy:
+Vector 0.40 never reopened its events stream after the proxy restarted. Pin another by hand with
+`COMMS_VECTOR_TAG_OVERRIDE`. d04's Gitea keep pattern names 696e155, so Gitea keeps the image
+(`d04/apps/gitea/gitea.sh`; the operator saves the same pattern in Gitea's web page).
 
 Pulls never log in and never write a credential: they run under a throwaway `DOCKER_CONFIG` whose
 `config.json` names only the helper beside the script, which hands Docker the `theorg-registry`
@@ -268,11 +281,34 @@ at `aa1af97a` (theOrg #1097, design v3).
   sends through d06 (#1097 step 7). The `mail-relay.asyla.org` CNAME to d06 is set through the
   Pi-hole pipeline.
 
+## Docker API through the read-only proxy (asyla #1844)
+
+vector reads the Docker API through observability's `docker-ro-proxy-1` on `docker-ro`, not the
+socket (theOrg #1824; theOrg communications `DEPLOY.md` at 696e155, "Volumes"). Its label
+`socket-proxy.allow.get` lets it GET `/containers/json`, `/containers/<id>/json`,
+`/containers/<id>/logs` and `/events`, and nothing else. It starts only once `GET /containers/json`
+answers through the proxy, logging "waiting for the Docker API" until then. It is not scraped, so
+that wait shows only in its log and as missing Loki lines (`forwarder="vector-communications"`).
+What the proxy is, why, its limits, the checks (`docker_ro_check.sh`) and the rollout are in the
+observability README:
+[Docker socket behind a read-only proxy](../observability/README.md#docker-socket-behind-a-read-only-proxy-asyla-1844).
+
+Deploy observability first: it makes `docker-ro` and starts the proxy. Without them, `up` starts
+the rest and warns that vector did not start. The deploy command is in the observability README's
+[Rollout](../observability/README.md#rollout).
+
+Back out: [Back out (asyla #1844)](../observability/README.md#back-out-asyla-1844), communications
+before observability. Its commits carry `asyla #1844, communications`; after the revert vector
+mounts the socket again at `COMMS_TAG`.
+
 ## Lab
 
 `COMMS_REGISTRY_OVERRIDE` names locally built images under another prefix and
 `COMMS_OBSERVABILITY_NET` another network; the deploy sets neither. There is no hostname bypass:
 a lab maps `theorg.asyla.org` to its own address (`--add-host`).
+
+The lab (`lab/communications_lab.sh`) is not updated for the read-only proxy. It still mounts the
+Docker socket and makes no `docker-ro` and no proxy, so its vector does not start (`up` warns).
 
 ## Not yet true
 
