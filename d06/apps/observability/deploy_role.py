@@ -205,6 +205,7 @@ VERIFY_TIMEOUT = 1800   # s: verify waits up to VERIFY_WAIT_S (300 s) per wait, 
 HOLDERS = [
     ("loki-gateway", "spiffe://theorg.asyla.org/d06/observability/loki-gateway"),
     ("prometheus-write-gateway", "spiffe://theorg.asyla.org/d06/observability/prometheus-write-gateway"),
+    ("pushgateway-gateway", "spiffe://theorg.asyla.org/d06/observability/pushgateway-gateway"),
     ("emporia-collector", "spiffe://theorg.asyla.org/d06/observability/emporia-collector"),
     ("scrape-proxy", "spiffe://theorg.asyla.org/d06/observability/scrape-proxy"),
 ]
@@ -251,8 +252,6 @@ IDENTITIES = [
     # [clients.<name>] of the file beside this one, so the two never drift. Each is created by
     # loki_accounts.py first, and each gateway needs its own component in the token role, else the
     # mint stops the deploy. loki-gateway itself (Loki's accounts) is in HOLDERS.
-    ("pushgateway-gateway", "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN",
-     [f"own/pushgateway-clients/{name}" for name in loki_client_names(HERE / "pushgateway-clients.toml")]),
 ]
 
 

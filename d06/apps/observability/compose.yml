@@ -319,18 +319,24 @@ services:
   # own token, accounts and prefix. Caddy reaches it on loki-edge as pushgateway-gateway-edge
   # (pushgateway.asyla.org); it reaches the pushgateway on push, and OpenBao on observability-net.
   # Not on a replica: it reads production's OpenBao.
+  # It signs in by its SPIFFE identity as loki-gateway does (asyla #1848; the same pin).
   pushgateway-gateway:
-    image: gitea.asyla.org/theorg/observability-loki-gateway:${OBSERVABILITY_TAG:?}
+    image: gitea.asyla.org/theorg/observability-loki-gateway:40afd21b0975e66b9ed69ca3b35c682a77c776db@sha256:76aa4c92074be819e40760b290cd75729d5c4a365d4b1a9c6dd76e0bbb2ca436
     container_name: pushgateway-gateway-1
     environment:
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
-      OPENBAO_WRAPPED_TOKEN: ${PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN:-}
+      OPENBAO_IDENTITY: spiffe
+      # d05/apps/workload-identity/hostid/spiffe-roles.json, this service's role.
+      OPENBAO_SPIFFE_ROLE: spiffe-observability-pushgateway-gateway
       # name:scope,... in pushgateway-clients.toml's order (observability.sh; a test checks).
       LOKI_GATEWAY_ACCOUNTS: ${PUSHGATEWAY_GATEWAY_ACCOUNTS:?}
       LOKI_CLIENTS_KV_PREFIX: "secret/hubs/asyla/own/pushgateway-clients"
       LOKI_GATEWAY_MODE: "pushgateway"
       LOKI_GATEWAY_TLS: "off"
       LOKI_UPSTREAM: "http://pushgateway:9091"
+    volumes:
+      # The directory, not the socket: the agent replaces api.sock whenever it starts.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
     read_only: true
     cap_drop:
       - ALL
@@ -341,6 +347,8 @@ services:
         condition: service_started
     restart: unless-stopped
     healthcheck:
+      # With OPENBAO_IDENTITY spiffe it asks /healthz too, which is 503 from 15 minutes after the
+      # lease of the last login ended.
       test: ["CMD", "/loki-gateway", "healthcheck"]
       interval: 15s
       timeout: 5s

@@ -41,8 +41,7 @@ dr.http_get = _no_contact
 
 TAG = "f7579118fdac5d90101a5ec6698200ae2c9d836f"
 REV = "a" * 40   # a stand-in revision
-OBS_TOKENS = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN",
-              "PUSHGATEWAY_GATEWAY_OPENBAO_WRAPPED_TOKEN"]
+OBS_TOKENS = ["ALERT_RELAY_OPENBAO_WRAPPED_TOKEN"]
 PULL = "stand-in-pull"
 HUB_STAND_IN = "stand-in-hub"
 OTHER_STAND_IN = "stand-in-other"
@@ -72,7 +71,7 @@ SPEC = {"host": "d06", "apps_tree": "d06",
                  "start_env_optional": list(OBS_TOKENS)}]}
 SCRIPT = "~/scripts/d06/apps/observability/observability.sh"
 HOLDERS = {s: f"spiffe://theorg.asyla.org/d06/observability/{s}"
-           for s in ("loki-gateway", "prometheus-write-gateway",
+           for s in ("loki-gateway", "prometheus-write-gateway", "pushgateway-gateway",
                      "emporia-collector", "scrape-proxy")}   # HOLDERS' order
 IMAGE_ID = "sha256:" + "5" * 64   # the stand-in d06's `image-id` answers with, for each holder
 
@@ -1600,8 +1599,8 @@ WANT_EXTERNAL = {
 
 
 def gateways_cases() -> list[bool]:
-    """The three gateways: each registry matches its accounts literal, its compose block and, but for
-    loki-gateway, its IDENTITIES line; the networks, who joins each, internal and external; the ingest Prometheus, its
+    """The three gateways: each registry matches its accounts literal, its compose block and, for one that is not
+    a holder (none since asyla #1848), its IDENTITIES line; the networks, who joins each, internal and external; the ingest Prometheus, its
     federation and the remote-write gateway's healthcheck; the pushgateway with no port; no gateway
     on a replica; restart's network check."""
     import re
@@ -2021,8 +2020,9 @@ def gateway_check_cases() -> list[bool]:
     401 pass; an anonymous write 200 fails; check_gateway wants prometheus-write-gateway's /ready
     200, with prometheus-ingest's container or without, and fails on 502. The fake gets wget's
     --method and --body-data for the write, and neither for /ready. A holder (SPIFFE_HOLDERS; loki-gateway
-    since asyla #1835) must answer 200 on /healthz too, which a gateway with a wrapped token is not asked;
-    whatever fails for a holder fails a normal verify and only warns in a heal, where a tokened one still fails."""
+    since asyla #1835, the other two since #1848) must answer 200 on /healthz too, which a gateway with a wrapped
+    token (none now; after a back-out) is not asked; whatever fails for a holder fails a normal verify and only
+    warns in a heal, where a tokened one still fails."""
     sh = (dr.HERE / "observability.sh").read_text()
     funcs = gateway_functions(sh)
 
@@ -2106,12 +2106,21 @@ def gateway_check_cases() -> list[bool]:
                                  and all(ln.startswith(f"[{'WARN' if heal else 'ERROR'}] {g}: {s}") for ln, s in zip(lines, says))
                                  and all(ln.endswith("(a heal does not fail for it)") == bool(heal) for ln in lines),
                                  f"rc={rc} out={so!r} err={se!r}"))
+            # No gateway has a wrapped token since asyla #1848, so this runs no case; it serves a back-out.
             for other in tokened:
                 rc, so, se, calls = run("check_gateway", "502", "401", f"{g} {other}", STUB_HEALTHZ="200", **heal)
                 out.append(check(f"gateway check: {other}'s /ready 502 fails {how}, also when {g}'s does",
                                  rc == 1 and f"[ERROR] {other}: /ready answers '502', not 200" in se
                                  and f"[{'WARN' if heal else 'ERROR'}] {g}: /ready answers '502'" in se,
                                  f"rc={rc} out={so!r} err={se!r}"))
+        # All three at once: each is named, and only a tokened one (if any) fails a heal.
+        rc, so, se, calls = run("check_gateway", "502", "401", every, STUB_HEALTHZ="200", **heal)
+        out.append(check(f"gateway check: every gateway's /ready 502 at once names each in {how}, and "
+                         f"{'fails only for a tokened one' if heal else 'fails'}",
+                         rc == (1 if tokened or not heal else 0) and calls == [c for g, *_ in GATEWAYS for c in asked(g)]
+                         and all(f"[{'WARN' if heal else 'ERROR'}] {g}: /ready answers '502', not 200" in se for g in holders)
+                         and all(f"[ERROR] {g}: /ready answers '502', not 200" in se for g in tokened),
+                         f"rc={rc} out={so!r} err={se!r}"))
     return out
 
 
@@ -2443,12 +2452,14 @@ HOLDER_READS = {
         ("home_assistant_up", "1", ("0", ""), 9107, "", 'up{job="asyla-home-assistant"}')),
     "loki-gateway": (),   # no Prometheus scrapes it; check_gateway asks it itself (gateway_check_cases)
     "prometheus-write-gateway": (),   # as loki-gateway
+    "pushgateway-gateway": (),   # as loki-gateway
 }
 # Each holder's health check, which asks its /healthz. loki-gateway's is the program's own, which asks it when it
 # signs in by SPIFFE (theOrg loki-gateway/main.go at 40afd21, healthcheck).
 HOLDER_HEALTH = {"emporia-collector": "http://127.0.0.1:9108/healthz'", "scrape-proxy": "http://127.0.0.1:9119/healthz'",
                  "loki-gateway": '["CMD", "/loki-gateway", "healthcheck"]',
-                 "prometheus-write-gateway": '["CMD", "/loki-gateway", "healthcheck"]'}
+                 "prometheus-write-gateway": '["CMD", "/loki-gateway", "healthcheck"]',
+                 "pushgateway-gateway": '["CMD", "/loki-gateway", "healthcheck"]'}
 PROMETHEUS_AT = {9090: "prometheus-1", 9107: "prometheus-trends-1"}   # the container whose start counts too
 
 # do_verify's contacts, stubbed: $EXPECTED are the services, all healthy but those in $BAD, which are in
@@ -2913,9 +2924,8 @@ results = [
           == ["--identity", "component=a,env=A_T,kv=secret/hubs/asyla/r1,kv=secret/v2/x/y"]),
     stops("identities: one with no record stops (take its line out instead)", "no KV record",
           lambda: dr.identity_args([("a", "A_T", [])])),
-    check("identities: the list is alert-relay, pushgateway-gateway",
-          [(c, e) for c, e, _ in dr.IDENTITIES] == list(zip(
-              ["alert-relay", "pushgateway-gateway"], OBS_TOKENS, strict=True))),
+    check("identities: the list is alert-relay alone",
+          [(c, e) for c, e, _ in dr.IDENTITIES] == list(zip(["alert-relay"], OBS_TOKENS, strict=True))),
     *gateway_cases(),
     *gateways_cases(),
     check("identities: every record is a plain name or an own/ path under the hub's KV, or a full secret/ "
