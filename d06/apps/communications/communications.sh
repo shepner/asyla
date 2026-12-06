@@ -5,9 +5,10 @@
 # switches can be combined; `import PATH` stands alone (C4: another host's backup into the mirror,
 # never restored by it), as does `relay-arm` (the heal's wrapping token on stdin, for the relay;
 # kept for the back-out only since asyla #1861), and `image-id SERVICE` (the id of the image here
-# that compose.yml names for it: d05 lists the relay's, relay_holder.py).
+# that compose.yml names for it: d05 lists the relay's and vector's, relay_holder.py).
 # The mail relay signs in to OpenBao by its SPIFFE identity (asyla #1861): no token reaches it, so
-# `up` waits for it as for the rest, and it logs in by itself after any restart or reboot.
+# `up` waits for it as for the rest, and it logs in by itself after any restart or reboot. vector
+# does too, for its Loki password (theOrg #1892).
 # Loads ~/scripts/docker/common.env. No file asyla writes, here or on the
 # host, holds a secret: the workstation resolves the six values below from OpenBao at deploy and
 # hands them to this process's environment (build_host.py [[app]] start_env); up and restart refuse
@@ -57,14 +58,16 @@ SERVED_NAME="theorg.asyla.org"
 # The mail relay's image is pinned by digest in compose.yml (asyla #1861), not by a tag here: SPIRE
 # gives its identity only to the image ids d05 lists for it, so it never moves by itself or by an
 # override. A new pin is a change of compose.yml and of d05's list (README.md, Mail relay).
-# vector's own tag (asyla #1844): theOrg communications 696e155 (#58, theOrg #1824), whose vector
-# reads the Docker API through observability's read-only proxy (DOCKER_HOST) and is Vector 0.56;
-# publish-images run 33543 pushed it. Its other changes since beff7c55 are vector's alone
-# (849d77c, 52294ca, e511b62). Never one before 696e155 behind the proxy: Vector 0.40 never reopened
-# its events stream after the proxy restarted. Separate from COMMS_TAG, as the relay's is. Kept on
-# gitea by d04/apps/gitea/gitea.sh's keep pattern. Pin another by hand with
-# COMMS_VECTOR_TAG_OVERRIDE=<a published theOrg tag>.
-COMMS_VECTOR_TAG="${COMMS_VECTOR_TAG_OVERRIDE:-696e15527e0dedc6d58f405b920f9382d351e170}"
+# vector's image is pinned by digest in compose.yml too, for the same reason (theOrg #1892: it signs
+# in to OpenBao by its SPIFFE identity for its Loki password): theOrg communications 4e83164e's
+# communications-vector-spiffe, Vector 0.56 behind observability's read-only Docker proxy as 696e155
+# was (asyla #1844). There is no tag for it here and no override (README.md, Vector by SPIFFE identity).
+# The container's name (compose.yml container_name), and the starts of the lines with which
+# theOrg's vector-secretspec/spiffe-entrypoint.sh (its die) and vector-entrypoint.sh (its
+# refusals of LOKI_TLS=system without an address or a password) exit at 4e83164e.
+VECTOR_CONTAINER="communications-vector-1"
+VECTOR_SPIFFE_DIE="vector-spiffe: "
+VECTOR_REFUSAL="vector-entrypoint: LOKI_TLS"
 # Found by its compose labels (no container_name); one container is expected.
 RELAY_SERVICE="mail-relay"
 RELAY_TLS_NAME="mail-relay.asyla.org"
@@ -96,7 +99,7 @@ CA_FINGERPRINT="CD:39:1A:56:AE:00:0B:01:A4:43:3A:73:F2:2D:98:A3:73:E5:BB:08:E8:D
 CA_DIR="$APP_ROOT/mail-relay-ca"
 CA_FILE="$CA_DIR/root_ca.crt"
 
-export DOCKER_DL DOCKER_D1 COMMS_ROOT COMMS_TAG COMMS_REGISTRY COMMS_VECTOR_TAG
+export DOCKER_DL DOCKER_D1 COMMS_ROOT COMMS_TAG COMMS_REGISTRY
 
 # The values the start needs, from OpenBao at deploy (d06/host.toml start_env).
 START_ENV=(COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD
@@ -455,7 +458,7 @@ print(json.load(sys.stdin)["services"].get(sys.argv[1], {}).get("image", ""))' "
 }
 
 # The id of the image here that compose.yml names for service $1, "sha256:<64 hex>", on one line:
-# what SPIRE's agent compares with d05's list before it gives the relay its identity
+# what SPIRE's agent compares with d05's list before it gives the relay or vector its identity
 # (relay_holder.py puts it there). Local only: no pull, no token, no start.
 do_image_id() {
   local svc="${1:-}" ref id
@@ -471,15 +474,16 @@ do_image_id() {
   echo "$id"
 }
 
-# The relay's external volume (compose.yml): made here, empty, only when it is absent. A rebuilt d06
-# is not enrolled yet (a person approves that), so the agent's app has started nothing and made no
-# volume, and compose would refuse the relay. An empty one is enough: the relay starts without a
-# login and tries again, and the agent's app uses this volume later. Never removed here.
+# The external volume of vector and the relay (compose.yml): made here, empty, only when it is
+# absent. A rebuilt d06 is not enrolled yet (a person approves that), so the agent's app has started
+# nothing and made no volume, and compose would refuse vector and the relay. An empty one is
+# enough: each starts without a login and tries again (vector exits and is restarted), and the
+# agent's app uses this volume later. Never removed here.
 ensure_volume() {
   if docker volume inspect "$SOCKET_VOLUME" >/dev/null 2>&1 </dev/null; then return 0; fi
-  echo "[INFO] volume $SOCKET_VOLUME: creating (the app workload-identity-agent has not made it; the mail relay has no login until that app's agent runs)"
+  echo "[INFO] volume $SOCKET_VOLUME: creating (the app workload-identity-agent has not made it; vector and the mail relay have no login until that app's agent runs)"
   docker volume create "$SOCKET_VOLUME" >/dev/null </dev/null || {
-    echo "[ERROR] cannot create volume $SOCKET_VOLUME; the mail relay cannot start without it" >&2
+    echo "[ERROR] cannot create volume $SOCKET_VOLUME; vector and the mail relay cannot start without it" >&2
     return 1
   }
 }
@@ -538,6 +542,63 @@ check_relay() {
   fi
 }
 
+COMMS_VECTOR_WAIT_S="${COMMS_VECTOR_WAIT_S:-90}"
+
+# What a vector that did not start needs by its SPIFFE identity, for the errors below.
+VECTOR_NEEDS="it needs d06's SPIRE agent (d06/apps/workload-identity-agent), d05's SPIRE server and OpenBao, its image id on d05's list (relay_holder.py --service vector), the Loki account vector-communications on observability's loki-gateway, and docker-ro-proxy-1; its log has the reason"
+
+# verify's vector check (theOrg #1892: by its SPIFFE identity). absent warns (up does not start it
+# without observability's networks, and warns). Else it waits up to COMMS_VECTOR_WAIT_S for it to be
+# running and healthy: its health check reads Vector's own metrics, which serve only once
+# SecretSpec got the password and started Vector (and the Docker API answered). Then it must run
+# the image compose.yml names, and its log since this start must hold no line of
+# spiffe-entrypoint.sh's die or of vector-entrypoint.sh's refusals. Reads the container's State and
+# its image reference only, never the rest of its Config (which holds its environment).
+check_vector() {
+  local ids n st started status health deadline want got logs bad
+  deadline=$(( $(date +%s) + COMMS_VECTOR_WAIT_S ))
+  while :; do
+    ids="$(docker ps -aq --filter "name=^${VECTOR_CONTAINER}\$" </dev/null)" || {
+      echo "[ERROR] vector: docker ps failed: its state could not be read" >&2
+      return 1
+    }
+    n="$(grep -c . <<< "$ids")" || n=0
+    if [ "$n" = 0 ]; then
+      echo "[WARN] vector is not deployed (no container $VECTOR_CONTAINER): communications' logs and chronicle episodes are lost" >&2
+      return 0
+    fi
+    st="$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$VECTOR_CONTAINER" </dev/null 2>/dev/null)" || {
+      echo "[ERROR] vector: docker inspect of $VECTOR_CONTAINER failed" >&2
+      return 1
+    }
+    read -r status started health <<< "$st"
+    [ "$status:${health:-}" != running:healthy ] || break
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "[ERROR] vector is ${status:-unknown}${health:+ ($health)}, not running and healthy after ${COMMS_VECTOR_WAIT_S} s: $VECTOR_NEEDS" >&2
+      return 1
+    fi
+    sleep 5
+  done
+  # Only the image reference from its Config, never the rest (which holds its environment).
+  want="$(service_image vector)" || want=""
+  got="$(docker inspect -f '{{.Config.Image}}' "$VECTOR_CONTAINER" </dev/null 2>/dev/null)" || got=""
+  if [ -z "$want" ] || [ "$got" != "$want" ]; then
+    echo "[ERROR] vector runs the image '${got:-unknown}', not compose.yml's '${want:-unknown}': up recreates it" >&2
+    return 1
+  fi
+  logs="$(docker logs --since "$started" "$VECTOR_CONTAINER" 2>&1 </dev/null)" || {
+    echo "[ERROR] vector: docker logs of $VECTOR_CONTAINER failed" >&2
+    return 1
+  }
+  # The die and refusal lines are fixed text (no value): shown, the last one, cut to 300 characters.
+  bad="$(grep -E "^(${VECTOR_SPIFFE_DIE}|${VECTOR_REFUSAL})" <<< "$logs" | tail -n 1 | cut -c 1-300)" || bad=""
+  if [ -n "$bad" ]; then
+    echo "[ERROR] vector's log since this start has: $bad; $VECTOR_NEEDS" >&2
+    return 1
+  fi
+  echo "[INFO] vector started by SecretSpec (running and healthy, on compose.yml's image; no refusal in its log since $started)"
+}
+
 COMMS_WAIT_S="${COMMS_WAIT_S:-180}"
 
 # DEPLOY.md, Start order 2-3, with the users written before nats starts (nats reads them, and
@@ -566,8 +627,13 @@ do_up() {
     NO_TICKETING_OVERRIDE="$SCRIPT_DIR/compose.no-ticketing.yml"
   fi
   run_compose up -d --wait --wait-timeout "$COMMS_WAIT_S" webhook-to-mq-vikunja || return
-  # vector joins observability's network (Loki) and docker-ro (the read-only Docker proxy, asyla
-  # #1844); observability.sh makes both. Without either, compose would refuse vector's start.
+  # vector and the relay mount the SPIRE agent's socket volume (their SPIFFE identities): without
+  # it compose would refuse either start.
+  ensure_volume || return
+  # vector joins observability's network and docker-ro (the read-only Docker proxy, asyla #1844);
+  # observability.sh makes both. Without either, compose would refuse vector's start. It is not
+  # waited for: it starts Vector only once it has its password (by its SPIFFE identity) and the
+  # Docker API answers; verify checks it.
   if ! docker network inspect "${COMMS_OBSERVABILITY_NET:-observability_observability-net}" >/dev/null 2>&1; then
     echo "[WARN] vector not started: network ${COMMS_OBSERVABILITY_NET:-observability_observability-net} does not exist (d06/apps/observability down?); communications' logs and chronicle episodes are lost" >&2
   elif ! docker network inspect docker-ro >/dev/null 2>&1; then
@@ -576,7 +642,6 @@ do_up() {
     run_compose up -d vector || return
   fi
   # The relay signs in by its SPIFFE identity (asyla #1861), so it is waited for as the rest.
-  ensure_volume || return
   if ! run_compose up -d --wait --wait-timeout "$COMMS_WAIT_S" "$RELAY_SERVICE"; then
     echo "[ERROR] mail-relay did not turn healthy within $COMMS_WAIT_S s: $RELAY_NEEDS. It keeps trying by itself" >&2
     return 1
@@ -834,7 +899,7 @@ do_images() {
 }
 
 do_update() {
-  echo "[INFO] Pulling images for tag $COMMS_TAG, vector's for $COMMS_VECTOR_TAG and the mail relay's pin in compose.yml (not starting; use up or restart)"
+  echo "[INFO] Pulling images for tag $COMMS_TAG and the pins of vector and the mail relay in compose.yml (not starting; use up or restart)"
   do_pull
 }
 
@@ -937,6 +1002,7 @@ do_verify() {
     echo "[ERROR] webhook-to-mq-vikunja /health answered ${code:-nothing}, not 200" >&2
     rc=1
   fi
+  check_vector || rc=1
   check_relay || rc=1
   return "$rc"
 }

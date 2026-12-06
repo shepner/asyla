@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Offline test of d06/apps/communications/relay_holder.py (asyla #1861): the plan for add, only and
-deploy, what each step sends where and in which order, each Stop, and that no value is ever printed or
-on a command line. No SSH and no network: build_host.ssh is replaced by a stand-in that answers per
+"""Offline test of d06/apps/communications/relay_holder.py (asyla #1861; --service vector, theOrg
+#1892): the plan for add, only and deploy, what each step sends where and in which order, each Stop,
+and that no value is ever printed or on a command line. No SSH and no network: build_host.ssh is replaced by a stand-in that answers per
 command and records each call; deploy's build_host.py run is a stand-in for subprocess.run that records
 it; any other subprocess.run fails the test. The values are stand-ins made at run time.
 
@@ -366,6 +366,139 @@ class RelayHolderTest(unittest.TestCase):
         self.assertIn("exit 3", line)
         self.assertIn("only did not run", line)
         self.assertIn("d05 accepts both images", line)
+
+    def test_default_service_is_mail_relay(self):
+        self.assertEqual(rh.DEFAULT_SERVICE, "mail-relay")
+        self.assertEqual(sorted(rh.SERVICES), ["mail-relay", "vector"])
+        rc, out, err, calls = self.run_main(["--service", "mail-relay", "add", "--dry-run"], {}, env={})
+        self.assertEqual((rc, calls), (0, []))
+        self.assertIn("communications.sh image-id mail-relay", out)
+        self.assertTrue(out.startswith("relay_holder.py add: mail-relay on d06"), out)
+
+
+VECTOR_ID = "spiffe://theorg.asyla.org/d06/communications/vector"
+VECTOR_OK_LINE = ("[INFO] vector started by SecretSpec (running and healthy, on compose.yml's image; "
+                  "no refusal in its log since 2026-12-06T10:00:00.1Z)")
+
+
+class VectorHolderTest(unittest.TestCase):
+    """--service vector (theOrg #1892): the same steps, with vector's SPIFFE ID, pin and verify line."""
+
+    run_main = RelayHolderTest.run_main
+    deploy_env = RelayHolderTest.deploy_env
+    one_error = RelayHolderTest.one_error
+
+    def setUp(self):
+        RelayHolderTest.setUp(self)
+        rh.use("vector")
+        self.pin = rh.relay_image()
+
+    def tearDown(self):
+        RelayHolderTest.tearDown(self)
+        rh.use(rh.DEFAULT_SERVICE)
+
+    def ok_answers(self, how):
+        first = {"add": [(" images", (0, f"img:1\n{self.pin}\nimg:2\n", ""))],
+                 "only": [(" verify", (0, f"[INFO] chat-api up\n{VECTOR_OK_LINE}\n", ""))],
+                 "deploy": [(" images", (0, f"img:1\n{self.pin}\nimg:2\n", "")),
+                            (" verify", (0, f"{VECTOR_OK_LINE}\n", ""))]}[how]
+        return {**dict(first), " image-id vector": (0, ID + "\n", ""), " holder-image ": (0, "", "")}
+
+    def test_values(self):
+        self.assertEqual((rh.SERVICE, rh.SPIFFE_ID, rh.VERIFY_OK),
+                         ("vector", VECTOR_ID, "[INFO] vector started by SecretSpec"))
+        self.assertEqual(rh.PIN_REF.pattern, r"gitea\.asyla\.org/theorg/communications-vector-spiffe:"
+                                             r"[0-9a-f]{40}@sha256:[0-9a-f]{64}")
+
+    def test_spiffe_id_is_d05s(self):
+        roles = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())
+        mine = [h for h in roles["holders"]
+                if (h["host"], h["stack"], h["service"]) == ("d06", "communications", "vector")]
+        if not mine:
+            self.skipTest("d05's hostid/spiffe-roles.json has no holder d06/communications/vector yet "
+                          "(asyla-hosts MR !26 adds it)")
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(rh.SPIFFE_ID, mine[0]["spiffe_id"])
+
+    def test_pin_is_compose_yml_at_4e83164e(self):
+        self.assertEqual(self.pin, "gitea.asyla.org/theorg/communications-vector-spiffe:"
+                                   "4e83164e8d6a8b875cf524c13c90078ccb5bdbd2@sha256:"
+                                   "822f0cdf2a3236c10436785a445da79584dc7a5181d7440a90e15460e71d2dc9")
+
+    def test_unpinned_or_mail_relay_image_stops(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "compose.yml"
+            for image in ("gitea.asyla.org/theorg/communications-vector:696e15527e0dedc6d58f405b920f9382d351e170",
+                          "gitea.asyla.org/theorg/communications-vector-spiffe:latest",
+                          rh.SERVICES["mail-relay"]["pin_form"].replace("<40 hex>", "a" * 40)
+                          .replace("<64 hex>", "b" * 64)):
+                with self.subTest(image=image):
+                    p.write_text(f"services:\n  vector:\n    image: {image}\n")
+                    with self.assertRaises(rh.Stop) as cm:
+                        rh.relay_image(p)
+                    self.assertIn("communications-vector-spiffe:<40 hex>@sha256:<64 hex>", str(cm.exception))
+
+    def test_verify_ok_is_communications_sh_line(self):
+        text = (REPO / "d06/apps/communications/communications.sh").read_text()
+        self.assertIn(f'echo "{rh.VERIFY_OK} (', text)
+
+    def test_dry_run_deploy(self):
+        rc, out, err, calls = self.run_main(["--service", "vector", "deploy", "--dry-run"], {}, env={})
+        self.assertEqual((rc, calls), (0, []))
+        self.assertTrue(out.startswith(f"relay_holder.py --service vector deploy: vector on d06 ({VECTOR_ID}), "
+                                       f"image {self.pin}"), out)
+        self.assertIn("communications.sh image-id vector", out)
+        self.assertIn(f"holder-image add {VECTOR_ID} <id>", out)
+        self.assertIn(f"holder-image only {VECTOR_ID} <id>", out)
+        self.assertIn(f"it must exit 0 and print {rh.VERIFY_OK!r}", out)
+        self.assertNotIn("mail-relay", out)
+
+    def test_deploy(self):
+        rc, out, err, calls = self.run_main(["--service", "vector", "deploy"], self.ok_answers("deploy"),
+                                            env=self.deploy_env())
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05", "here", "d06", "d06", "d05"])
+        self.assertEqual(calls[1][1], "~/scripts/d06/apps/communications/communications.sh image-id vector")
+        self.assertEqual(calls[2][1], "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/"
+                                      f"workload-identity.sh holder-image add {VECTOR_ID} {ID}")
+        self.assertEqual(calls[3][1], f"{sys.executable} {REPO / 'scripts/build_host.py'} d06 build --only apps "
+                                      "--app communications --apply")
+        self.assertEqual(calls[6][1], "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/"
+                                      f"workload-identity.sh holder-image only {VECTOR_ID} {ID}")
+        self.assertIn(f"[INFO] d05 accepts {ID} for vector too", out)
+        self.assertIn(f"[INFO] d05 accepts only {ID} for vector", out)
+
+    def test_add_names_only_with_its_service(self):
+        rc, out, err, calls = self.run_main(["--service", "vector", "add"], self.ok_answers("add"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("`relay_holder.py --service vector only` once its verify passed", out)
+
+    def test_add_images_with_the_old_vector_only(self):
+        answers = self.ok_answers("add")
+        old = "gitea.asyla.org/theorg/communications-vector:696e15527e0dedc6d58f405b920f9382d351e170"
+        answers[" images"] = (0, f"img:1\n{old}\n", "")
+        rc, out, err, calls = self.run_main(["--service", "vector", "add"], answers)
+        self.assertEqual((rc, len(calls)), (1, 1))
+        self.assertIn("not this change", self.one_error(err, "images"))
+
+    def test_only_needs_vectors_line_not_the_relays(self):
+        warn = "[WARN] vector is not deployed (no container communications-vector-1)\n"
+        for out_text, err_text in ((OK_LINE + "\n", warn), ("  " + VECTOR_OK_LINE + "\n", "")):
+            with self.subTest(out=out_text):
+                answers = self.ok_answers("only")
+                answers[" verify"] = (0, out_text, err_text)
+                rc, out, err, calls = self.run_main(["--service", "vector", "only"], answers, env={})
+                self.assertEqual(rc, 1)
+                self.assertEqual([c[0] for c in calls], ["d06"])
+                line = self.one_error(err, "verify")
+                self.assertIn("vector is not proven healthy", line)
+                self.assertIn("nothing went to d05", line)
+
+    def test_deploy_build_fails_names_its_only(self):
+        rc, out, err, calls = self.run_main(["--service", "vector", "deploy"], self.ok_answers("deploy"),
+                                            env=self.deploy_env(), build_rc=3)
+        self.assertEqual(rc, 1)
+        self.assertIn("`relay_holder.py --service vector only`", self.one_error(err, "deploy"))
 
 
 if __name__ == "__main__":

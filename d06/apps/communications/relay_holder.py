@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Put d06's mail relay's image id on d05's list for its SPIFFE identity (asyla #1861).
+"""Put the image id of a d06 communications service on d05's list for its SPIFFE identity.
 
-The mail relay signs in to OpenBao by its SPIFFE identity. d05's SPIRE gives that identity to the
-container of compose project communications, service mail-relay, on d06, and only while it runs an
-image whose id d05's hostid/image-digests.json lists for it. This script puts the id there. Run on
-the workstation, from ~/local/asyla (the values come from the credentials capability).
+Two services of d06's communications sign in to OpenBao by their SPIFFE identities: the mail relay
+(asyla #1861) and vector, for its Loki password (theOrg #1892). --service picks one: mail-relay (the
+default) or vector. d05's SPIRE gives a service's identity to the container of compose project
+communications, that service, on d06, and only while it runs an image whose id d05's
+hostid/image-digests.json lists for it. This script puts the id there. Run on the workstation, from
+~/local/asyla (the values come from the credentials capability).
 
-For a new pin (compose.yml's mail-relay image; README.md, Mail relay) or the first move, the one
-command is deploy: add, the deploy, only. Its names are d06/host.toml [[app]] communications
-pull_token_env and start_env. Add a start_env_optional pair (the Staff workers' NATS users) only once
-its OpenBao record exists: credentials.py exec refuses a name whose record is missing, and none of
-the four existed on 2026-12-05 (asyla #1861), when d06's NATS users.conf named webhook-mq
-alone. The command:
+For a new pin (compose.yml's image of the service; README.md, Mail relay, and Vector by SPIFFE
+identity) or the first move, the one command is deploy: add, the deploy, only. Its names are
+d06/host.toml [[app]] communications pull_token_env and start_env, for either service (the deploy is
+the whole app's). Add a start_env_optional pair (the Staff workers' NATS users) only once its OpenBao
+record exists: credentials.py exec refuses a name whose record is missing, and none of the four
+existed on 2026-12-05 (asyla #1861), when d06's NATS users.conf named webhook-mq alone. The command
+(with `--service vector` before deploy for vector):
 
     cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN \\
         COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD \\
@@ -25,24 +28,30 @@ add and only stay for a step-by-step run (add needs only the pull token, only ne
         python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py add [--dry-run]
     cd ~/local/asyla && python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py only [--dry-run]
 
+SERVICE below is the service --service picks; SERVICES has its SPIFFE ID, the form its image in
+compose.yml must take (pinned by digest) and its VERIFY_OK line.
+
 add:
 1. images: `communications.sh images` on d06, with the registry pull token over SSH stdin (build_host.py's
    own helpers): it pulls the images d06 lacks and lists compose.yml's. The list must hold this repo's
-   compose.yml mail-relay image exactly, else d06's scripts tree is not this change: merge it, install
+   compose.yml SERVICE image exactly, else d06's scripts tree is not this change: merge it, install
    master on d06 (the bootstrap command it prints), then run this again.
-2. image-id: `communications.sh image-id mail-relay` on d06 (no token, no pull): the id of that image,
+2. image-id: `communications.sh image-id SERVICE` on d06 (no token, no pull): the id of that image,
    sha256:<64 hex>.
 3. holder-image add: `workload-identity.sh holder-image add SPIFFE_ID ID` on d05, its lines shown as they
    come: d05 accepts this image too, next to any it listed before. No token and no secret goes to d05.
 
 only:
 1. verify: `communications.sh verify` on d06 (no token), its lines shown when it ends (it waits up to
-   VERIFY_TIMEOUT). It must exit 0 and print the line starting VERIFY_OK: the relay runs compose.yml's
-   image, holds a current login by its SPIFFE identity and passes its probe. Its exit 0 alone is not
-   enough: verify only warns, and exits 0, when there is no relay container. Else nothing goes to d05.
+   VERIFY_TIMEOUT). It must exit 0 and print the line starting SERVICE's VERIFY_OK. For mail-relay:
+   the relay runs compose.yml's image, holds a current login by its SPIFFE identity and passes its
+   probe (check_relay). For vector: it runs compose.yml's image and is healthy, so SecretSpec got its
+   password and started Vector, and its log since that start holds no refusal (check_vector). Its exit
+   0 alone is not enough: verify only warns, and exits 0, when the service has no container. Else
+   nothing goes to d05.
 2. image-id: as in add.
 3. holder-image only: `workload-identity.sh holder-image only SPIFFE_ID ID` on d05: from then on the
-   relay may have no other image.
+   service may have no other image.
 
 deploy (the order, for a new pin):
 1. start values: every start_env name must be set before anything runs (build_host.app_env).
@@ -72,9 +81,27 @@ REPO = HERE.parents[2]                      # asyla-hosts
 sys.path.insert(0, str(REPO / "scripts"))
 import build_host  # noqa: E402
 
-HOST, APP, SERVICE = "d06", "communications", "mail-relay"
-# The same as the d06 communications mail-relay holder in d05's hostid/spiffe-roles.json (the test checks).
-SPIFFE_ID = "spiffe://theorg.asyla.org/d06/communications/mail-relay"
+HOST, APP = "d06", "communications"
+# Per service: its SPIFFE ID, the same as the d06 communications holder of that service in d05's
+# hostid/spiffe-roles.json (the test checks); its image as compose.yml must write it (pinned by
+# digest), with the same in words for an error; and the start of communications.sh verify's line for
+# it running on its SPIFFE identity (check_relay, check_vector). Without that line it is not proven:
+# verify warns and exits 0 when it is not deployed.
+SERVICES = {
+    "mail-relay": {
+        "spiffe_id": "spiffe://theorg.asyla.org/d06/communications/mail-relay",
+        "pin_ref": r"gitea\.asyla\.org/theorg/communications-mail-relay:[0-9a-f]{40}@sha256:[0-9a-f]{64}",
+        "pin_form": "gitea.asyla.org/theorg/communications-mail-relay:<40 hex>@sha256:<64 hex>",
+        "verify_ok": "[INFO] mail-relay healthy, signed in by its SPIFFE identity",
+    },
+    "vector": {
+        "spiffe_id": "spiffe://theorg.asyla.org/d06/communications/vector",
+        "pin_ref": r"gitea\.asyla\.org/theorg/communications-vector-spiffe:[0-9a-f]{40}@sha256:[0-9a-f]{64}",
+        "pin_form": "gitea.asyla.org/theorg/communications-vector-spiffe:<40 hex>@sha256:<64 hex>",
+        "verify_ok": "[INFO] vector started by SecretSpec",
+    },
+}
+DEFAULT_SERVICE = "mail-relay"
 HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # d05's `holder-image` first waits for the app's lock (deploy_role.py HOLDER_LOCK_WAIT); `add` then
 # waits up to 180 s for SPIRE's server. The limits leave room for SSH and the writing, so d05's own
@@ -83,14 +110,25 @@ HOLDER_LOCK_WAIT = 60
 HOLDER_TIMEOUT = {"add": 285, "only": 90}   # s
 IMAGES_TIMEOUT = 900      # s: `images` pulls what d06 lacks
 IMAGE_ID_TIMEOUT = 60     # s: local only
-VERIFY_TIMEOUT = 900      # s: verify waits for chat-api (180 s) and the relay (60 s)
-# The start of communications.sh verify's line for a relay that is healthy on its SPIFFE identity
-# (check_relay). Without it the relay is not proven: verify warns and exits 0 when it is not deployed.
-VERIFY_OK = "[INFO] mail-relay healthy, signed in by its SPIFFE identity"
+VERIFY_TIMEOUT = 900      # s: verify waits for chat-api (180 s), vector (90 s) and the relay (60 s)
 
 COMPOSE = HERE / "compose.yml"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-PIN_REF = re.compile(r"gitea\.asyla\.org/theorg/communications-mail-relay:[0-9a-f]{40}@sha256:[0-9a-f]{64}")
+
+# The service this run is for, and its values from SERVICES: set by use() (main, from --service).
+SERVICE = SPIFFE_ID = PIN_FORM = VERIFY_OK = ""
+PIN_REF = re.compile("")
+
+
+def use(service: str) -> None:
+    """Make SERVICE and its values from SERVICES the ones every step below uses."""
+    global SERVICE, SPIFFE_ID, PIN_REF, PIN_FORM, VERIFY_OK
+    s = SERVICES[service]
+    SERVICE, SPIFFE_ID, PIN_FORM, VERIFY_OK = service, s["spiffe_id"], s["pin_form"], s["verify_ok"]
+    PIN_REF = re.compile(s["pin_ref"])
+
+
+use(DEFAULT_SERVICE)
 
 
 class Stop(Exception):
@@ -102,7 +140,7 @@ class Stop(Exception):
 
 
 def relay_image(compose: Path = COMPOSE) -> str:
-    """The mail-relay service's image as this repo's compose.yml writes it; it must be pinned by digest."""
+    """SERVICE's image as this repo's compose.yml writes it; it must be pinned by digest (PIN_REF)."""
     service, image = "", ""
     for line in compose.read_text().splitlines():
         m = re.match(r"^  ([a-z0-9-]+):$", line)
@@ -114,8 +152,7 @@ def relay_image(compose: Path = COMPOSE) -> str:
             image = line.split(":", 1)[1].strip()
             break
     if not PIN_REF.fullmatch(image):
-        raise Stop("compose.yml", f"{compose}: the {SERVICE} image {image[:200]!r} is not "
-                                  "gitea.asyla.org/theorg/communications-mail-relay:<40 hex>@sha256:<64 hex>")
+        raise Stop("compose.yml", f"{compose}: the {SERVICE} image {image[:200]!r} is not {PIN_FORM}")
     return image
 
 
@@ -181,7 +218,7 @@ def pull_images(spec: dict, pin: str) -> None:
 
 
 def image_id(spec: dict) -> str:
-    """Step 2: `communications.sh image-id mail-relay` on d06: sha256:<64 hex>, else Stop."""
+    """Step 2: `communications.sh image-id SERVICE` on d06: sha256:<64 hex>, else Stop."""
     step = f"image-id ({APP}.sh image-id {SERVICE} on {HOST})"
     r = ssh(step, HOST, f"{app_script(spec)} image-id {SERVICE}", IMAGE_ID_TIMEOUT)
     out, err = r.stdout or "", r.stderr or ""
@@ -212,7 +249,7 @@ def run_verify(spec: dict) -> None:
     if r.returncode != 0:
         raise Stop(step, f"exit {r.returncode} (its lines are above); {left}")
     if not any(ln.startswith(VERIFY_OK) for ln in out.splitlines()):
-        raise Stop(step, f"exit 0 without the line {VERIFY_OK!r}: the relay is not proven healthy on its "
+        raise Stop(step, f"exit 0 without the line {VERIFY_OK!r}: {SERVICE} is not proven healthy on its "
                          f"SPIFFE identity (not deployed?); {left}")
 
 
@@ -237,6 +274,12 @@ def build_argv(spec: dict) -> list[str]:
             "--app", APP, "--apply"]
 
 
+def self_command(how: str) -> str:
+    """This script's command line for HOW and SERVICE, as a next step names it."""
+    svc = "" if SERVICE == DEFAULT_SERVICE else f"--service {SERVICE} "
+    return f"relay_holder.py {svc}{how}"
+
+
 def check_start_values(spec: dict) -> None:
     """deploy, step 1: the pull token and every start_env name set here, before anything runs."""
     try:
@@ -249,7 +292,7 @@ def run_build(spec: dict) -> None:
     """deploy, step 3: build_host.py with this process's environment, its lines as they come."""
     step = f"deploy (build_host.py {HOST} --app {APP})"
     left = (f"only did not run: {HOLDER_HOST} accepts both images for {SERVICE}, the old one and the new one, "
-            f"so either runs. Fix it, then run deploy again, or the build and then `relay_holder.py only`")
+            f"so either runs. Fix it, then run deploy again, or the build and then `{self_command('only')}`")
     sys.stdout.flush()
     sys.stderr.flush()
     try:
@@ -314,12 +357,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("how", choices=["add", "only", "deploy"],
                    help="deploy: add, the deploy, only, for a new pin or the first move; add: before a "
                         "deploy of a new pin; only: after a verify that passed")
+    p.add_argument("--service", choices=list(SERVICES), default=DEFAULT_SERVICE,
+                   help=f"the communications service whose image id d05 lists (default {DEFAULT_SERVICE})")
     p.add_argument("--dry-run", action="store_true", help="print the plan; contact nothing")
     args = p.parse_args(argv)
+    use(args.service)
     try:
         spec = build_host.load_spec(HOST)
         pin = relay_image()
-        print(f"relay_holder.py {args.how}: {SERVICE} on {HOST} ({SPIFFE_ID}), image {pin}")
+        print(f"{self_command(args.how)}: {SERVICE} on {HOST} ({SPIFFE_ID}), image {pin}")
         for line in plan(args.how, spec, pin):
             print(f"  {line}")
         if args.dry_run:
@@ -328,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.how == "add":
             add(spec, pin)
             print(f"Next: deploy (build_host.py {HOST} build --only apps --app {APP} --apply), then "
-                  f"`relay_holder.py only` once its verify passed")
+                  f"`{self_command('only')}` once its verify passed")
         elif args.how == "only":
             only(spec)
         else:

@@ -43,6 +43,8 @@ USERS="$T/dl/Communications/nats-runtime/users.conf"
 # The mail relay's image as the real compose.yml pins it: what the docker stub's `compose config`
 # names for mail-relay in every run below (STUB_COMPOSE_RELAY_IMAGE).
 RELAY_IMG="$(awk '/^  mail-relay:$/{f=1;next} f && /^  [a-z]/{exit} f && /^    image: /{print $2; exit}' "$REPO/d06/apps/communications/compose.yml")"
+# vector's the same way (theOrg #1892), for vector in compose config (STUB_COMPOSE_VECTOR_IMAGE).
+VECTOR_IMG="$(awk '/^  vector:$/{f=1;next} f && /^  [a-z]/{exit} f && /^    image: /{print $2; exit}' "$REPO/d06/apps/communications/compose.yml")"
 
 # The bash the cases run (env -i PATH below has none in $T/bin). backup_lib's _backup_lock needs
 # bash 4.1 (exec {fd}>) and flock; macOS has bash 3.2 and no flock, so there it is a no-op.
@@ -74,8 +76,19 @@ case "$*" in
   # STUB_COMPOSE_RELAY_IMAGE (the real compose.yml's pin) for mail-relay; that image's local id is
   # STUB_IMAGE_ID (exit STUB_IMAGE_RC); the container's Config.Image is STUB_RELAY_IMAGE; the
   # socket volume is absent when STUB_NO_VOLUME, and its create exits STUB_VOLUME_CREATE_RC; the
-  # relay's waited start exits STUB_RELAY_UP_RC.
-  "compose "*" config --format json") printf '{"services":{"mail-relay":{"image":"%s"}}}\n' "${STUB_COMPOSE_RELAY_IMAGE:-}" ;;
+  # relay's waited start exits STUB_RELAY_UP_RC. vector's image there is STUB_COMPOSE_VECTOR_IMAGE.
+  "compose "*" config --format json")
+    printf '{"services":{"mail-relay":{"image":"%s"},"vector":{"image":"%s"}}}\n' "${STUB_COMPOSE_RELAY_IMAGE:-}" "${STUB_COMPOSE_VECTOR_IMAGE:-}" ;;
+  # vector (theOrg #1892), by its container name, before the relay's cases (which match any name):
+  # STUB_VECTOR_IDS (space-separated) are its containers; STUB_VECTOR_STATE (running when unset)
+  # and STUB_VECTOR_HEALTH its State, in one inspect; STUB_VECTOR_IMAGE its Config.Image;
+  # STUB_VECTOR_LOGS a file of its log (on stderr).
+  "ps -aq --filter name=^communications-vector-1\$") for i in ${STUB_VECTOR_IDS:-}; do echo "$i"; done ;;
+  "inspect -f {{.State.Status}} {{.State.StartedAt}} {{if .State.Health}}{{.State.Health.Status}}{{end}} communications-vector-1")
+    echo "${STUB_VECTOR_STATE:-running} 2026-01-02T00:00:00.000000000Z ${STUB_VECTOR_HEALTH:-}" ;;
+  "inspect -f {{.Config.Image}} communications-vector-1") echo "${STUB_VECTOR_IMAGE:-}" ;;
+  "logs --since 2026-01-02T00:00:00.000000000Z communications-vector-1")
+    if [ -n "${STUB_VECTOR_LOGS:-}" ]; then cat "$STUB_VECTOR_LOGS" >&2; fi ;;
   "image inspect -f {{.Id}} "*) echo "${STUB_IMAGE_ID:-}"; exit "${STUB_IMAGE_RC:-0}" ;;
   "inspect -f {{.Config.Image}} "*) echo "${STUB_RELAY_IMAGE:-}" ;;
   "volume inspect workload-identity-agent-socket") [ -z "${STUB_NO_VOLUME:-}" ] ;;
@@ -169,7 +182,8 @@ run_up() {
   local rc
   : > "$T/log"
   OUT="$(env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" \
-    STUB_COMPOSE_RELAY_IMAGE="$RELAY_IMG" "$@" bash "$T/app/communications.sh" "${CS_CMD:-up}" 2>&1)"
+    STUB_COMPOSE_RELAY_IMAGE="$RELAY_IMG" STUB_COMPOSE_VECTOR_IMAGE="$VECTOR_IMG" "$@" \
+    bash "$T/app/communications.sh" "${CS_CMD:-up}" 2>&1)"
   rc=$?
   LOG="$(cat "$T/log")"
   return "$rc"
@@ -302,7 +316,8 @@ run_cs() {
   shift
   : > "$T/log"
   OUT="$(env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" \
-    STUB_COMPOSE_RELAY_IMAGE="$RELAY_IMG" ${envs[@]+"${envs[@]}"} bash "$T/app/communications.sh" "$@" 2>&1)"
+    STUB_COMPOSE_RELAY_IMAGE="$RELAY_IMG" STUB_COMPOSE_VECTOR_IMAGE="$VECTOR_IMG" ${envs[@]+"${envs[@]}"} \
+    bash "$T/app/communications.sh" "$@" 2>&1)"
   rc=$?
   LOG="$(cat "$T/log")"
   return "$rc"
@@ -506,6 +521,29 @@ elif has "$OUT" "[ERROR] mail-relay did not turn healthy" && has "$OUT" "SPIRE a
   ok "up fails with an [ERROR] naming the SPIRE agent when the relay does not turn healthy"
 else bad "up fails with an [ERROR] naming the SPIRE agent when the relay does not turn healthy" "$OUT"; fi
 
+# U1. vector mounts the socket volume too (theOrg #1892): up checks it before vector's start, starts
+# vector once and does not wait for it; a volume that cannot be made starts no vector.
+if run_up "${START6[@]}"; then
+  vec_up="$(grep -E '^docker compose .* vector$' <<< "$LOG")"
+  vi="$(log_line "docker volume inspect $SOCK_VOL")"; vu="$(log_line "$vec_up")"
+  if [ "$(grep -c . <<< "$vec_up")" = 1 ] && grep -qE '^docker compose (-f [^ ]+ )+up -d vector$' <<< "$vec_up" \
+      && [ -n "$vi" ] && [ -n "$vu" ] && [ "$vi" -lt "$vu" ]; then
+    ok "up checks the socket volume before vector's start, and starts vector once, unwaited"
+  else bad "up checks the socket volume before vector's start, and starts vector once, unwaited" "$LOG"; fi
+else bad "up with the six values starts vector" "$OUT"; fi
+if run_up "${START6[@]}" STUB_NO_VOLUME=1; then
+  vc="$(log_line "docker volume create $SOCK_VOL")"; vu="$(grep -nE ' up -d vector$' <<< "$LOG" | head -n 1 | cut -d: -f1)"
+  if [ -n "$vc" ] && [ -n "$vu" ] && [ "$vc" -lt "$vu" ] && has "$OUT" "vector and the mail relay have no login"; then
+    ok "up makes an absent socket volume before vector's start"
+  else bad "up makes an absent socket volume before vector's start" "$OUT / $LOG"; fi
+else bad "up with no socket volume makes it and starts vector" "$OUT"; fi
+if run_up "${START6[@]}" STUB_NO_VOLUME=1 STUB_VOLUME_CREATE_RC=1; then
+  bad "up fails when the socket volume cannot be made (vector)" "$OUT"
+elif has "$OUT" "[ERROR] cannot create volume $SOCK_VOL; vector and the mail relay cannot start without it" \
+    && ! grep -qE ' vector$' <<< "$LOG"; then
+  ok "a socket volume that cannot be made starts no vector"
+else bad "a socket volume that cannot be made starts no vector" "$OUT / $LOG"; fi
+
 # R2. The compose service: no token variable or value, broker port or token role; the SPIFFE
 # settings; the image pinned by digest at 6ff1842a (kept on gitea by gitea.sh's keep pattern);
 # COMMS_ROOT its only variable; the root file and the agent's socket directory, read-only, its only
@@ -683,6 +721,90 @@ no_probe "unreachable metrics"
 VC_ENV="$HEALTHY STUB_PROBE_RC=1" VC_METRICS="$M_OK" verify_case "a failed probe is fatal" "[ERROR] mail-relay smoke.py probe --tls-name mail-relay.asyla.org failed" "$SL" "$L"
 if has "$OUT" "[INFO] mail-relay healthy"; then bad "verify: a failed probe prints no [INFO] for the relay" "$OUT"
 else ok "verify: a failed probe prints no [INFO] for the relay"; fi
+
+# U2. vector's compose service by its SPIFFE identity (theOrg #1892): pinned by digest at theOrg
+# communications 4e83164e (gitea.sh keeps the tag), init, the gateway and OpenBao settings and no
+# password variable, COMMS_ROOT its only variable, the socket directory read-only; its name, label,
+# networks and health check as before. COMMS_VECTOR_TAG is gone.
+VECTOR_BLOCK="$(awk '/^  vector:$/{f=1;print;next} f && /^  [a-z]|^[a-z]/{f=0} f' "$APP_SRC/compose.yml" | grep -vE '^ *#')"
+VECTOR_PIN="4e83164e8d6a8b875cf524c13c90078ccb5bdbd2"
+vimg="$(sed -n 's/^    image: //p' <<< "$VECTOR_BLOCK")"
+venv="$(awk '/^    environment:/{f=1;next} f && /^    [a-z]/{f=0} f' <<< "$VECTOR_BLOCK" | sed 's/^ *//' | sort)"
+vvols="$(awk '/^    volumes:/{f=1;next} f && /^    [a-z]/{f=0} f' <<< "$VECTOR_BLOCK")"
+vvars="$(grep -oE '\$\{[A-Z_]+' <<< "$VECTOR_BLOCK" | sort -u | tr '\n' ' ')"
+if [ "$vimg" = "gitea.asyla.org/theorg/communications-vector-spiffe:$VECTOR_PIN@sha256:822f0cdf2a3236c10436785a445da79584dc7a5181d7440a90e15460e71d2dc9" ] \
+    && [ "$vimg" = "$VECTOR_IMG" ] && grep -qF "$VECTOR_PIN" "$REPO/d04/apps/gitea/gitea.sh"; then
+  ok "vector: image pinned by digest at theOrg $VECTOR_PIN (gitea.sh keeps the tag)"
+else bad "vector: image pinned by digest at theOrg $VECTOR_PIN (gitea.sh keeps the tag)" "$vimg"; fi
+want_env="$(printf '%s\n' 'VECTOR_LOG: info' 'LOKI_ADDRESS: loki.asyla.org:443' 'LOKI_TLS: system' \
+  'CHRONICLE_VECTOR_ADDRESS: 10.0.0.150:6000' 'DOCKER_HOST: tcp://docker-ro-proxy-1:2375' \
+  'OPENBAO_ADDR: https://vault.asyla.org' 'OPENBAO_SPIFFE_ROLE: spiffe-communications-vector' \
+  'VECTOR_SECRETSPEC_PROFILE: d06' | sort)"
+if [ "$venv" = "$want_env" ] && ! grep -vE '^ *#' "$APP_SRC/compose.yml" | grep -qiE 'LOKI_PUSH_PASSWORD|PASSWORD.*vector'; then
+  ok "vector: the gateway, OpenBao and SecretSpec settings, and no LOKI_PUSH_PASSWORD"
+else bad "vector: the gateway, OpenBao and SecretSpec settings, and no LOKI_PUSH_PASSWORD" "$venv"; fi
+if grep -qx '    init: true' <<< "$VECTOR_BLOCK" && [ "$vvars" = '${COMMS_ROOT ' ] \
+    && [ "$vvols" = "      - \${COMMS_ROOT:?}/vector:/var/lib/vector
+      - $SOCK_VOL:/run/spire/agent/public:ro" ]; then
+  ok "vector: init, COMMS_ROOT its only variable, its data and the socket directory (read-only) its mounts"
+else bad "vector: init, COMMS_ROOT its only variable, its data and the socket directory (read-only) its mounts" "$vvars / $vvols"; fi
+if grep -qx '    container_name: communications-vector-1' <<< "$VECTOR_BLOCK" \
+    && grep -qF "    networks: [communications_net, observability, docker-ro]" <<< "$VECTOR_BLOCK" \
+    && grep -qF "socket-proxy.allow.get: " <<< "$VECTOR_BLOCK" && grep -qF "http://127.0.0.1:9598/metrics" <<< "$VECTOR_BLOCK" \
+    && grep -qx '    restart: unless-stopped' <<< "$VECTOR_BLOCK" \
+    && grep -qx 'VECTOR_CONTAINER="communications-vector-1"' "$CS_SRC"; then
+  ok "vector: its container name (= communications.sh's), proxy label, networks, health check and restart"
+else bad "vector: its container name, proxy label, networks, health check and restart" "$VECTOR_BLOCK"; fi
+if grep -qF COMMS_VECTOR_TAG "$CS_SRC" "$APP_SRC/compose.yml"; then
+  bad "COMMS_VECTOR_TAG appears nowhere in communications.sh or compose.yml" "$(grep -nF COMMS_VECTOR_TAG "$CS_SRC" "$APP_SRC/compose.yml")"
+else ok "COMMS_VECTOR_TAG appears nowhere in communications.sh or compose.yml"; fi
+
+# U3. verify's vector check (theOrg #1892). No relay here, so only vector's lines are read. Its
+# State and its Config.Image are read, each by its own -f; never the rest of its Config.
+VLOGF="$T/vector.log"
+vector_case() {  # label want-in-OUT log-file-lines... (env words in VV_ENV)
+  local label="$1" want="$2"; shift 2
+  printf '%s\n' "$@" > "$VLOGF"
+  # shellcheck disable=SC2086
+  run_cs COMMS_WAIT_S=0 COMMS_RELAY_WAIT_S=0 COMMS_VECTOR_WAIT_S=0 ${VV_ENV:-} STUB_VECTOR_LOGS="$VLOGF" -- verify
+  VC_RC=$?
+  if has "$OUT" "$want"; then ok "verify: vector: $label"; else bad "verify: vector: $label" "$(grep -i vector <<< "$OUT")"; fi
+  if grep -E 'inspect .*communications-vector-1' <<< "$LOG" | grep -vqE ' -f (\{\{\.State\.Status\}\} |\{\{\.Config\.Image\}\} )'; then
+    bad "verify: vector: $label: reads only its State and Config.Image" "$LOG"
+  fi
+}
+VW='vector-entrypoint: waiting for the Docker API at http://docker-ro-proxy-1:2375 to answer'
+VS='vector-entrypoint: the Docker API at http://docker-ro-proxy-1:2375 answers, starting Vector'
+VHEALTHY="STUB_VECTOR_IDS=v1 STUB_VECTOR_HEALTH=healthy STUB_VECTOR_IMAGE=$VECTOR_IMG"
+VV_ENV="" vector_case "no vector warns" "[WARN] vector is not deployed (no container communications-vector-1)"
+if has "$OUT" "[ERROR] vector"; then bad "verify: no vector is only a warning" "$OUT"; else ok "verify: no vector is only a warning"; fi
+VV_ENV="$VHEALTHY" vector_case "healthy, compose's image, no refusal" \
+  "[INFO] vector started by SecretSpec (running and healthy, on compose.yml's image; no refusal in its log since 2026-01-02T00:00:00.000000000Z)" "$VW" "$VS"
+if has "$OUT" "[ERROR] vector" || ! has "$LOG" "docker logs --since 2026-01-02T00:00:00.000000000Z communications-vector-1"; then
+  bad "verify: a healthy vector: no [ERROR], its log read since this start" "$OUT / $LOG"
+else ok "verify: a healthy vector: no [ERROR], its log read since this start"; fi
+VV_ENV="STUB_VECTOR_IDS=v1 STUB_VECTOR_HEALTH=healthy STUB_VECTOR_IMAGE=gitea.asyla.org/theorg/communications-vector:696e15527e0dedc6d58f405b920f9382d351e170" \
+  vector_case "another image than compose.yml's is fatal" "[ERROR] vector runs the image 'gitea.asyla.org/theorg/communications-vector:696e155"
+VV_ENV="STUB_VECTOR_IDS=v1 STUB_VECTOR_HEALTH=healthy" vector_case "no Config.Image is fatal" "[ERROR] vector runs the image 'unknown'"
+VV_ENV="$VHEALTHY" vector_case "spiffe-entrypoint.sh's die is fatal" \
+  "[ERROR] vector's log since this start has: vector-spiffe: no JWT-SVID from the SPIRE agent" \
+  "vector-spiffe: no JWT-SVID from the SPIRE agent at unix:///run/spire/agent/public/api.sock (agent down, or no entry for this container)"
+has "$OUT" "SPIRE agent (d06/apps/workload-identity-agent)" || bad "verify: vector's die names what it needs" "$OUT"
+VV_ENV="$VHEALTHY" vector_case "vector-entrypoint.sh's refusal is fatal" \
+  "[ERROR] vector's log since this start has: vector-entrypoint: LOKI_TLS=system needs LOKI_PUSH_PASSWORD" \
+  "$VW" "vector-entrypoint: LOKI_TLS=system needs LOKI_PUSH_PASSWORD (compose.vector-spiffe.yml reads it from OpenBao)"
+VV_ENV="STUB_VECTOR_IDS=v1 STUB_VECTOR_HEALTH=unhealthy STUB_VECTOR_IMAGE=$VECTOR_IMG" \
+  vector_case "running and unhealthy is fatal, naming the Loki account" "[ERROR] vector is running (unhealthy), not running and healthy after 0 s"
+has "$OUT" "the Loki account vector-communications" || bad "verify: vector's unhealthy error names the Loki account" "$OUT"
+VV_ENV="STUB_VECTOR_IDS=v1 STUB_VECTOR_STATE=restarting STUB_VECTOR_IMAGE=$VECTOR_IMG" \
+  vector_case "restarting is fatal" "[ERROR] vector is restarting, not running and healthy after 0 s"
+if has "$OUT" "[INFO] vector started"; then bad "verify: a restarting vector prints no [INFO] for vector" "$OUT"
+else ok "verify: a restarting vector prints no [INFO] for vector"; fi
+ID64V="sha256:$(printf 'c%.0s' {1..64})"
+if run_cs STUB_IMAGE_ID="$ID64V" -- image-id vector && [ "$OUT" = "$ID64V" ] \
+    && has "$LOG" "docker image inspect -f {{.Id}} $VECTOR_IMG" && ! grep -qE 'pull|up -d|exec' <<< "$LOG"; then
+  ok "image-id vector prints the id of compose.yml's vector image, and only that"
+else bad "image-id vector prints the id of compose.yml's vector image" "$OUT / $LOG"; fi
 
 # R8. image-id SERVICE: alone; the id of the image compose's config names for it, local only.
 ID64="sha256:$(printf 'a%.0s' {1..64})"
