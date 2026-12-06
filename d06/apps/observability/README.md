@@ -33,8 +33,9 @@ the images disagree. It prints that revision and passes it to `verify`. The imag
 - `deploy_role.py`: the deploy (below): pulls, tells d05 the holders' images, mints alert-relay's
   wrapped token, starts the stack.
 - `loki_accounts.py` and the three account registries, created once in OpenBao (Secrets, below):
-  `loki-clients.toml`, asyla's own 15 Loki accounts for d06, which loki-gateway checks
-  (alert-relay's query account, communications' Vector on d06 (theOrg #1892), the Mini's senders and readers, theOrg's WS01 readers
+  `loki-clients.toml`, asyla's own 16 Loki accounts for d06, which loki-gateway checks
+  (alert-relay's query account, communications' Vector on d06 (theOrg #1892), this stack's own
+  Vector vector-1 (asyla #1935), the Mini's senders and readers, theOrg's WS01 readers
   (`hub-theorg`), and the two check accounts),
   checked end to end; `prometheus-write-clients.toml` (1 account) for prometheus-write-gateway;
   `pushgateway-clients.toml` (6 accounts) for pushgateway-gateway.
@@ -160,7 +161,7 @@ under `secret/hubs/asyla/` but alert-relay's Vikunja token:
 - scrape-proxy (`HOME_ASSISTANT_TOKEN_KV`, plain path, field `value`):
   `home-assistant-prometheus-token`.
 - loki-gateway (`LOKI_CLIENTS_KV_PREFIX`, `LOKI_GATEWAY_ACCOUNTS`): every account of
-  `loki-clients.toml`, `secret/hubs/asyla/own/loki-clients/<name>` (15 records). It reads each at
+  `loki-clients.toml`, `secret/hubs/asyla/own/loki-clients/<name>` (16 records). It reads each at
   its start, and only then, and checks each caller's Basic auth against it, push accounts
   for pushes only and query accounts for queries only (theOrg `loki-gateway/gateway.go`).
   `observability.sh` lists the accounts of `loki-clients.toml` in `LOKI_GATEWAY_ACCOUNTS` (a test
