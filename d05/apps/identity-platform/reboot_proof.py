@@ -38,7 +38,7 @@ build_host.py reaches it (docker@d05, ~/.ssh/docker_rsa).
 
 The checks (read-only; names and counts only, never a value):
 - keycloak-db, openldap and keycloak run and are healthy;
-- keycloak's process tree is docker-init > secretspec > java (`docker top`, by parent pid);
+- keycloak's process tree is docker-init > secretspec > [kc.sh >] java (`docker top`, by parent pid);
 - keycloak's Config.Env names have no KC_DB_PASSWORD and no name containing TOKEN (a docker template
   that prints names only);
 - keycloak's .Image is the digest compose.keycloak-spiffe.yml pins;
@@ -74,7 +74,11 @@ HOST = "d05"
 KEYCLOAK = "identity-platform-keycloak-1"
 CONTAINERS = ("identity-platform-keycloak-db-1", "identity-platform-openldap-1", KEYCLOAK)
 DISCOVERY = "https://id.asyla.org/realms/theorg/.well-known/openid-configuration"
-TREE = ("docker-init", "secretspec", "java")
+# The two correct trees (#1889). Keycloak's /opt/keycloak/bin/kc.sh (lines 166-179) starts java in the
+# background and waits on it, so kc.sh stays between secretspec and java; only when java exits 10 (an
+# implicit re-augmentation) does kc.sh exec java, which then replaces it.
+TREES = (("docker-init", "secretspec", "java"), ("docker-init", "secretspec", "kc.sh", "java"))
+TREE_LABEL = "docker-init > secretspec > [kc.sh >] java"
 REBOOT = "sudo systemctl reboot"            # test_workload_identity_test01.sh step_reboot
 BOOT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -168,15 +172,23 @@ def check_tree() -> tuple[bool, str]:
     rows = [x for x in rows if len(x) == 3]
     if r.returncode != 0 or not rows:
         return False, f"docker top: exit {r.returncode}, {len(rows)} process(es)"
-    parent = next((x for x in rows if x[2] == TREE[0]), None)
-    chain = [parent[2]] if parent else []
-    for name in TREE[1:]:
-        child = next((x for x in rows if parent and x[1] == parent[0] and x[2] == name), None)
-        if not child:
-            break
-        chain.append(name)
-        parent = child
-    return tuple(chain) == TREE, " > ".join(chain) or "no docker-init"
+    root = next((x for x in rows if x[2] == TREES[0][0]), None)
+    if not root:
+        return False, "no docker-init"
+    found = [root[2]]
+    for tree in TREES:   # walk each correct tree by parent pid; the first walked to its end passes
+        parent, chain = root, [root[2]]
+        for name in tree[1:]:
+            child = next((x for x in rows if x[1] == parent[0] and x[2] == name), None)
+            if not child:
+                break
+            chain.append(name)
+            parent = child
+        if tuple(chain) == tree:
+            return True, " > ".join(chain)
+        if len(chain) > len(found):
+            found = chain
+    return False, " > ".join(found)
 
 
 def check_env_names() -> tuple[bool, str]:
@@ -240,7 +252,7 @@ def check_build_verify() -> tuple[bool, str]:
 def checks_list(spec: dict, pin: str) -> list[tuple[str, object]]:
     return [
         ("keycloak-db, openldap, keycloak running and healthy", check_containers),
-        ("keycloak's process tree docker-init > secretspec > java", check_tree),
+        (f"keycloak's process tree {TREE_LABEL}", check_tree),
         ("keycloak's environment names", check_env_names),
         ("keycloak's image is the pin's digest", lambda: check_image(pin)),
         ("0 JWT-shaped strings in keycloak's logs", check_jwt_count),
