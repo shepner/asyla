@@ -369,6 +369,35 @@ class RebootProofTest(unittest.TestCase):
         self.assertEqual(rc, 3)
         self.assertIn("not names only", out)
 
+    # ---- the process tree (#1889): kc.sh may stand between secretspec and java
+    def tree(self, rows):
+        bh.ssh = FakeD05(answers={rp.TREE_CMD: (0, "PID PPID COMMAND\n" + rows, "")})
+        return rp.check_tree()
+
+    def test_tree_direct_passes(self):
+        self.assertEqual(self.tree("100 90 docker-init\n101 100 secretspec\n102 101 java\n"),
+                         (True, "docker-init > secretspec > java"))
+
+    def test_tree_through_kc_sh_passes(self):
+        self.assertEqual(self.tree("100 90 docker-init\n101 100 secretspec\n102 101 kc.sh\n103 102 java\n"),
+                         (True, "docker-init > secretspec > kc.sh > java"))
+
+    def test_tree_kc_sh_without_java_fails(self):
+        self.assertEqual(self.tree("100 90 docker-init\n101 100 secretspec\n102 101 kc.sh\n"),
+                         (False, "docker-init > secretspec > kc.sh"))
+
+    def test_tree_other_middle_process_fails(self):
+        self.assertEqual(self.tree("100 90 docker-init\n101 100 secretspec\n102 101 sh\n103 102 java\n"),
+                         (False, "docker-init > secretspec"))
+
+    def test_tree_java_under_docker_init_fails(self):
+        self.assertEqual(self.tree("100 90 docker-init\n102 100 java\n"), (False, "docker-init"))
+
+    def test_tree_label_names_both_shapes(self):
+        labels = [label for label, _ in rp.checks_list({}, "")]
+        self.assertIn("keycloak's process tree docker-init > secretspec > [kc.sh >] java", labels)
+        self.assertIn("docker-init > secretspec > [kc.sh >] java", rp.__doc__)
+
     def test_refused_when_busy(self):
         d05 = FakeD05(busy="busy\thost-maintenance run not finished: x\n")
         rc, out, err, calls, _, _ = self.run_main(["--apply"], d05)

@@ -309,9 +309,12 @@ cd ~/local/asyla && python3 projects/asyla-hosts/d05/apps/identity-platform/rebo
   1. It reports the boot id, `/run/reboot-required` and the pending updates. This is a report only:
      the reboot carries none of them, so patch d05 first if the window should take them.
   2. It runs the checks, and any FAIL refuses with exit 3. The checks: the three containers are
-     healthy; the process tree is docker-init > secretspec > java; keycloak's environment names
-     have no `KC_DB_PASSWORD` and no name containing `TOKEN`; `.Image` is the pin's digest; the
-     logs hold 0 JWT-shaped strings (a count only); the realm's OpenID configuration answers 200;
+     healthy; the process tree is docker-init > secretspec > java or docker-init > secretspec >
+     kc.sh > java (#1889: Keycloak's `kc.sh` starts java in the background and waits on it; it
+     `exec`s java, replacing itself, only when java exits 10 to relaunch after an implicit
+     re-augmentation); keycloak's environment names have no `KC_DB_PASSWORD` and no name
+     containing `TOKEN`; `.Image` is the pin's digest; the logs hold 0 JWT-shaped strings (a count
+     only); the realm's OpenID configuration answers 200;
      `identity-platform.sh verify` prints its SecretSpec line; `workload-identity.sh verify`,
      `workload-identity-agent.sh verify` and `build_host.py d05 verify` exit 0.
   3. It records d05's state and refuses when d05 is busy, or when that check does not finish
