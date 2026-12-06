@@ -370,11 +370,12 @@ openldap taking their values from compose. The order, each command run alone fro
    ```
 
    Then the operator's check on d05 (`ssh -t -i ~/.ssh/docker_rsa docker@d05`) that no container
-   environment names the three values. Names only, never values: the output must list no
+   environment names the three values. Names only, never values: docker's template prints each
+   entry's name alone, so no value reaches the pipe or the terminal. The output must list no
    `POSTGRES_PASSWORD`, `LDAP_ADMIN_PASSWORD` or `LDAP_CONFIG_PASSWORD`.
 
    ```bash
-   docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' identity-platform-keycloak-db-1 identity-platform-openldap-1 | cut -d= -f1
+   docker inspect -f '{{range .Config.Env}}{{println (index (split . "=") 0)}}{{end}}' identity-platform-keycloak-db-1 identity-platform-openldap-1
    ```
 
 4. **Why the backup needs no password**: on 2026-12-06 d05's keycloak-db data dir `pg_hba.conf`
