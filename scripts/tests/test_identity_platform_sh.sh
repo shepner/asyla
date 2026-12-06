@@ -391,9 +391,24 @@ for n in identity-platform-net identity-platform-edge; do
 done
 ! grep -qE '\$\{[A-Z_]*(PASSWORD|SECRET|TOKEN)[A-Z_]*' "$C" \
   && ok "compose.yml: no secret is interpolated (an M1 compose call needs none)" || bad "compose.yml interpolates a secret" "$(grep -nE '\$\{[A-Z_]*(PASSWORD|SECRET|TOKEN)' "$C")"
-for n in LDAP_ADMIN_PASSWORD LDAP_CONFIG_PASSWORD POSTGRES_PASSWORD KC_DB_PASSWORD; do
+for n in POSTGRES_PASSWORD KC_DB_PASSWORD; do
   grep -qE "^      - $n\$" "$C" && ok "compose.yml: $n by name only" || bad "compose.yml: $n not by name"
 done
+# theOrg #1891: openldap takes no password from its environment, not even a bare name, and runs
+# with KEEP_EXISTING_CONFIG=true (it keeps the passwords its directory holds). No compose file
+# names either LDAP name, outside comments.
+OL_SVC="$(awk '/^  [a-z][a-z0-9-]*:$/ {s=($1 == "openldap:")} /^[a-z]/ {s=0} s' "$C")"
+[ "$(sed -n 1p <<< "$OL_SVC")" = "  openldap:" ] && grep -qxF '    environment:' <<< "$OL_SVC" \
+  && ! grep -qE 'LDAP_(ADMIN|CONFIG)_PASSWORD' <<< "$OL_SVC" \
+  && [ "$(grep -cE '^      - KEEP_EXISTING_CONFIG' <<< "$OL_SVC")" -eq 1 ] && grep -qxF '      - KEEP_EXISTING_CONFIG=true' <<< "$OL_SVC" \
+  && ok "compose.yml: openldap lists neither LDAP_ADMIN_PASSWORD nor LDAP_CONFIG_PASSWORD (not even by name); KEEP_EXISTING_CONFIG=true (#1891)" \
+  || bad "compose.yml: openldap's environment (#1891)" "$(grep -nE 'LDAP_(ADMIN|CONFIG)_PASSWORD|KEEP_EXISTING' <<< "$OL_SVC")"
+for f in compose.yml compose.keycloak-spiffe.yml; do
+  ! grep -vE '^[[:space:]]*#' "$SRC/$f" | grep -qE 'LDAP_(ADMIN|CONFIG)_PASSWORD' \
+    && ok "$f: no LDAP_ADMIN_PASSWORD or LDAP_CONFIG_PASSWORD outside comments (#1891)" \
+    || bad "$f names an LDAP password name" "$(grep -vE '^[[:space:]]*#' "$SRC/$f" | grep -nE 'LDAP_(ADMIN|CONFIG)_PASSWORD')"
+done
+unset OL_SVC
 # theOrg 5dd8de6: keycloak-backup's password and keycloak-configure's secrets go on stdin.
 for n in PGPASSWORD VAULT_DEX_CLIENT_SECRET; do
   ! grep -q "$n" "$C" && ok "compose.yml: $n is not listed (stdin, 5dd8de6)" || bad "compose.yml lists $n" "$(grep -n "$n" "$C")"
@@ -1777,10 +1792,11 @@ for mode in SHELLOPTS bash-x; do
 done
 
 # --- start-openldap and start-keycloak (cutover steps 5-6) ---
-# start-openldap's value is $LEAF_VAL, one line on stdin. It reaches the `up` call's environment
-# alone (the stub dumps that call's environment to $T/upenv, and logs every call's secret names,
-# never a value), under compose.yml's names; start-openldap's admin bind gets it on docker exec -i's
-# stdin with no newline ($T/bindin). Both are temp files read only by the checks. start-keycloak
+# start-openldap's value is $LEAF_VAL, one line on stdin. It reaches no docker call's environment
+# (theOrg #1891: openldap runs with KEEP_EXISTING_CONFIG=true; the stub dumps the `up` call's
+# environment to $T/upenv, and logs every call's secret names, never a value); start-openldap's
+# admin bind alone gets it, on docker exec -i's stdin with no newline ($T/bindin). Both are temp
+# files read only by the checks. start-keycloak
 # takes no value (theOrg #1716): keycloak reads its database password from OpenBao by its SPIFFE
 # identity (compose.keycloak-spiffe.yml), so it reads no stdin, refuses no name in its environment,
 # and its up gets no password name; it ensures the socket volume first (ensure_volume).
@@ -1802,17 +1818,14 @@ start_run() {
   rm -f "$T/upenv" "$T/bindin"
   LEAF_EXTRA="${START_EXTRA-STUB_DB_RUNNING=1} STUB_ENV_NAMES=1 STUB_UP_ENV=$T/upenv STUB_BIND_FILE=$T/bindin" leaf_run "$@"
 }
-up_env_ok() {   # up_env_ok NAME...: the value in the up call's environment under exactly those names
-  local n
-  [ "$(grep -cF -- "$LEAF_VAL" "$T/upenv" 2>/dev/null)" -eq "$#" ] || return 1
-  for n in "$@"; do grep -qxF -- "$n=$LEAF_VAL" "$T/upenv" || return 1; done
-}
 ol_docker() { grep '^docker ' "$T/log" | grep -vF dhparam; }   # the docker calls but dhparam's
-ol_start_ok() {   # the exact up, ps and bind; the names in up's env alone; the bind's stdin the value, no newline
+ol_start_ok() {   # the exact up, ps and bind; no password name or value in any docker call's env
+  # (theOrg #1891: KEEP_EXISTING_CONFIG=true); the bind's stdin the value, no newline
   [ "$(ol_docker | grep -c .)" -eq 3 ] && [ "$(ol_docker | sed -n 1p)" = "$OL_UP" ] \
     && grep -qxF "$OL_PS" "$T/log" && grep -qxF "$OL_BIND" "$T/log" \
-    && [ "$(grep -c '^ENVNAMES ' "$T/log")" -eq 1 ] && grep -qx 'ENVNAMES LDAP_ADMIN_PASSWORD LDAP_CONFIG_PASSWORD' "$T/log" \
-    && up_env_ok LDAP_ADMIN_PASSWORD LDAP_CONFIG_PASSWORD \
+    && [ "$(grep -c '^ENVNAMES ' "$T/log")" -eq 0 ] && [ "$(grep -A1 -xF -- "$OL_UP" "$T/log" | sed -n 2p)" = ENVNAMES ] \
+    && [ -s "$T/upenv" ] && ! grep -qE '^(LDAP_ADMIN_PASSWORD|LDAP_CONFIG_PASSWORD|IDP_LDAP_ADMIN_PASSWORD)=' "$T/upenv" \
+    && ! grep -vE '^(START|LEAF)_EXTRA=' "$T/upenv" | grep -qF -- "$LEAF_VAL" \
     && [ "$(cat "$T/bindin" 2>/dev/null)" = "$LEAF_VAL" ] && [ "$(wc -c < "$T/bindin" | tr -d ' ')" -eq "${#LEAF_VAL}" ]
 }
 kc_start_ok() {   # kc_start_ok [present]: db_health's two calls, the socket volume's inspect (and one
@@ -1845,7 +1858,7 @@ start_refused() {   # start_refused CODE SWITCH WHAT PATTERN: that exit, PATTERN
 start_setup
 START_EXTRA="" start_run start-openldap; rc=$?
 [ "$rc" -eq 0 ] && ol_start_ok && started_ok started-openldap "admin-bind ok" && [ ! -e "$ROOT/cutover-state/started-keycloak" ] && no_value \
-  && ok "start-openldap: the exact up (profile restored, --no-deps, --wait), the value in its env alone as LDAP_ADMIN_PASSWORD and LDAP_CONFIG_PASSWORD; the admin bind on stdin with no newline; started-openldap" \
+  && ok "start-openldap: the exact up (profile restored, --no-deps, --wait) with no LDAP name or value in its env (#1891); the value read on stdin reaches the admin bind alone, on its stdin with no newline; started-openldap" \
   || bad "start-openldap happy" "rc=$rc; $OUT; $(cat "$T/log")"
 before="$(snap)"
 start_run start-openldap; rc=$?
@@ -2020,7 +2033,7 @@ start_run start-keycloak; rc=$?
 start_refused 3 start-keycloak "with no started-openldap marker (the gate)" 'start-keycloak: refused: cutover marker missing or invalid: started-openldap ('
 
 # Under xtrace (SHELLOPTS=xtrace inherited, or bash -x): traced up to the read, the value in no
-# trace, argv or file; the up (and the bind) still get it. start-keycloak reads none: the value on
+# trace, argv or file; the bind still gets it, the up never (#1891). start-keycloak reads none: the value on
 # its stdin is in no trace either, and its up gets no password name.
 for sw in start-openldap start-keycloak; do
   for mode in SHELLOPTS bash-x; do
@@ -2500,14 +2513,21 @@ up_refused() {   # up_refused WHAT PATTERN: exit 1, PATTERN in the output, no do
   [ "$rc" -eq 1 ] && echo "$OUT" | grep -qF -- "$2" && [ ! -s "$T/log" ] && ! grep -qF stand-in <<< "$OUT" \
     && ok "up past cutover-done $1: refused (1), no docker call" || bad "post-cutover up $1" "rc=$rc; $OUT; $(cat "$T/log")"
 }
+# up_env_ok: the up call's environment has the db value as POSTGRES_PASSWORD alone, never
+# KC_DB_PASSWORD (keycloak: SecretSpec), and no LDAP name and no LDAP value (theOrg #1891: openldap
+# runs with KEEP_EXISTING_CONFIG=true).
+up_env_ok() {
+  grep -qxF "POSTGRES_PASSWORD=$UPD" "$T/upenv" \
+    && ! grep -qE '^(KC_DB_PASSWORD|PGPASSWORD|VAULT_DEX_CLIENT_SECRET)=' "$T/upenv" \
+    && ! grep -qE '^(LDAP_ADMIN_PASSWORD|LDAP_CONFIG_PASSWORD|IDP_LDAP_ADMIN_PASSWORD)=' "$T/upenv" \
+    && ! grep -qF -- "$UPL" "$T/upenv"
+}
 done_host
 IDP_KEYCLOAK_DB_PASSWORD="$UPD" IDP_LDAP_ADMIN_PASSWORD="$UPL" STUB_UP_ENV="$T/upenv" run up; rc=$?
 [ "$rc" -eq 0 ] && [ "$(up_starts)" = "$DONE_UP" ] && echo "$OUT" | grep -q 'keycloak-db, openldap and keycloak are healthy' \
   && ok "up past cutover-done: one start, $DONE_UP" || bad "post-cutover up start" "rc=$rc; $OUT; $(cat "$T/log")"
-grep -qxF "POSTGRES_PASSWORD=$UPD" "$T/upenv" && ! grep -q '^KC_DB_PASSWORD=' "$T/upenv" \
-  && grep -qxF "LDAP_ADMIN_PASSWORD=$UPL" "$T/upenv" && grep -qxF "LDAP_CONFIG_PASSWORD=$UPL" "$T/upenv" \
-  && ! grep -qE '^(PGPASSWORD|VAULT_DEX_CLIENT_SECRET)=' "$T/upenv" \
-  && ok "up past cutover-done: POSTGRES_PASSWORD takes the db value, never KC_DB_PASSWORD (keycloak: SecretSpec); LDAP_ADMIN_PASSWORD and LDAP_CONFIG_PASSWORD the LDAP value" \
+up_env_ok \
+  && ok "up past cutover-done with IDP_LDAP_ADMIN_PASSWORD given by hand: POSTGRES_PASSWORD takes the db value, never KC_DB_PASSWORD (keycloak: SecretSpec); no LDAP name or value reaches compose (#1891)" \
   || bad "post-cutover up environment" "$(grep -oE '^[A-Z_]*(PASSWORD|SECRET)=' "$T/upenv" 2>/dev/null | tr '\n' ' ')"
 vol_n="$(grep -nxF "docker volume create $SOCK_VOL" "$T/log" | cut -d: -f1)"
 up_n="$(grep -nE '^docker compose .* up ' "$T/log" | cut -d: -f1)"
@@ -2553,12 +2573,20 @@ done
 done_host
 IDP_KEYCLOAK_DB_PASSWORD="$UPD" IDP_LDAP_ADMIN_PASSWORD="$UPL" STUB_DATA_RC=125 run up; rc=$?
 up_data_refused "the data check failing (docker 125)" "could not check that $ROOT/openldap-data holds data (docker run exited 125)"
-done_host
-IDP_KEYCLOAK_DB_PASSWORD="$UPD" run up; rc=$?
-up_refused "without IDP_LDAP_ADMIN_PASSWORD" 'IDP_LDAP_ADMIN_PASSWORD is not in'
-done_host
-IDP_KEYCLOAK_DB_PASSWORD="$UPD" IDP_LDAP_ADMIN_PASSWORD="" run up; rc=$?
-up_refused "with IDP_LDAP_ADMIN_PASSWORD empty" 'IDP_LDAP_ADMIN_PASSWORD is not in'
+# theOrg #1891: up needs no IDP_LDAP_ADMIN_PASSWORD (d05/host.toml start_env no longer sends it);
+# without it, or with it empty, up starts all three and openldap's up gets no LDAP name.
+for how in absent empty; do
+  done_host
+  if [ "$how" = absent ]; then
+    IDP_KEYCLOAK_DB_PASSWORD="$UPD" STUB_UP_ENV="$T/upenv" run up; rc=$?
+  else
+    IDP_KEYCLOAK_DB_PASSWORD="$UPD" IDP_LDAP_ADMIN_PASSWORD="" STUB_UP_ENV="$T/upenv" run up; rc=$?
+  fi
+  [ "$rc" -eq 0 ] && [ "$(up_starts)" = "$DONE_UP" ] && echo "$OUT" | grep -q 'keycloak-db, openldap and keycloak are healthy' \
+    && ! echo "$OUT" | grep -q 'IDP_LDAP_ADMIN_PASSWORD' && up_env_ok \
+    && ok "up past cutover-done with IDP_LDAP_ADMIN_PASSWORD $how: not refused; one start, no LDAP name or value in compose's environment (#1891)" \
+    || bad "post-cutover up with IDP_LDAP_ADMIN_PASSWORD $how" "rc=$rc; $OUT; $(grep -oE '^[A-Z_]*(PASSWORD|SECRET)=' "$T/upenv" 2>/dev/null | tr '\n' ' ')"
+done
 done_host
 IDP_LDAP_ADMIN_PASSWORD="$UPL" run up; rc=$?
 up_refused "without IDP_KEYCLOAK_DB_PASSWORD" 'IDP_KEYCLOAK_DB_PASSWORD is not in'
@@ -2837,22 +2865,22 @@ IDP_CUTOVER_BUNDLE_IDENTITY="$LEAF_VAL" envrun unpack-bundle "$UNP_M" "$UNP_K" "
 [ "$rc" -eq 3 ] && ! grep -qF -- "$LEAF_VAL" "$T/envdump" && ! grep -qF -- "$LEAF_VAL" "$T/probe" && ! grep -q '^docker run' "$T/log" \
   && ok "unpack-bundle with $ID_NAME in its environment: refused (3), no child has it, no docker run" \
   || bad "unpack-bundle env refused" "rc=$rc; dump=$(grep -cF -- "$LEAF_VAL" "$T/envdump"); $(grep -F -- "$LEAF_VAL" "$T/envdump" | cut -d= -f1)"
-# IDP_LDAP_ADMIN_PASSWORD (L1): unset at the top. Past cutover-done, up's compose up alone gets the
-# value, as LDAP_ADMIN_PASSWORD and LDAP_CONFIG_PASSWORD; no child before it (dirname, hostname, the
-# data checks' docker runs, every wrapped command) and not the sourced common.env. The name as a
-# prefix, as above; the stub marks the dump before compose up's own environment.
+# IDP_LDAP_ADMIN_PASSWORD (L1): unset at the top. Given by hand, it reaches no child at all, compose
+# up included (theOrg #1891: openldap takes no password): no LDAP name and no value in any dump
+# (dirname, hostname, the data checks' docker runs, compose up, every wrapped command) or in the
+# sourced common.env. The name as a prefix, as above; the stub marks the dump before compose up's
+# own environment, so the check also sees compose up was dumped.
 done_host
 L1_DB="stand-in-db-$$"
 IDP_KEYCLOAK_DB_PASSWORD="$L1_DB" IDP_LDAP_ADMIN_PASSWORD="$LEAF_VAL" LEAF_STDIN= envrun up; rc=$?
 pre="$(sed -n '/^MARK compose up$/q;p' "$T/envdump")"
 post="$(sed -n '/^MARK compose up$/,$p' "$T/envdump")"
 [ "$rc" -eq 0 ] && [ "$(up_starts)" = "$DONE_UP" ] && [ "$(grep -cx 'MARK compose up' "$T/envdump")" -eq 1 ] \
-  && [ "$(grep -c '^PATH=' <<< "$pre")" -ge 5 ] && ! grep -qF -- "$LEAF_VAL" <<< "$pre" \
-  && ! grep -qE '^(IDP_LDAP_ADMIN_PASSWORD|LDAP_ADMIN_KEPT)=' "$T/envdump" \
-  && grep -qxF "LDAP_ADMIN_PASSWORD=$LEAF_VAL" <<< "$post" && grep -qxF "LDAP_CONFIG_PASSWORD=$LEAF_VAL" <<< "$post" \
-  && [ -z "$(grep -F -- "$LEAF_VAL" <<< "$post" | grep -vxE "LDAP_(ADMIN|CONFIG)_PASSWORD=$LEAF_VAL")" ] \
+  && [ "$(grep -c '^PATH=' <<< "$pre")" -ge 5 ] && [ "$(grep -c '^PATH=' <<< "$post")" -ge 1 ] \
+  && grep -qxF "POSTGRES_PASSWORD=$L1_DB" <<< "$post" && ! grep -qF -- "$LEAF_VAL" "$T/envdump" \
+  && ! grep -qE '^(IDP_LDAP_ADMIN_PASSWORD|LDAP_ADMIN_KEPT|LDAP_ADMIN_PASSWORD|LDAP_CONFIG_PASSWORD)=' "$T/envdump" \
   && ! grep -qF -- "$LEAF_VAL" "$T/probe" && ! grep -q 'IDP_LDAP_ADMIN_PASSWORD' "$T/probe" && no_value \
-  && ok "up past cutover-done: IDP_LDAP_ADMIN_PASSWORD in no child's environment, the value in compose up's (and its children's) alone, under the LDAP names ($(grep -c '^PATH=' <<< "$pre") dumps before it)" \
+  && ok "up past cutover-done: IDP_LDAP_ADMIN_PASSWORD given by hand reaches no child, compose up included; no LDAP name in any child's environment (#1891; $(grep -c '^PATH=' <<< "$pre") dumps before compose up)" \
   || bad "post-cutover up env" "rc=$rc; pre=$(grep -cF -- "$LEAF_VAL" <<< "$pre"); $(grep -F -- "$LEAF_VAL" "$T/envdump" | cut -d= -f1 | sort -u | tr '\n' ' '); $OUT"
 unset pre post L1_DB
 

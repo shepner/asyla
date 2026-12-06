@@ -30,13 +30,14 @@
 # (the cutover bundle, the two restores, the two starts, configure, count-check and cutover-done below are M5's
 # switches); restore refuses and points at restore-openldap and restore-keycloak. Once cutover-done
 # exists (on d05, never on a replica), up starts keycloak-db, openldap and keycloak together
-# (`--profile restored up -d --wait`) and needs IDP_LDAP_ADMIN_PASSWORD as well as
-# IDP_KEYCLOAK_DB_PASSWORD (exit 1, nothing started, without either: a compose run missing a value
-# would recreate a container without it), and refuses (exit 1, nothing started) when openldap-data,
-# openldap-config or keycloak-db is missing or empty (check_post_cutover_data); verify then checks
-# all three. Before it, up and verify are M1's, and up ignores IDP_LDAP_ADMIN_PASSWORD. Whatever the
-# switch, IDP_LDAP_ADMIN_PASSWORD is unset before any child runs; only post-cutover up's compose up
-# gets the value (as LDAP_ADMIN_PASSWORD and LDAP_CONFIG_PASSWORD).
+# (`--profile restored up -d --wait`) and needs IDP_KEYCLOAK_DB_PASSWORD (exit 1, nothing started,
+# without it: a compose run missing a value would recreate a container without it), and refuses
+# (exit 1, nothing started) when openldap-data, openldap-config or keycloak-db is missing or empty
+# (check_post_cutover_data); verify then checks all three. Before it, up and verify are M1's. up
+# never takes IDP_LDAP_ADMIN_PASSWORD (theOrg #1891): openldap runs with KEEP_EXISTING_CONFIG=true
+# and keeps the passwords its directory holds (compose.yml). Whatever the switch,
+# IDP_LDAP_ADMIN_PASSWORD is unset before any child runs, and no compose process gets
+# LDAP_ADMIN_PASSWORD or LDAP_CONFIG_PASSWORD from here.
 # No secret is in any file here or on the host. The workstation resolves the values from OpenBao
 # at deploy (build_host.py start_env, pull_token_env) and hands them to this process's environment;
 # this script maps them onto the names compose.yml passes by name. Only the long-running services
@@ -48,13 +49,12 @@
 #                                     (keycloak-db keeping it is the operator's call); up needs it.
 #                                     keycloak-backup takes it on stdin (restore-keycloak reads it
 #                                     on this script's stdin), never PGPASSWORD.
-#   IDP_LDAP_ADMIN_PASSWORD        -> LDAP_ADMIN_PASSWORD, LDAP_CONFIG_PASSWORD (openldap); up needs it
-#                                     once cutover-done exists and ignores it before
+#   IDP_LDAP_ADMIN_PASSWORD        -> never exported, never taken from the environment (#1891): only
+#                                     start-openldap's admin bind check and configure read it, on stdin
 #   IDP_DEPLOY_DEX_CLIENT_SECRET   -> never exported: keycloak-configure takes it on stdin (#86; M5;
 #                                     not sent in M1)
 # docker compose hands a name only to the services that list it (the override's keycloak lists no
-# KC_DB_PASSWORD), so only POSTGRES_PASSWORD, to keycloak-db, and past cutover-done the LDAP names,
-# to openldap, reach a container.
+# KC_DB_PASSWORD), so only POSTGRES_PASSWORD, to keycloak-db, reaches a container.
 # On any host but d05 (test01 as a replica of d05) up runs in replica mode: build_host.py sends a
 # replica no start_env, so keycloak-db gets a throwaway password made at run time (never d05's,
 # never written to a file by this script); the rest of up is as on d05, and openldap and keycloak
@@ -140,11 +140,11 @@
 #               configure). Prints the mode. Refused (exit 3, no docker run) with the name in the
 #               environment, on a replica, rolled back, a terminal or an empty read; exit 2 for an
 #               ARG. Writes no marker; not a cutover-done gate. Its exit passes through.
-#   start-openldap  reads IDP_LDAP_ADMIN_PASSWORD's value as one line on stdin; it reaches the
-#               compose process alone, as LDAP_ADMIN_PASSWORD and LDAP_CONFIG_PASSWORD, for
-#               `--profile restored up -d --no-deps --wait --wait-timeout START_WAIT_S openldap`; then
-#               an admin bind (ldapwhoami -y /dev/stdin through docker exec -i, the value on its
-#               stdin). A failed bind: openldap left running, no marker, exit 1.
+#   start-openldap  reads IDP_LDAP_ADMIN_PASSWORD's value as one line on stdin, for the bind check
+#               alone: `--profile restored up -d --no-deps --wait --wait-timeout START_WAIT_S openldap`
+#               gets no value (KEEP_EXISTING_CONFIG=true, #1891); then an admin bind (ldapwhoami -y
+#               /dev/stdin through docker exec -i, the value on its stdin). A failed bind: openldap
+#               left running, no marker, exit 1.
 #   start-keycloak  the same up for keycloak, with no value: no stdin read and no KC_DB_PASSWORD
 #               (keycloak reads its database password from OpenBao by its SPIFFE identity,
 #               compose.keycloak-spiffe.yml); the socket volume made first if absent (ensure_volume);
@@ -258,26 +258,15 @@ if [ -n "${IDP_CUTOVER_BUNDLE_IDENTITY+x}" ]; then
   CUT_ID_IN_ENV=true
 fi
 unset IDP_CUTOVER_BUNDLE_IDENTITY
-# IDP_LDAP_ADMIN_PASSWORD: only up past cutover-done takes it from the environment (build_host.py
-# start_env); start-openldap and configure refuse while it is set (LDAP_ADMIN_IN_ENV). Note its
-# presence; when up is among the switches, keep a private copy (never exported; xtrace off from here
-# on in that run, as start-openldap's read does); then unset it before any child runs (dirname below
-# included) or common.env is sourced. Only post-cutover up's docker compose up gets the value, under
-# compose.yml's names (do_up).
+# IDP_LDAP_ADMIN_PASSWORD: no switch takes it from the environment (theOrg #1891: openldap runs with
+# KEEP_EXISTING_CONFIG=true and gets no password; build_host.py start_env no longer sends it);
+# start-openldap and configure read it on stdin and refuse while it is set (LDAP_ADMIN_IN_ENV). Note
+# its presence, keep no copy, and unset it before any child runs (dirname below included) or
+# common.env is sourced.
 LDAP_ADMIN_IN_ENV=false
-LDAP_ADMIN_KEPT=""
 if [ -n "${IDP_LDAP_ADMIN_PASSWORD+x}" ]; then
   LDAP_ADMIN_IN_ENV=true
-  for sw_arg in "$@"; do
-    if [ "$sw_arg" = up ]; then
-      { set +x; } 2>/dev/null
-      LDAP_ADMIN_KEPT="$IDP_LDAP_ADMIN_PASSWORD"
-      break
-    fi
-  done
-  unset sw_arg
 fi
-export -n LDAP_ADMIN_KEPT
 unset IDP_LDAP_ADMIN_PASSWORD
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -400,9 +389,9 @@ require_db_secret() {
 POST_CUTOVER=false
 cutover_is_done() { [ -e "$STATE_DIR/$CUTOVER_DONE" ]; }
 
-# up's values on d05: IDP_KEYCLOAK_DB_PASSWORD always; IDP_LDAP_ADMIN_PASSWORD once cutover-done
-# exists (exit 1, nothing started, without it: LDAP_ADMIN_KEPT, the top's private copy), and dropped
-# before it (M1 starts nothing that takes it). Presence only; never prints a value.
+# up's values on d05: IDP_KEYCLOAK_DB_PASSWORD alone, before and past cutover-done. Past it up
+# starts openldap too, with no value (KEEP_EXISTING_CONFIG=true, theOrg #1891), so it needs no
+# IDP_LDAP_ADMIN_PASSWORD. Presence only; never prints a value.
 up_secrets() {
   if cutover_is_done && { [ -e "$STATE_DIR/$ROLLED_BACK" ] || [ -L "$STATE_DIR/$ROLLED_BACK" ]; }; then
     echo "[ERROR] up: refused: $STATE_DIR/$ROLLED_BACK exists (rollback-stop stood d05's openldap and keycloak down after a rollback to the Mini); past $STATE_DIR/$CUTOVER_DONE up would start them again: run rollback-reset first; not starting" >&2
@@ -410,13 +399,8 @@ up_secrets() {
   fi
   require_db_secret
   if cutover_is_done; then
-    if [ "${#LDAP_ADMIN_KEPT}" -eq 0 ]; then
-      echo "[ERROR] IDP_LDAP_ADMIN_PASSWORD is not in this process's environment; past $STATE_DIR/$CUTOVER_DONE up starts openldap and keycloak too and needs it (build_host.py start_env, from OpenBao); not starting" >&2
-      exit 1
-    fi
     POST_CUTOVER=true
   else
-    LDAP_ADMIN_KEPT=""
     POST_CUTOVER=false
   fi
 }
@@ -433,7 +417,6 @@ replica_db_secret() {
     exit 1
   fi
   IDP_KEYCLOAK_DB_PASSWORD="$v"
-  LDAP_ADMIN_KEPT=""
   unset IDP_DEPLOY_DEX_CLIENT_SECRET
   echo "[INFO] Replica of $SERVING_HOST ($(hostname -s)): keycloak-db with a throwaway password; openldap and keycloak never start"
 }
@@ -441,8 +424,7 @@ replica_db_secret() {
 # Exports only the names a long-running service lists (compose.yml): POSTGRES_PASSWORD, for
 # keycloak-db. Never KC_DB_PASSWORD (keycloak reads it from OpenBao by its SPIFFE identity,
 # compose.keycloak-spiffe.yml), PGPASSWORD or VAULT_DEX_CLIENT_SECRET (their one-shots take the
-# value on stdin). The LDAP names are not exported here: do_up's post-cutover compose up alone gets
-# them, from LDAP_ADMIN_KEPT.
+# value on stdin). The LDAP names are exported nowhere: openldap takes no password (theOrg #1891).
 map_secrets() {
   if [ -n "${IDP_KEYCLOAK_DB_PASSWORD:-}" ]; then
     POSTGRES_PASSWORD="$IDP_KEYCLOAK_DB_PASSWORD"
@@ -659,8 +641,8 @@ check_post_cutover_data() {   # check_post_cutover_data WHO
 # POST_CUTOVER (up_secrets): the same, with the data check (check_post_cutover_data) before
 # ensure_dirs, then the socket volume if absent (ensure_volume), then keycloak-db, openldap and
 # keycloak together (--profile restored, no ops one-shot), waited for START_WAIT_S, with
-# map_secrets' export and the LDAP names from LDAP_ADMIN_KEPT in that compose process's
-# environment alone (its own subshell).
+# map_secrets' export alone in that compose process's environment (its own subshell); no LDAP name
+# (openldap takes no password, KEEP_EXISTING_CONFIG=true, theOrg #1891).
 do_up() {
   ensure_networks || return
   pull_missing || return
@@ -672,9 +654,7 @@ do_up() {
   check_leaf
   if [ "$POST_CUTOVER" = true ]; then
     ensure_volume || return
-    ( LDAP_ADMIN_PASSWORD="$LDAP_ADMIN_KEPT" LDAP_CONFIG_PASSWORD="$LDAP_ADMIN_KEPT"
-      builtin export LDAP_ADMIN_PASSWORD LDAP_CONFIG_PASSWORD
-      builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" --profile restored \
+    ( builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" --profile restored \
         up -d --wait --wait-timeout "$START_WAIT_S" keycloak-db openldap keycloak ) || {
       echo "[ERROR] keycloak-db, openldap and keycloak did not all become healthy within ${START_WAIT_S}s" >&2
       return 1
@@ -1590,9 +1570,10 @@ dhparam_ensure() {   # dhparam_ensure SWITCH
 # bb456ee): `--profile restored up -d --no-deps --wait SERVICE` over the restored data, with
 # --wait-timeout START_WAIT_S (IDENTITY_PLATFORM_START_WAIT_S, default 300; asyla's, as up's).
 # start-openldap's value (IDP_LDAP_ADMIN_PASSWORD) is one line on this script's stdin
-# (scripts/app_switch.sh writes it), read as leaf-issue reads its value, and reaches the docker
-# compose process alone, in its environment under the names compose.yml passes by name
-# (LDAP_ADMIN_PASSWORD and LDAP_CONFIG_PASSWORD): never an argv, a file or a log. start-keycloak
+# (scripts/app_switch.sh writes it), read as leaf-issue reads its value, for the admin bind check
+# alone: the docker compose process gets no value (openldap runs with KEEP_EXISTING_CONFIG=true and
+# takes no LDAP_ADMIN_PASSWORD or LDAP_CONFIG_PASSWORD, theOrg #1891); never an argv, an
+# environment, a file or a log. start-keycloak
 # takes no value (theOrg #1716): no stdin read, no KC_DB_PASSWORD; keycloak reads its database
 # password from OpenBao by its SPIFFE identity (compose.keycloak-spiffe.yml), and its socket volume
 # is made first when absent (ensure_volume; a failure exits 1 with no up and no marker). An
@@ -1675,19 +1656,13 @@ do_start() {   # do_start SWITCH VALUE_NAME|- SERVICE MARKER [ARG...]
   fi
   echo "[INFO] $sw: starting $svc (--profile restored, --no-deps; healthy within ${START_WAIT_S}s)"
   # run_compose's argv, with `builtin exec docker` in its own subshell: the docker program, never a
-  # function; the value only in that subshell's environment. keycloak gets none: it reads its
-  # database password from OpenBao by its SPIFFE identity (compose.keycloak-spiffe.yml), and a
-  # by-hand IDP_KEYCLOAK_DB_PASSWORD is dropped from that subshell.
-  if [ "$svc" = openldap ]; then
-    ( LDAP_ADMIN_PASSWORD="$pw" LDAP_CONFIG_PASSWORD="$pw"
-      builtin export LDAP_ADMIN_PASSWORD LDAP_CONFIG_PASSWORD
-      builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" --profile restored \
-        up -d --no-deps --wait --wait-timeout "$START_WAIT_S" openldap ) || rc=$?
-  else
-    ( builtin unset IDP_KEYCLOAK_DB_PASSWORD KC_DB_PASSWORD
-      builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" --profile restored \
-        up -d --no-deps --wait --wait-timeout "$START_WAIT_S" keycloak ) || rc=$?
-  fi
+  # function. Neither service gets a value: openldap runs with KEEP_EXISTING_CONFIG=true and keeps
+  # the restored copy's passwords (compose.yml, theOrg #1891; pw is a local never exported), and
+  # keycloak reads its database password from OpenBao by its SPIFFE identity
+  # (compose.keycloak-spiffe.yml); a by-hand IDP_KEYCLOAK_DB_PASSWORD is dropped from that subshell.
+  ( builtin unset IDP_KEYCLOAK_DB_PASSWORD KC_DB_PASSWORD
+    builtin exec docker compose "${COMPOSE_F[@]}" --project-directory "$SCRIPT_DIR" --profile restored \
+      up -d --no-deps --wait --wait-timeout "$START_WAIT_S" "$svc" ) || rc=$?
   if [ "$rc" -ne 0 ]; then
     unset -v pw
     echo "[ERROR] $sw: $svc did not start and become healthy within ${START_WAIT_S}s (docker compose exited $rc); no $marker marker" >&2
@@ -2030,7 +2005,7 @@ do_cutover_done() {
     fi
   done
   write_state "$CUTOVER_DONE" "date $(date -u +%Y-%m-%dT%H:%M:%SZ </dev/null)" "${lines[@]}" || return 1
-  echo "[INFO] $sw: recorded; up now starts keycloak-db, openldap and keycloak and needs IDP_KEYCLOAK_DB_PASSWORD and IDP_LDAP_ADMIN_PASSWORD"
+  echo "[INFO] $sw: recorded; up now starts keycloak-db, openldap and keycloak and needs IDP_KEYCLOAK_DB_PASSWORD"
 }
 
 # count-check: DEPLOY.md cutover step 7, Counts (theOrg bb456ee): keycloak-backup backup on d05 into
@@ -3333,8 +3308,8 @@ usage() {
   echo "                    in the environment (from OpenBao at deploy; never in a file)" >&2
   echo "                    (replica: a throwaway password made at run time; still keycloak-db alone)" >&2
   echo "                    Once cutover-done exists (d05): keycloak-db, openldap and keycloak together" >&2
-  echo "                    (--profile restored up -d --wait); needs IDP_LDAP_ADMIN_PASSWORD too, else exit 1;" >&2
-  echo "                    exit 1 too when openldap-data, openldap-config or keycloak-db is missing or empty" >&2
+  echo "                    (--profile restored up -d --wait); openldap gets no password (KEEP_EXISTING_CONFIG);" >&2
+  echo "                    exit 1 when openldap-data, openldap-config or keycloak-db is missing or empty" >&2
   echo "  pull           - Pull all six images now, keycloak-spiffe's included (needs IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN)" >&2
   echo "  images          - Pull missing images, then list the default services' images (build_host.py's replica guard)" >&2
   echo "  image-id keycloak - The id of the image here that compose.keycloak-spiffe.yml names for keycloak" >&2
@@ -3366,8 +3341,9 @@ usage() {
   echo "  cutover-clean   - M5: remove cutover/bundle.tar.age and temp downloads (fetched kept);" >&2
   echo "                    refused once cutover-done. Runs alone. Not on a replica" >&2
   echo "  start-openldap  - M5: start openldap (--profile restored up -d --no-deps --wait) over the restored" >&2
-  echo "                    volumes, then check an admin bind; reads IDP_LDAP_ADMIN_PASSWORD's value as one" >&2
-  echo "                    line on stdin (scripts/app_switch.sh); needs unpacked and restored-openldap;" >&2
+  echo "                    volumes with no password, then check an admin bind; reads IDP_LDAP_ADMIN_PASSWORD's" >&2
+  echo "                    value as one line on stdin for that bind alone (scripts/app_switch.sh); needs" >&2
+  echo "                    unpacked and restored-openldap;" >&2
   echo "                    writes started-openldap. Runs alone. Not on a replica" >&2
   echo "  start-keycloak  - M5: start keycloak the same way; no value (it reads its database password from" >&2
   echo "                    OpenBao by its SPIFFE identity); makes the volume $SOCKET_VOLUME if absent;" >&2

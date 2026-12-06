@@ -12,7 +12,7 @@ SecretSpec) or the first move, the one command is deploy: add, the deploy, only.
 d05/host.toml [[app]] identity-platform pull_token_env and start_env. The command:
 
     cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN \\
-        IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD -- \\
+        IDP_KEYCLOAK_DB_PASSWORD -- \\
         python3 projects/asyla-hosts/d05/apps/identity-platform/keycloak_holder.py deploy [--dry-run]
 
 add and only stay for a step-by-step run (add needs only the pull token, only needs no value):

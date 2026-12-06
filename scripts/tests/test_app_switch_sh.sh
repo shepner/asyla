@@ -390,7 +390,7 @@ go "$H" h01 unanchored x a; refused $? "an unanchored switch_args pattern" "anch
 go "$H" h01 broken x a; refused $? "a switch_args pattern that does not compile" "does not compile"
 
 # --- d05's allowlist: each value goes to its one switch alone ---
-"$REAL_PY" - "$REPO/d05/host.toml" <<'PY' && ok "d05 switch_env: LDAP_PROVISIONER_PASSWORD for leaf-issue, the pull token for fetch-bundle, the age identity for unpack-bundle, keycloak-db's for restore-keycloak, none for start-keycloak (theOrg #1716), the LDAP admin's for start-openldap, the LDAP admin's then the deploy Dex client's for configure, the deploy Dex client's alone for check-reset-off and check-mail-off, no other VAR (reset-cutover, cutover-clean, restore-openldap, count-check, cutover-done, restore-mirror, restore-mirror-accept-age, reset-mirror, mirror-check, rollback-stop and rollback-reset none); no up or restore switch listed; build restore false; start_env keycloak-db's then the LDAP admin's; switch_args for fetch-bundle and unpack-bundle alone" || bad "d05 switch_env"
+"$REAL_PY" - "$REPO/d05/host.toml" <<'PY' && ok "d05 switch_env: LDAP_PROVISIONER_PASSWORD for leaf-issue, the pull token for fetch-bundle, the age identity for unpack-bundle, keycloak-db's for restore-keycloak, none for start-keycloak (theOrg #1716), the LDAP admin's for start-openldap, the LDAP admin's then the deploy Dex client's for configure, the deploy Dex client's alone for check-reset-off and check-mail-off, no other VAR (reset-cutover, cutover-clean, restore-openldap, count-check, cutover-done, restore-mirror, restore-mirror-accept-age, reset-mirror, mirror-check, rollback-stop and rollback-reset none); no up or restore switch listed; build restore false; start_env keycloak-db's alone (no LDAP admin's, theOrg #1891); switch_args for fetch-bundle and unpack-bundle alone" || bad "d05 switch_env"
 import sys, tomllib
 a = [x for x in tomllib.load(open(sys.argv[1], "rb"))["app"] if x["name"] == "identity-platform"][0]
 se = a["switch_env"]
@@ -408,7 +408,7 @@ assert set(se) == {"leaf-issue", "leaf-renew", "leaf-schedule-install", "leaf-sc
                    "rollback-stop", "rollback-reset"}, sorted(se)
 assert not {"up", "pull", "images", "verify", "down", "restore"} & set(se), se
 assert a["restore"] is False, a["restore"]
-assert a["start_env"] == ["IDP_KEYCLOAK_DB_PASSWORD", "IDP_LDAP_ADMIN_PASSWORD"], a["start_env"]
+assert a["start_env"] == ["IDP_KEYCLOAK_DB_PASSWORD"], a["start_env"]
 assert a["switch_args"] == {"fetch-bundle": ["^m5-[0-9a-f]{12}$"],
                             "unpack-bundle": ["^[0-9a-f]{64}$"] * 3}, a["switch_args"]
 PY

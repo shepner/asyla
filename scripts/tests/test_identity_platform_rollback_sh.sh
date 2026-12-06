@@ -331,8 +331,8 @@ done
 run -- up; rc=$?
 blocked 1 up "past cutover-done" "up: refused: $SW/rolled-back exists"
 UPV=x   # a stand-in start_env value, set through a variable so no fixture reads as a secret
-run IDP_KEYCLOAK_DB_PASSWORD="$UPV" IDP_LDAP_ADMIN_PASSWORD="$UPV" -- up; rc=$?
-blocked 1 up "past cutover-done, both start_env values set" "up: refused: $SW/rolled-back exists"
+run IDP_KEYCLOAK_DB_PASSWORD="$UPV" -- up; rc=$?
+blocked 1 up "past cutover-done, the start_env value set (theOrg #1891: keycloak-db's alone)" "up: refused: $SW/rolled-back exists"
 PRE=1 stopped
 run -- up; rc=$?
 [ "$rc" -eq 1 ] && ! echo "$OUT" | grep -qF "rolled-back exists" && echo "$OUT" | grep -qF "IDP_KEYCLOAK_DB_PASSWORD is not in this process's environment" \

@@ -29,9 +29,10 @@
 # Changes from the example, each asyla's choice:
 # - both networks are external: identity-platform.sh creates them (edge with --internal), so
 #   internal-access hosts/d05's Caddy can join edge at 10.213.5.2 whichever project starts first;
-# - every secret is passed by name only, LDAP_ADMIN_PASSWORD and LDAP_CONFIG_PASSWORD included (the
-#   example's `${LDAP_ADMIN_PASSWORD:?}` makes every compose call need the value, M1's included);
-#   identity-platform.sh maps the workstation's IDP_* values onto these names;
+# - every secret is passed by name only (identity-platform.sh maps the workstation's IDP_* values
+#   onto these names), and openldap gets neither LDAP_ADMIN_PASSWORD nor LDAP_CONFIG_PASSWORD at
+#   all: it runs with KEEP_EXISTING_CONFIG=true and keeps the passwords its directory holds (theOrg
+#   #1891; the example's `${LDAP_ADMIN_PASSWORD:?}` made every compose call need the value);
 # - KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out: asyla has no read of
 #   them, and the M5 cutover restores a sealed database that already has its admin;
 # - keycloak and openldap are in profile `restored`, as in the example since 47f65add (still at 2c9beed9), so no
@@ -127,9 +128,13 @@ services:
       - LDAP_ORGANISATION=theOrg
       - LDAP_DOMAIN=theorg.local
       - LDAP_BASE_DN=dc=theorg,dc=local
-      # Names only: identity-platform.sh sets both from IDP_LDAP_ADMIN_PASSWORD.
-      - LDAP_ADMIN_PASSWORD
-      - LDAP_CONFIG_PASSWORD
+      # No LDAP_ADMIN_PASSWORD or LDAP_CONFIG_PASSWORD, not even by name (theOrg #1891): the
+      # directory keeps the passwords it holds. KEEP_EXISTING_CONFIG=true is what makes that safe:
+      # without it a recreate over d05's config (it holds the marker
+      # docker-openldap-was-admin-password-set) resets cn=admin and cn=config to the image defaults.
+      # Proven by the lab identity-platform a040ba8, lab/openldap-no-env, 7 of 7. On EMPTY volumes
+      # it would init with the image default instead: README.md "openldap's passwords".
+      - KEEP_EXISTING_CONFIG=true
       - LDAP_TLS=true
       - LDAP_TLS_VERIFY_CLIENT=never
       - LDAP_TLS_CRT_FILENAME=ldap.crt
