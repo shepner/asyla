@@ -996,7 +996,8 @@ docker run --rm -v "$PWD/d06/apps/observability/prometheus:/r:ro" -w /r/tests --
 - After a reboot or a Docker restart, restart policies ignore `depends_on`, so a reader can start
   before the proxy is healthy. Vector waits (above); the exporter's scrapes are empty until the
   proxy answers.
-- communications' Vector stays at 696e155 or later (`COMMS_VECTOR_TAG`, Vector 0.56). Vector 0.40
+- communications' Vector stays at 696e155 or later (Vector 0.56; since theOrg #1892 pinned by
+  digest in communications' `compose.yml` at 4e83164e, `COMMS_VECTOR_TAG` before it). Vector 0.40
   never reopened its events stream after a proxy restart (`communications.sh`).
 
 ### Checks

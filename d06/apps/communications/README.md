@@ -22,11 +22,13 @@ theOrg's own deploy does not target d06.
   otherwise `up` warns (for `docker-ro`: deploy observability first) and the stack's logs and
   chronicle episodes are lost until it is started again. `import PATH`
   stands alone (C4: another host's backup into the mirror; below, Import), as does
-  `image-id SERVICE` (the local id of the image compose.yml names for it; d05 lists the relay's).
+  `image-id SERVICE` (the local id of the image compose.yml names for it; d05 lists the relay's and
+  vector's).
   `relay-status` and `relay-arm` (the heal's wrapping token on stdin) are kept for the back-out
   only (below, Mail relay).
-- `relay_holder.py`: runs on the workstation; puts the mail relay's image id on d05's list for its
-  SPIFFE identity (below, Mail relay).
+- `relay_holder.py`: runs on the workstation; puts the image id of the mail relay, or with
+  `--service vector` of vector, on d05's list for its SPIFFE identity (below, Mail relay, and Vector
+  by SPIFFE identity).
 - `theorg-v2-root.crt`: step-ca's public root, which `up` places for the mail relay.
 - `compose.no-ticketing.yml`: added by `up` only when ticketing's network is missing (below).
 - `import_from_host.sh`: runs on the workstation; the Mini's final backup into d06's mirror (Import).
@@ -37,8 +39,9 @@ theOrg's own deploy does not target d06.
 ## Names and ports
 
 - Compose project `communications`, so containers are `communications-<service>-1`. Network
-  `communications_net`; vector is also on `observability_observability-net`, where Loki is
-  `loki:3100` (plain HTTP), and on `docker-ro` (internal, made by observability), where it reaches
+  `communications_net`; vector is also on `observability_observability-net` (where it pushed to
+  `loki:3100`, plain HTTP, before theOrg #1892; it now pushes to `https://loki.asyla.org`, below,
+  Vector by SPIFFE identity), and on `docker-ro` (internal, made by observability), where it reaches
   the Docker API at `tcp://docker-ro-proxy-1:2375` (`DOCKER_HOST`). It mounts no Docker socket.
   Chronicle episodes go to `10.0.0.150:6000` (memory-system, off the host).
 - webhook-to-mq-vikunja alone also joins ticketing's network (`ticketing_net`, external: ticketing's
@@ -68,12 +71,15 @@ environment, then `communications.sh backup update up verify`. Third-party image
 its multi-arch index (16.15, read with `docker buildx imagetools inspect` on 2026-11-10; to move
 it, read the index digest the same way and change `compose.yml`).
 
-vector is at its own tag, `COMMS_VECTOR_TAG` in `communications.sh`,
-`696e15527e0dedc6d58f405b920f9382d351e170` (theOrg 696e155, Vector 0.56), whose vector reads the
-Docker API through the read-only proxy (asyla #1844). Never one before 696e155 behind the proxy:
-Vector 0.40 never reopened its events stream after the proxy restarted. Pin another by hand with
-`COMMS_VECTOR_TAG_OVERRIDE`. d04's Gitea keep pattern names 696e155, so Gitea keeps the image
-(`d04/apps/gitea/gitea.sh`; the operator saves the same pattern in Gitea's web page).
+vector is pinned by digest in `compose.yml`, as the mail relay is, not by a tag in
+`communications.sh` (theOrg #1892; below, Vector by SPIFFE identity):
+`communications-vector-spiffe:4e83164e8d6a8b875cf524c13c90078ccb5bdbd2@sha256:822f0cdf...2d9`
+(theOrg communications PR 61's merge, Vector 0.56), whose vector reads the Docker API through the
+read-only proxy (asyla #1844) and gets its Loki password by its SPIFFE identity. Never one before
+696e155 behind the proxy: Vector 0.40 never reopened its events stream after the proxy restarted.
+`COMMS_VECTOR_TAG` and its override are gone. d04's Gitea keep pattern names 4e83164e, and
+696e155 (the image before it, for the back-out), so Gitea keeps both (`d04/apps/gitea/gitea.sh`;
+the operator saves the same pattern in Gitea's web page).
 
 Pulls never log in and never write a credential: they run under a throwaway `DOCKER_CONFIG` whose
 `config.json` names only the helper beside the script, which hands Docker the `theorg-registry`
@@ -236,6 +242,14 @@ The anonymous check is theOrg's `scripts/check_nats_refuses_anonymous.sh` and
 `NATS_CONTAINER=communications-nats-1` and the chat-api image at `COMMS_TAG` as the probe image,
 from inside `communications_net`. Update them only by copying a later theOrg commit's files whole.
 
+vector's check comes before the relay's (theOrg #1892; below, Vector by SPIFFE identity). Absent
+warns. Otherwise it waits up to `COMMS_VECTOR_WAIT_S` (90 s) for vector to be running and healthy
+(its health check reads Vector's own metrics, which serve only once SecretSpec got the password and
+started Vector), then checks that it runs compose.yml's image and that its log since this start
+has no line of `spiffe-entrypoint.sh`'s die (`vector-spiffe: `) or of `vector-entrypoint.sh`'s
+refusals (`vector-entrypoint: LOKI_TLS`). Each of these is fatal. It reads the container's State
+and image reference only, never the rest of its Config (which holds its environment).
+
 The mail relay's check (below) is the last one (asyla #1861). Absent warns. `waiting` or `armed`,
 the wrapped mode's states, are fatal: the relay runs an image or settings from before its SPIFFE
 identity. Otherwise it waits for the relay to be healthy, then checks that it runs compose.yml's
@@ -359,7 +373,61 @@ the rest and warns that vector did not start. The deploy command is in the obser
 
 Back out: [Back out (asyla #1844)](../observability/README.md#back-out-asyla-1844), communications
 before observability. Its commits carry `asyla #1844, communications`; after the revert vector
-mounts the socket again at `COMMS_TAG`.
+mounts the socket again at `COMMS_TAG`. Back out theOrg #1892 (below) first.
+
+## Vector by SPIFFE identity (theOrg #1892)
+
+vector pushes the stack's logs to Loki through observability's authenticated gateway,
+`https://loki.asyla.org` (d06's Caddy, Let's Encrypt, in front of `loki-gateway`), as the account
+`vector-communications` (observability `loki-clients.toml`), instead of to `loki:3100` in plain HTTP
+with no account. Its password is read at each start from OpenBao by its SPIFFE identity
+`spiffe://theorg.asyla.org/d06/communications/vector` (role `spiffe-communications-vector`, d05's
+`hostid/spiffe-roles.json`): theOrg communications' `communications-vector-spiffe` image runs
+`spiffe-entrypoint.sh`, which fetches a JWT-SVID from d06's SPIRE agent over the socket in the
+external volume `workload-identity-agent-socket` (read-only), and SecretSpec, which logs in, reads
+profile `d06`'s record (`hubs/asyla/own/loki-clients/vector-communications`) and starts Vector with
+the password in Vector's process environment only. No token or password is in `compose.yml`, the
+deploy or `docker inspect`; `spiffe-entrypoint.sh` refuses to start when the container's
+environment has `LOKI_PUSH_PASSWORD`. A failure exits and the restart policy tries again, so it
+signs in by itself after any restart or reboot. `compose.yml` folds in theOrg's
+`compose.vector-spiffe.yml` and `compose.vector-spiffe-docker-ro.yml` at `4e83164e` (environment:
+`LOKI_ADDRESS=loki.asyla.org:443`, `LOKI_TLS=system`, `OPENBAO_ADDR=https://vault.asyla.org`,
+`OPENBAO_SPIFFE_ROLE`, `VECTOR_SECRETSPEC_PROFILE=d06`; `init: true`; no `OPENBAO_CACERT`, as
+`vault.asyla.org` is Let's Encrypt's).
+
+SPIRE gives that identity only to the container of project `communications`, service `vector`, on
+d06, while it runs an image whose id d05's `hostid/image-digests.json` lists for it. So the image is
+pinned by digest, and a new pin is a change of `compose.yml`, of d04's Gitea keep pattern and of
+d05's list, deployed with `relay_holder.py --service vector deploy` (its docstring has the steps
+and the names), not a plain `build_host.py` run:
+
+```bash
+cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN \
+    COMMS_POSTGRES_PASSWORD COMMS_NATS_WEBHOOK_MQ_USERNAME COMMS_NATS_WEBHOOK_MQ_PASSWORD \
+    COMMS_CHAT_API_TOKEN COMMS_VIKUNJA_WEBHOOK_SECRET COMMS_CHAT_OIDC_CLIENT_SECRET \
+    -- \
+    python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py --service vector deploy
+```
+
+What must exist before the first move:
+
+- the Loki account `vector-communications` on observability's gateway, with its record in OpenBao
+  (asyla-hosts MR !25, deployed);
+- d05's holder table with `d06/communications/vector` and its role, and SPIRE's entry for it read
+  back (asyla-hosts MR !26, deployed);
+- `4e83164e` in the keep pattern the operator saves in Gitea's web page;
+- master's scripts on d05 and d06;
+- from d06, a container on `communications_net` that resolves `loki.asyla.org`, reaches d06's Caddy
+  on 443 and reaches `vault.asyla.org`.
+
+Then `relay_holder.py --service vector deploy` (above) puts the image id on d05's list, deploys, and
+waits for `verify`'s vector check (above, Verify).
+
+Back out: revert this change's merge request and redeploy: `build_host.py d06 build --only apps
+--app communications --apply` under the same `credentials.py exec` names (the reverted
+`relay_holder.py` has no `--service`). The image before it, `communications-vector` at 696e155 (`COMMS_VECTOR_TAG` again after the revert), is
+unchanged and still kept on Gitea; vector then pushes to `loki:3100` again. d05's list entry for
+vector can stay: nothing else runs as that holder.
 
 ## Lab
 

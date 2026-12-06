@@ -8,11 +8,14 @@
 # - no container_name but vector's, so containers are communications-<service>-1 (the anonymous
 #   check's NATS_CONTAINER=communications-nats-1); vector keeps the name vector-http.toml excludes;
 # - the network is named communications_net, so internal-access hosts/d06 can join it; vector is
-#   also on observability's network, where Loki is loki:3100 (plain HTTP, no account);
+#   also on observability's network (where it pushed to loki:3100 before theOrg #1892);
 # - vector mounts no Docker socket: it reads the Docker API through observability's read-only proxy
 #   on the network docker-ro (theOrg compose.docker-ro-proxy.yml at 696e155, folded in; theOrg
-#   #1824, asyla #1844), on its own tag, COMMS_VECTOR_TAG (Vector 0.56; 0.40 never reopened its
-#   events stream after the proxy restarted);
+#   #1824, asyla #1844);
+# - vector pushes to Loki through its authenticated gateway, https://loki.asyla.org, as account
+#   vector-communications, with the password read from OpenBao by its SPIFFE identity (theOrg
+#   #1892; compose.vector-spiffe.yml and compose.vector-spiffe-docker-ro.yml at 4e83164e, folded
+#   in): pinned by digest, as mail-relay, its block below;
 # - published on 127.0.0.1 only: chat-api 9098, nats monitoring 8222, the exporter 7777 (verify
 #   reads 9098 and 8222 on the host). 4222, 8080 (NATS over WebSocket) and 9092 are not published;
 # - nothing scrapes communications yet: the prometheus.* labels below are theOrg's and do nothing
@@ -23,10 +26,9 @@
 # communications.sh, which the workstation hands the values at deploy and which refuses to start
 # when one is empty. nats gets its users' passwords from a compose override communications.sh
 # generates at each start (environment NAMES only); without it nats refuses to start (fail closed).
-# - mail-relay is pinned by digest and signs in to OpenBao by its SPIFFE identity (asyla #1861):
-#   its block below.
-# Run with communications.sh (it sets COMMS_ROOT, COMMS_REGISTRY, COMMS_TAG and COMMS_VECTOR_TAG
-# and keeps the order).
+# - mail-relay and vector are pinned by digest and sign in to OpenBao by their SPIFFE identities
+#   (asyla #1861, theOrg #1892): their blocks below. Neither gets a token or a password here.
+# Run with communications.sh (it sets COMMS_ROOT, COMMS_REGISTRY and COMMS_TAG and keeps the order).
 name: communications
 
 services:
@@ -200,24 +202,57 @@ services:
   # vector-entrypoint.sh (theOrg 52294ca) starts Vector only once GET /containers/json answers,
   # logging "waiting for the Docker API" until then: Vector lists the containers once at start and
   # never retries. Nothing scrapes this Vector, so a wait is seen in its log and as missing
-  # communications lines in Loki, not as an alert. Its own tag (communications.sh,
-  # COMMS_VECTOR_TAG), so the rest of the stack stays at COMMS_TAG.
+  # communications lines in Loki, not as an alert.
+  # It pushes to Loki through the authenticated gateway https://loki.asyla.org (d06's Caddy, Let's
+  # Encrypt, in front of observability's loki-gateway) as account vector-communications, and signs
+  # in to OpenBao by its SPIFFE identity for that account's password (theOrg #1892, theOrg
+  # communications compose.vector-spiffe.yml and compose.vector-spiffe-docker-ro.yml at 4e83164e,
+  # folded in): spiffe-entrypoint.sh asks d06's SPIRE agent, over the socket in the external volume
+  # workload-identity-agent-socket, for a JWT-SVID, SecretSpec logs in as
+  # spiffe-communications-vector, reads profile d06's record and starts Vector with the password in
+  # Vector's process environment only (never in compose's or `docker inspect`). By itself after any
+  # restart or reboot: a failure exits and the restart policy tries again. SPIRE gives that identity
+  # to the container of compose project communications, service vector, and only to the image ids
+  # d05's hostid/image-digests.json lists for it (relay_holder.py --service vector puts them
+  # there). So the image is pinned by digest, at theOrg communications 4e83164e (PR 61's merge; the
+  # tag is kept on gitea by d04/apps/gitea/gitea.sh's keep pattern), not by COMMS_TAG or an
+  # override: one that followed a tag would change by itself and lose its identity. Back out
+  # (README.md, Vector by SPIFFE identity): revert theOrg #1892's change to this block and to
+  # communications.sh, and redeploy; the image before it, communications-vector:696e155, is
+  # unchanged and still kept on gitea.
   vector:
-    image: ${COMMS_REGISTRY:?}/communications-vector:${COMMS_VECTOR_TAG:?}
-    # vector-http.toml excludes its own logs by this name.
+    image: gitea.asyla.org/theorg/communications-vector-spiffe:4e83164e8d6a8b875cf524c13c90078ccb5bdbd2@sha256:822f0cdf2a3236c10436785a445da79584dc7a5181d7440a90e15460e71d2dc9
+    # SecretSpec starts Vector as its child and forwards signals, but reaps no grandchildren: an
+    # init process does (theOrg's compose.vector-spiffe.yml).
+    init: true
+    # vector-gateway.toml excludes its own logs by this name.
     container_name: communications-vector-1
     user: root
     environment:
       VECTOR_LOG: info
-      # No loki-ca volume, so the image takes vector-http.toml: plain HTTP inside observability's
-      # network on this host. chronicle-ingest is memory-system's, off the host.
-      LOKI_ADDRESS: loki:3100
+      # LOKI_TLS=system: vector-entrypoint.sh takes vector-gateway.toml, HTTPS to the gateway trusted
+      # by the image's system store, with the password; without the password it refuses to start.
+      LOKI_ADDRESS: loki.asyla.org:443
+      LOKI_TLS: system
+      # chronicle-ingest is memory-system's, off the host.
       CHRONICLE_VECTOR_ADDRESS: 10.0.0.150:6000
       DOCKER_HOST: tcp://docker-ro-proxy-1:2375
+      # None of these is a secret. vault.asyla.org is Let's Encrypt's, which the system store holds,
+      # so no OPENBAO_CACERT. The Loki push password is never set here; spiffe-entrypoint.sh refuses
+      # to start when the container's environment has LOKI_PUSH_PASSWORD.
+      OPENBAO_ADDR: https://vault.asyla.org
+      # secrets-vault policies/spiffe.toml (d05 hostid/spiffe-roles.json, holder d06/communications/vector).
+      OPENBAO_SPIFFE_ROLE: spiffe-communications-vector
+      # The profile in theOrg's vector-secretspec/secretspec.toml: the record
+      # hubs/asyla/own/loki-clients/vector-communications.
+      VECTOR_SECRETSPEC_PROFILE: d06
     labels:
       socket-proxy.allow.get: '(/v1\.[0-9]+)?/(events|containers/json|containers/[0-9a-f]{64}/(json|logs))'
     volumes:
       - ${COMMS_ROOT:?}/vector:/var/lib/vector
+      # The SPIRE agent's socket: the directory, not the socket, as the agent replaces api.sock
+      # whenever it starts. Read-only.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:9598/metrics >/dev/null || exit 1"]
       interval: 30s
@@ -324,8 +359,9 @@ networks:
     external: true
 
 volumes:
-  # The SPIRE agent's socket directory, owned by d06/apps/workload-identity-agent (mail-relay's
-  # SPIFFE identity, asyla #1861). External, so compose neither makes nor removes it;
-  # communications.sh up makes it, empty, only when that app has not (ensure_volume).
+  # The SPIRE agent's socket directory, owned by d06/apps/workload-identity-agent (the SPIFFE
+  # identities of mail-relay, asyla #1861, and vector, theOrg #1892). External, so compose neither
+  # makes nor removes it; communications.sh up makes it, empty, only when that app has not
+  # (ensure_volume).
   workload-identity-agent-socket:
     external: true
