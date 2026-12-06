@@ -314,16 +314,22 @@ cd ~/local/asyla && python3 projects/asyla-hosts/d05/apps/identity-platform/rebo
      logs hold 0 JWT-shaped strings (a count only); the realm's OpenID configuration answers 200;
      `identity-platform.sh verify` prints its SecretSpec line; `workload-identity.sh verify`,
      `workload-identity-agent.sh verify` and `build_host.py d05 verify` exit 0.
-  3. It records d05's state and refuses when d05 is busy (`scripts/add_vm_tpm.py`'s checks).
+  3. It records d05's state and refuses when d05 is busy, or when that check does not finish
+     (`scripts/add_vm_tpm.py`'s checks). It then reads the boot id again and refuses when it cannot
+     be read or differs from the report's, since the checks can take about an hour.
   4. It runs `sudo systemctl reboot` on d05. This is a guest reboot, as in
-     `scripts/tests/test_workload_identity_test01.sh` `step_reboot`, with no Proxmox command.
-  5. It waits up to 15 minutes for a new boot id. The old boot id is never taken as success.
+     `scripts/tests/test_workload_identity_test01.sh` `step_reboot`, with no Proxmox command. An
+     SSH exit of 0 or 255, a timeout or a dropped connection is not judged; the new boot id is. Any
+     other exit means d05 said no (sudo refused, for example): it refuses with exit 3 at once and
+     waits for no boot.
+  5. It waits up to 15 minutes, counted from just before the reboot was sent, for a new boot id.
+     The old boot id is never taken as success.
   6. It waits up to 15 minutes, polling every 10 s, until the three containers are healthy. It
      records the states that were not healthy on the way, keycloak's `RestartCount`, and the
      seconds from the kernel's start to keycloak's first healthy poll.
   7. It runs the checks again and compares d05's state with the record.
 - **The result**: PASS exits 0 and FAIL exits 1. A refusal before the reboot exits 3, and d05 is not
-  rebooted. A second run is another proof. A run after a failure starts with the checks; if
+  rebooted; that includes a reboot command that d05 refused. A second run is another proof. A run after a failure starts with the checks; if
   keycloak is down, they refuse, and the way back is the Rollback above.
 - **What a reboot takes down**, from d05's boot until each service is back:
   - Sign-in at https://id.asyla.org is down. That covers the boot and Keycloak's start, which
@@ -331,7 +337,8 @@ cd ~/local/asyla && python3 projects/asyla-hosts/d05/apps/identity-platform/rebo
     depends on"). Restarts on the way are expected.
   - d05's SPIRE server (`d05/apps/workload-identity`) and agent are down. So are
     `https://spiffe.asyla.org` and the tunnel and proxy on d05 (`cloudflared-d05`,
-    `caddy-internal-d05`).
+    `caddy-internal-d05`). Those two are not defined in this repo: they live in the
+    external-access and internal-access repos, under `hosts/d05`.
   - Holders on other hosts (d06) get their JWT-SVIDs through d05's server. A JWT-SVID lives 5
     minutes, and `d05/apps/workload-identity/spire/server.conf` (`default_jwt_svid_ttl`) says this
     is "how long logins go on while the server is away". OpenBao accepts one for 60 s more, so about

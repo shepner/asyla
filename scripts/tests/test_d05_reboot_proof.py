@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline test of d05/apps/identity-platform/reboot_proof.py (theOrg #1716, plan step 5): the plan, the
-refusals before the reboot, the wait for a NEW boot id, the health poll with its restarts, the
+refusals before the reboot (a changed boot id, a reboot d05 refuses), the wait for a NEW boot id, the health poll with its restarts, the
 timeouts, the exit codes, and that nothing of a value comes out. No SSH and no network: build_host.ssh
 is a stand-in d05 (FakeD05) that answers each of the script's commands and records each call; the
 build_host.py verify run and the HTTP read are stand-ins; the clock is a stand-in that sleep moves.
@@ -15,7 +15,6 @@ import secrets
 import subprocess
 import sys
 import unittest
-import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -33,10 +32,6 @@ STATE = ("container\tidentity-platform-keycloak-1\trunning\tUp 3 minutes (health
 
 def _no_contact(*a, **kw):
     raise AssertionError(f"the test reached out: {a[:1]}")
-
-
-subprocess.run = _no_contact
-urllib.request.urlopen = _no_contact
 
 
 class FakeD05:
@@ -107,6 +102,15 @@ class RebootProofTest(unittest.TestCase):
     def setUp(self):
         self.real_ssh = bh.ssh
         self.marker = "marker" + secrets.token_hex(8)   # an answer's value part: never printed
+        # no process and no HTTP from the script (and build_host, keycloak_holder, add_vm_tpm, which share
+        # its subprocess module), for this test only: undone after it
+        self.patch(rp.subprocess, "run", _no_contact)
+        self.patch(rp.urllib.request, "urlopen", _no_contact)
+
+    def patch(self, target, name, value):
+        p = mock.patch.object(target, name, value)
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         bh.ssh = self.real_ssh
@@ -203,6 +207,82 @@ class RebootProofTest(unittest.TestCase):
         rc, out, err, *_ = self.run_main(["--apply"], d05)
         self.assertEqual(rc, 0, out + err)
         self.assertIn("ended without an answer", out)
+
+    def test_reboot_refused_by_d05_fails_at_once(self):
+        for rc_ssh in (1, 126):
+            with self.subTest(rc_ssh=rc_ssh):
+                d05 = FakeD05(answers={rp.REBOOT: (rc_ssh, "", "sudo: not allowed\n")})
+                rc, out, err, calls, builds, clock = self.run_main(["--apply"], d05)
+                self.assertEqual(rc, 3, out + err)
+                self.assertIn(f"reboot refused by d05 (exit {rc_ssh}); d05 was not rebooted", err)
+                self.assertEqual(calls[-1], rp.REBOOT, "no boot id poll after a refused reboot")
+                self.assertEqual(clock, 0, "no wait for a boot")
+                self.assertEqual(len(builds), 1)
+
+    def test_reboot_ssh_exit_0_is_not_judged(self):
+        d05 = FakeD05(answers={rp.REBOOT: (0, "", "")})
+        rc, out, err, *_ = self.run_main(["--apply"], d05)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("ssh exit 0", out)
+
+    def test_boot_id_changed_before_the_reboot_refuses(self):
+        for now in (NEW, None):
+            with self.subTest(now=now):
+                d05 = FakeD05()
+                real = d05.answer
+
+                def changed(command, stdin, now=now):
+                    if command == rp.BOOT_CMD and not d05.rebooted:
+                        return (255, "", "") if now is None else (0, now + "\n", "")
+                    return real(command, stdin)
+
+                d05.answer = changed
+                rc, out, err, calls, _, _ = self.run_main(["--apply"], d05)
+                self.assertEqual(rc, 3, out + err)
+                self.assertNotIn(rp.REBOOT, calls)
+                self.assertIn(f"boot id now {now or 'not read'}, at the report {OLD}", err)
+                self.assertIn("Nothing was rebooted", err)
+
+    def test_boot_id_read_again_just_before_the_reboot(self):
+        rc, out, err, calls, *_ = self.run_main(["--apply"])
+        self.assertEqual(rc, 0, out + err)
+        r = calls.index(rp.REBOOT)
+        self.assertEqual(calls[r - 1], rp.BOOT_CMD)
+
+    def test_busy_check_that_does_not_finish_refuses(self):
+        for name, answer in (("timeout", subprocess.TimeoutExpired), ("no end", (0, "", ""))):
+            with self.subTest(name=name):
+                d05 = FakeD05()
+                real = d05.answer
+
+                def stuck(command, stdin, answer=answer):
+                    if command == "bash -s" and stdin == tpm.BUSY_SH:
+                        return answer
+                    return real(command, stdin)
+
+                d05.answer = stuck
+                rc, out, err, calls, _, _ = self.run_main(["--apply"], d05)
+                self.assertEqual(rc, 3, out + err)
+                self.assertIn("d05 is busy: the busy check did not finish", err)
+                self.assertNotIn(rp.REBOOT, calls)
+
+    def test_boot_id_timeouts_after_the_reboot_fail_bounded(self):
+        d05 = FakeD05()
+        real = d05.answer
+
+        def hangs(command, stdin):
+            if command == rp.BOOT_CMD and d05.rebooted:
+                return subprocess.TimeoutExpired
+            return real(command, stdin)
+
+        d05.answer = hangs
+        rc, out, err, calls, _, clock = self.run_main(["--apply", "--boot-wait", "90"], d05)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("no new boot id in", out)
+        self.assertGreaterEqual(clock, 90)
+        self.assertLess(clock, 90 + 2 * rp.POLL)
+        r = calls.index(rp.REBOOT)
+        self.assertEqual(set(calls[r + 1:]), {rp.BOOT_CMD})
 
     def test_never_healthy_fails_with_the_rollback(self):
         d05 = FakeD05(health=(("restarting", "starting", 7),))

@@ -20,12 +20,15 @@ build_host.py reaches it (docker@d05, ~/.ssh/docker_rsa).
 3. record: d05's containers with their health, units, failed units and listening ports
    (add_vm_tpm.py guest_state).
 4. busy: refused, exit 3, when d05 is busy (add_vm_tpm.py BUSY_SH: a host-maintenance lock or run, a
-   scheduled shutdown, a unit being started, an app script, a CI job).
+   scheduled shutdown, a unit being started, an app script, a CI job), or when that check does not
+   finish. Then the boot id again: refused, exit 3, when it cannot be read or is not the report's (the
+   checks can take about an hour).
 5. reboot: `sudo systemctl reboot` on d05, a guest reboot, as scripts/tests/test_workload_identity_test01.sh
    step_reboot does for test01. It stays d05's own action: no Proxmox command, and the VM's hardware
-   (its TPM included) stays as it is.
-6. back: up to --boot-wait s for SSH to answer with a NEW boot id. The old boot id is never taken as
-   back: it means d05 has not gone down yet.
+   (its TPM included) stays as it is. SSH exit 0 or 255, a timeout or a dropped connection is not
+   judged (the new boot id is); any other exit (sudo said no) is refused, exit 3, with no wait.
+6. back: up to --boot-wait s, counted from just before the reboot was sent, for SSH to answer with a
+   NEW boot id. The old boot id is never taken as back: it means d05 has not gone down yet.
 7. healthy: up to --health-wait s, every POLL s, until keycloak-db, openldap and keycloak are running
    and healthy. It records each state that is not healthy on the way, the seconds from the kernel's
    start to keycloak's first healthy poll, and keycloak's RestartCount. Restarts are expected while
@@ -298,18 +301,23 @@ def boot_id() -> str | None:
 
 
 def send_reboot() -> None:
-    """The reboot. SSH may end without an answer when d05 goes down: that is not judged; the new boot
-    id is."""
+    """The reboot. SSH may end without an answer when d05 goes down (exit 255, a timeout, a dropped
+    connection), and exit 0 is the command accepted: none of these is judged; the new boot id is. Any
+    other exit is d05 saying no (sudo refused, say): Refused, with no wait for a boot."""
     try:
         r = build_host.ssh(HOST, REBOOT, check=False, timeout=REBOOT_LIMIT)
-        print(f"  {REBOOT}: ssh exit {r.returncode}")
     except (subprocess.TimeoutExpired, build_host.Fail, OSError) as e:
         print(f"  {REBOOT}: ssh ended without an answer ({type(e).__name__})")
+        return
+    print(f"  {REBOOT}: ssh exit {r.returncode}")
+    if r.returncode not in (0, 255):
+        raise Refused(f"reboot refused by {HOST} (exit {r.returncode}); {HOST} was not rebooted")
 
 
-def wait_new_boot(old: str, limit: int) -> tuple[str | None, int]:
-    """Up to LIMIT s for a boot id other than OLD: (it, seconds), or (None, seconds)."""
-    start = time.monotonic()
+def wait_new_boot(old: str, limit: int, start: float | None = None) -> tuple[str | None, int]:
+    """Up to LIMIT s from START (time.monotonic(); default now) for a boot id other than OLD:
+    (it, seconds since START), or (None, seconds since START)."""
+    start = time.monotonic() if start is None else start
     while True:
         now = boot_id()
         waited = int(time.monotonic() - start)
@@ -373,8 +381,9 @@ def plan(spec: dict, pin: str, boot_wait: int, health_wait: int) -> list[str]:
         f"{HOST}: report the boot id, /run/reboot-required and the pending updates (report only)",
         f"the checks, read-only; any FAIL: refused, nothing rebooted, exit 3: " + "; ".join(labels),
         f"{HOST}: record its containers, units, failed units and ports (add_vm_tpm.py guest_state)",
-        f"{HOST}: busy? (add_vm_tpm.py BUSY_SH) yes: refused, exit 3",
-        f"{HOST}: {REBOOT}",
+        f"{HOST}: busy? (add_vm_tpm.py BUSY_SH) yes, or the check did not finish: refused, exit 3",
+        f"{HOST}: the boot id again; not read, or not the report's: refused, exit 3",
+        f"{HOST}: {REBOOT}; an ssh exit other than 0 or 255 (sudo said no): refused, exit 3, no wait",
         f"up to {boot_wait} s for ssh to answer with a NEW boot id (the old one is not back)",
         f"up to {health_wait} s, every {POLL} s, for keycloak-db, openldap and keycloak to be healthy; "
         f"record the states seen, keycloak's RestartCount and its seconds from the kernel's start",
@@ -403,11 +412,18 @@ def prove(spec: dict, pin: str, boot_wait: int, health_wait: int) -> int:
     if why:
         raise Refused(f"{HOST} is busy: {'; '.join(why)}. Nothing was rebooted; run this again later")
     print("  not busy")
+    build_host.step(f"boot id again ({HOST})")
+    now = boot_id()
+    if now != rep["boot"]:
+        raise Refused(f"boot id now {now or 'not read'}, at the report {rep['boot']}: {HOST} may have "
+                      f"rebooted during the checks. Nothing was rebooted; run this again")
+    print(f"  boot id {now}, as at the report")
 
     build_host.step(f"reboot ({HOST})")
+    sent = time.monotonic()
     send_reboot()
     build_host.step(f"back ({HOST}, up to {boot_wait} s, a new boot id)")
-    new, down = wait_new_boot(rep["boot"], boot_wait)
+    new, down = wait_new_boot(rep["boot"], boot_wait, sent)
     result = [f"boot id before: {rep['boot']}"]
     fails = []
     if not new:
