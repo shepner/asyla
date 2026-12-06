@@ -260,8 +260,7 @@ Keycloak with it. d05's SPIRE gives that identity only to the container of compo
 
   - A sign-in at https://id.asyla.org.
   - A d05 reboot that recovers with no person (keycloak healthy again, then a sign-in): only with
-    the operator's approval of that exact step. There is no scripted reboot path for d05; the reboot
-    is the operator's step.
+    the operator's approval of that exact step, by `reboot_proof.py` (below, A d05 reboot proof).
 - **Rollback**: revert this change's merge on master (an MR): the pin goes back to `10b25f39`,
   there is no override, and `identity-platform.sh` maps `IDP_KEYCLOAK_DB_PASSWORD` onto
   `KC_DB_PASSWORD` again. `10b25f39` stays in Gitea's keep pattern for this. The revert also takes
@@ -282,6 +281,71 @@ Keycloak with it. d05's SPIRE gives that identity only to the container of compo
   back. Keycloak starts only once d05's SPIRE runs again.
 - Tests: `scripts/tests/test_d05_keycloak_holder.py` (stubs, no network) and the
   `scripts/tests/test_identity_platform*` suites.
+
+### A d05 reboot proof (theOrg #1716, plan step 5)
+
+`reboot_proof.py` proves that Keycloak comes back from a d05 reboot by itself, started through
+SecretSpec. It runs on the workstation and needs no value. d05 is production: `--apply` needs the
+operator's approval of that exact run. The plan, which contacts nothing (also the default without
+`--apply`):
+
+```bash
+cd ~/local/asyla && python3 projects/asyla-hosts/d05/apps/identity-platform/reboot_proof.py --dry-run
+```
+
+The read-only checks alone, with no reboot:
+
+```bash
+cd ~/local/asyla && python3 projects/asyla-hosts/d05/apps/identity-platform/reboot_proof.py --checks
+```
+
+The proof, in which d05 reboots:
+
+```bash
+cd ~/local/asyla && python3 projects/asyla-hosts/d05/apps/identity-platform/reboot_proof.py --apply
+```
+
+- **The steps**:
+  1. It reports the boot id, `/run/reboot-required` and the pending updates. This is a report only:
+     the reboot carries none of them, so patch d05 first if the window should take them.
+  2. It runs the checks, and any FAIL refuses with exit 3. The checks: the three containers are
+     healthy; the process tree is docker-init > secretspec > java; keycloak's environment names
+     have no `KC_DB_PASSWORD` and no name containing `TOKEN`; `.Image` is the pin's digest; the
+     logs hold 0 JWT-shaped strings (a count only); the realm's OpenID configuration answers 200;
+     `identity-platform.sh verify` prints its SecretSpec line; `workload-identity.sh verify`,
+     `workload-identity-agent.sh verify` and `build_host.py d05 verify` exit 0.
+  3. It records d05's state and refuses when d05 is busy (`scripts/add_vm_tpm.py`'s checks).
+  4. It runs `sudo systemctl reboot` on d05. This is a guest reboot, as in
+     `scripts/tests/test_workload_identity_test01.sh` `step_reboot`, with no Proxmox command.
+  5. It waits up to 15 minutes for a new boot id. The old boot id is never taken as success.
+  6. It waits up to 15 minutes, polling every 10 s, until the three containers are healthy. It
+     records the states that were not healthy on the way, keycloak's `RestartCount`, and the
+     seconds from the kernel's start to keycloak's first healthy poll.
+  7. It runs the checks again and compares d05's state with the record.
+- **The result**: PASS exits 0 and FAIL exits 1. A refusal before the reboot exits 3, and d05 is not
+  rebooted. A second run is another proof. A run after a failure starts with the checks; if
+  keycloak is down, they refuse, and the way back is the Rollback above.
+- **What a reboot takes down**, from d05's boot until each service is back:
+  - Sign-in at https://id.asyla.org is down. That covers the boot and Keycloak's start, which
+    waits for OpenBao (through d03's Caddy) and d05's SPIRE (above, "Every start of Keycloak now
+    depends on"). Restarts on the way are expected.
+  - d05's SPIRE server (`d05/apps/workload-identity`) and agent are down. So are
+    `https://spiffe.asyla.org` and the tunnel and proxy on d05 (`cloudflared-d05`,
+    `caddy-internal-d05`).
+  - Holders on other hosts (d06) get their JWT-SVIDs through d05's server. A JWT-SVID lives 5
+    minutes, and `d05/apps/workload-identity/spire/server.conf` (`default_jwt_svid_ttl`) says this
+    is "how long logins go on while the server is away". OpenBao accepts one for 60 s more, so about
+    6 minutes, measured.
+  - Inference, not read: a holder that needs a new OpenBao login after those minutes cannot get one
+    until d05 is back. One that is already logged in keeps its OpenBao token. A d06 holder tries
+    again by itself, and turns unhealthy after 15 minutes without a login
+    (`d06/apps/observability/README.md`, A holder without a login; the mail relay,
+    `d06/apps/communications/README.md`).
+  - A down time longer than an agent's SVID costs nothing more: the agent attests again once the
+    server is back (`server.conf`, `agent_ttl`).
+- **If Keycloak does not come back**: this is step 4's way back, the Rollback above (revert,
+  bootstrap, deploy).
+- Tests: `scripts/tests/test_d05_reboot_proof.py` (stubs, no network).
 
 ## Cutover bundle (M5 G2)
 
