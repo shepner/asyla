@@ -1779,7 +1779,9 @@ value_in_env_refused() {
 }
 # read_stdin_value SWITCH NAME: NAME's value as one line on this script's stdin into the caller's
 # local pw (bash's dynamic scope; never exported, never printed), xtrace and allexport off first;
-# stdin is /dev/null after. Refused (exit 3) on a terminal or an empty read.
+# stdin is /dev/null after. Refused (exit 3) on a terminal or an empty read. The callers make that
+# local (`local +x pw=""`) before this runs, so under allexport (SHELLOPTS=allexport, bash -a) it
+# was made exported, and set +a does not undo that: export -n pw takes it out before the read.
 read_stdin_value() {
   if [ -t 0 ]; then
     echo "[ERROR] $1: refused: stdin is a terminal; $1 reads $2's value as one line on stdin (scripts/app_switch.sh writes it); nothing changed" >&2
@@ -1787,6 +1789,7 @@ read_stdin_value() {
   fi
   { set +x; } 2>/dev/null
   set +a
+  builtin export -n pw
   IFS= builtin read -r pw || true
   exec </dev/null
   if [[ -z $pw ]]; then

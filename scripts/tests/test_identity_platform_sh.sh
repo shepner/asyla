@@ -104,7 +104,7 @@ unset IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD IDP_DEPLOY_DEX_CLIENT_SEC
   STUB_KC_RUNNING STUB_KC_HEALTH STUB_CONF_IN STUB_APPLY_RC STUB_RECONCILE_RC CONF_STDIN STUB_OL_HEALTH \
   STUB_DATA_RC STUB_RESETOFF_RC STUB_DHPARAM_PRESENT STUB_DHPARAM_FAIL \
   STUB_VOL_CREATE_RC STUB_KC_REF STUB_KC_ID STUB_KC_RUN_ID STUB_KC_ENV STUB_KCDB_STATE STUB_DB_ENV STUB_UP_ENVS \
-  STUB_UP_FAIL_N STUB_PG_READY_RC
+  STUB_UP_FAIL_N STUB_PG_READY_RC STUB_ENVLEAK
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SRC="$REPO/d05/apps/identity-platform"
@@ -151,6 +151,16 @@ cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s#-f [^ ]*/compose.keycloak-spiffe.yml#-f compose.keycloak-spiffe.yml#; s#-f [^ ]*/compose.keycloak-db-init.yml#-f compose.keycloak-db-init.yml#; s# --project-directory [^ ]*##" >> "$STUB_LOG"
 [ -z "${LDAP_PROVISIONER_PASSWORD+x}" ] || echo "ENVPW $1 $2" >> "$STUB_LOG"
+# STUB_ENVLEAK: every call appends "N docker ARG1 ARG2" to that file, N the lines of its environment
+# holding the stdin marker in $STUB_ENVLEAK.mark (a file, so the marker is in no environment by this
+# stub's doing; the lines themselves are never written). Not counted: the test's own words
+# (LEAF_STDIN, LEAF_EXTRA, START_EXTRA, CAB_EXTRA, CAB_STDIN: a prefix assignment to a function
+# exports them), and init-db's POSTGRES_PASSWORD on the init up alone (by design).
+if [ -n "${STUB_ENVLEAK:-}" ]; then
+  own='LEAF_STDIN|LEAF_EXTRA|START_EXTRA|CAB_EXTRA|CAB_STDIN'
+  case " $* " in *compose.keycloak-db-init.yml*" up "*) own="$own|POSTGRES_PASSWORD" ;; esac
+  echo "$(env | grep -vE "^($own)=" | grep -cF -- "$(cat "$STUB_ENVLEAK.mark")") docker $1 $2" >> "$STUB_ENVLEAK"
+fi
 # STUB_ENV_NAMES: after each call, the secret names set in its environment (never a value).
 if [ -n "${STUB_ENV_NAMES:-}" ]; then
   s=""
@@ -884,9 +894,16 @@ leaf_run() {
   # shellcheck disable=SC2086  # LEAF_EXTRA is NAME=value words
   OUT="$(leaf_stdin | env ${envset[@]+"${envset[@]}"} ${LEAF_EXTRA:-} HOME="$T/home" PATH="$T/bin:$PATH" STUB_LOG="$T/log" \
     STUB_NET="$T/net" STUB_HOST="${STUB_HOST:-d05}" IDENTITY_PLATFORM_DB_WAIT_S="${LEAF_DB_WAIT_S:-120}" \
-    IDENTITY_PLATFORM_SYSTEMD_DIR="$T/systemd" bash ${LEAF_BASH_X:+-x} "$T/app/identity-platform.sh" "$@" 2>&1)"
+    IDENTITY_PLATFORM_SYSTEMD_DIR="$T/systemd" bash ${LEAF_BASH_X:+-x} ${LEAF_BASH_A:+-a} "$T/app/identity-platform.sh" "$@" 2>&1)"
   rc=$?
   return "$rc"
+}
+# envleak_set MARKER: the next run's docker calls each record whether MARKER is in their environment
+# (STUB_ENVLEAK=$T/envleak, in LEAF_EXTRA); envleak_ok: a line in $T/envleak for every docker call,
+# each with the marker in none of that call's environment.
+envleak_set() { rm -f "$T/envleak"; printf '%s' "$1" > "$T/envleak.mark"; }
+envleak_ok() {
+  [ -s "$T/envleak" ] && [ "$(grep -c . "$T/envleak")" -eq "$(grep -c '^docker ' "$T/log")" ] && ! grep -qv '^0 docker ' "$T/envleak"
 }
 leaf_stdin() { if [ -n "${LEAF_STDIN+x}" ]; then printf '%s' "$LEAF_STDIN"; else printf '%s\n' "$LEAF_VAL"; fi; }
 # tty_run SWITCH...: as leaf_run with no value anywhere, stdin a terminal (a pty python3 opens).
@@ -1972,6 +1989,21 @@ for mode in SHELLOPTS bash-x; do
     && ok "init-db under xtrace ($mode): traced up to the read, the value in no trace, argv or file; initialised" \
     || bad "init-db xtrace $mode" "rc=$rc; leaked=$(grep -cF -- "$KCDB_MARK" <<< "$OUT"); $(grep -c '^+' <<< "$OUT") trace lines"
 done
+# Under allexport (SHELLOPTS=allexport inherited, or bash -a): initialised as before, the value in no
+# docker call's environment but the init up's POSTGRES_PASSWORD (#1891 review).
+for mode in SHELLOPTS bash-a; do
+  idb_setup; envleak_set "$KCDB_MARK"
+  if [ "$mode" = SHELLOPTS ]; then
+    LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty STUB_ENVLEAK=$T/envleak SHELLOPTS=allexport" leaf_run init-db; rc=$?
+  else
+    LEAF_BASH_A=1 LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty STUB_ENVLEAK=$T/envleak" leaf_run init-db; rc=$?
+  fi
+  [ "$rc" -eq 0 ] && grep -qx POSTGRES_PASSWORD "$T/upenvs/1" 2>/dev/null && ! grep -q POSTGRES_PASSWORD "$T/upenvs/2" 2>/dev/null \
+    && [ "$(cat "$T/kcdb-in" 2>/dev/null)" = "$KCDB_MARK" ] && no_marker && envleak_ok \
+    && echo "$OUT" | grep -q 'init-db: keycloak-db initialised; its environment names no POSTGRES_PASSWORD' \
+    && ok "init-db under allexport ($mode): initialised; the value in no docker call's environment but the init up's POSTGRES_PASSWORD" \
+    || bad "init-db allexport $mode" "rc=$rc; $OUT; $(cat "$T/envleak" 2>/dev/null | tr '\n' ' ')"
+done
 
 # More refusals, each exit 3 (2 for an ARG) with no compose up and the value nowhere: past
 # cutover-done (pointing at restore-mirror and rollback-reset), on a replica, keycloak-db/ a symlink,
@@ -2311,6 +2343,19 @@ for sw in start-openldap start-keycloak; do
       || bad "$sw xtrace $mode" "rc=$rc; leaked=$(grep -cF -- "$LEAF_VAL" <<< "$OUT"); $(grep -c '^+' <<< "$OUT") trace lines; $(cat "$T/log")"
   done
 done
+# Under allexport (SHELLOPTS=allexport inherited, or bash -a): started as before, the value read on
+# stdin in no docker call's environment (the ps and the bind included; #1891 review).
+for mode in SHELLOPTS bash-a; do
+  start_setup; envleak_set "$LEAF_VAL"
+  if [ "$mode" = SHELLOPTS ]; then
+    START_EXTRA="STUB_ENVLEAK=$T/envleak SHELLOPTS=allexport" start_run start-openldap; rc=$?
+  else
+    LEAF_BASH_A=1 START_EXTRA="STUB_ENVLEAK=$T/envleak" start_run start-openldap; rc=$?
+  fi
+  [ "$rc" -eq 0 ] && ol_start_ok && started_ok started-openldap "admin-bind ok" && no_value && envleak_ok \
+    && ok "start-openldap under allexport ($mode): started; the value in no docker call's environment, on the bind's stdin alone" \
+    || bad "start-openldap allexport $mode" "rc=$rc; $OUT; $(cat "$T/envleak" 2>/dev/null | tr '\n' ' ')"
+done
 rm -f "$T/upenv" "$T/bindin"
 
 # --- check-admin-bind (theOrg #1891): start-openldap's admin bind check alone, read-only ---
@@ -2418,7 +2463,20 @@ for mode in SHELLOPTS bash-x; do
     && ok "check-admin-bind under xtrace ($mode): traced up to the read, the value in no trace, argv or file; bound" \
     || bad "check-admin-bind xtrace $mode" "rc=$rc; leaked=$(grep -cF -- "$LDAP_MARK" <<< "$OUT"); $(grep -c '^+' <<< "$OUT") trace lines; $(cat "$T/log")"
 done
-rm -f "$T/bindin"
+# Under allexport (SHELLOPTS=allexport inherited, or bash -a): bound as before, the value in no
+# docker call's environment (openldap's ps and the bind's docker exec; #1891 review).
+for mode in SHELLOPTS bash-a; do
+  before="$(snap)"; envleak_set "$LDAP_MARK"
+  if [ "$mode" = SHELLOPTS ]; then
+    CAB_EXTRA="STUB_ENVLEAK=$T/envleak SHELLOPTS=allexport" cab_run; rc=$?
+  else
+    LEAF_BASH_A=1 CAB_EXTRA="STUB_ENVLEAK=$T/envleak" cab_run; rc=$?
+  fi
+  [ "$rc" -eq 0 ] && cab_ok && envleak_ok \
+    && ok "check-admin-bind under allexport ($mode): bound; the value in no docker call's environment, on the bind's stdin alone" \
+    || bad "check-admin-bind allexport $mode" "rc=$rc; $OUT; $(cat "$T/envleak" 2>/dev/null | tr '\n' ' ')"
+done
+rm -f "$T/bindin" "$T/envleak" "$T/envleak.mark"
 
 # --- configure (cutover step 6): keycloak-configure apply, then reconcile ---
 # Two stand-in values, one line each on stdin (CONF_STDIN, a plain global, replaces both lines when

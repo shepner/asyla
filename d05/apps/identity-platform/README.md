@@ -194,8 +194,8 @@ keycloak-configure.
   holds OpenBao's admin password. Exit 0 on a bind; 1 on a failed bind (`ldapwhoami exited 49`:
   the directory's admin password is not OpenBao's `IDP_LDAP_ADMIN_PASSWORD`); 3, nothing done,
   when openldap is not running, with the value's name in the environment, a terminal or an empty
-  read, or on a replica (openldap never runs on one, and `app_switch.sh` refuses a replica's spec).
-  From the workstation, alone:
+  read, or on a replica (openldap never runs on one, and `app_switch.sh` refuses a replica's spec);
+  2 for an ARG. From the workstation, alone:
 
   ```bash
   cd ~/local/asyla && python3 core/tools/credentials.py exec IDP_LDAP_ADMIN_PASSWORD -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform check-admin-bind IDP_LDAP_ADMIN_PASSWORD
