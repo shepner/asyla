@@ -16,7 +16,8 @@
 #   (d05/apps/workload-identity/hostid/spiffe-roles.json);
 # - d05's $ROOT/hostid/image-digests.json names this image's ID under
 #   spiffe://theorg.asyla.org/d05/identity-platform/keycloak (keycloak_holder.py add).
-# identity-platform.sh no longer sets KC_DB_PASSWORD (keycloak-db still takes POSTGRES_PASSWORD).
+# identity-platform.sh no longer sets KC_DB_PASSWORD, and keycloak-db takes POSTGRES_PASSWORD only at
+# init-db's one start on an empty data dir (compose.keycloak-db-init.yml; theOrg #1891).
 # The environment below replaces compose.yml's list (`!override`; d05 has Compose 5.8.1), and
 # keycloak-spiffe/start.sh refuses to start if the value reaches the container anyway. The JWT-SVID
 # stays in SecretSpec's own process environment, Keycloak's parent, until it expires (5 minutes);

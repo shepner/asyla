@@ -8,7 +8,8 @@
 # read 2026-11-22), 10b25f39 (identity-platform#112: client gitea without PKCE; asyla #645) and
 # 2c9beed9 (theOrg merged main, below). Run it with identity-platform.sh, which sets
 # IDENTITY_PLATFORM_ROOT and IDENTITY_PLATFORM_TAG, names compose.keycloak-spiffe.yml after this
-# file on every compose call, and keeps M1's rule: only keycloak-db starts.
+# file on every compose call (and compose.keycloak-db-init.yml after both for init-db's one start
+# alone), and keeps M1's rule: only keycloak-db starts.
 # Pinned to theOrg's merged main 2c9beed9b87b48d5fd24df784bcac3c18b112afa (the #115 merge, after
 # #113 and #114: Keycloak through SecretSpec, theOrg #1716), whose images are published; from
 # d706369c to 10b25f39 nothing under deploy/d05/ changed, and from 10b25f39 to 2c9beed9 only
@@ -18,19 +19,23 @@
 # turning on Keycloak's mail once asyla #657, the d06 relay, landed; this replaces R3's mail off), so
 # configure turns on mail, the SMTP server and "Forgot password?" when the relay record is complete
 # (theOrg #1097, #1219). Since 5dd8de6 (the #88 merge, after #86 a5415377 and
-# #87 8ff2201a): keycloak-backup lists no PGPASSWORD (the password goes on stdin,
-# `run -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1`), keycloak-configure lists no
+# #87 8ff2201a): keycloak-backup lists no PGPASSWORD, keycloak-configure lists no
 # VAULT_DEX_CLIENT_SECRET (its secrets go on stdin, #86), and openldap's healthcheck is an
-# anonymous rootDSE read with no password. Only the long-running services (keycloak, keycloak-db,
-# openldap) name a secret; no ops one-shot does (keycloak's KC_DB_PASSWORD is never passed: below).
+# anonymous rootDSE read with no password. Here keycloak-backup takes no password at all (theOrg
+# #1891): it uses keycloak-db's socket over the keycloak-db-socket volume, with no network, not the
+# example's stdin form. No service here names the keycloak-db value. Only
+# compose.keycloak-db-init.yml adds it by name, for init-db's one start on an empty data dir. keycloak names KC_DB_PASSWORD but
+# is never passed it (below).
 # theOrg's own images are pinned by IDENTITY_PLATFORM_TAG (identity-platform.sh); keycloak's and
 # keycloak-db's digests are the example's at 2c9beed9, unchanged since 701e893. keycloak's image
 # here is never run by identity-platform.sh: compose.keycloak-spiffe.yml replaces it with keycloak-spiffe's.
 # Changes from the example, each asyla's choice:
 # - both networks are external: identity-platform.sh creates them (edge with --internal), so
 #   internal-access hosts/d05's Caddy can join edge at 10.213.5.2 whichever project starts first;
-# - every secret is passed by name only (identity-platform.sh maps the workstation's IDP_* values
-#   onto these names), and openldap gets neither LDAP_ADMIN_PASSWORD nor LDAP_CONFIG_PASSWORD at
+# - no service here gets a secret at up: keycloak-db's POSTGRES_PASSWORD is left out (only
+#   compose.keycloak-db-init.yml names it, for identity-platform.sh init-db), keycloak-backup uses
+#   keycloak-db's socket (a volume of the project's own, below, and network_mode none, not
+#   identity-platform-net), and openldap gets neither LDAP_ADMIN_PASSWORD nor LDAP_CONFIG_PASSWORD at
 #   all: it runs with KEEP_EXISTING_CONFIG=true and keeps the passwords its directory holds (theOrg
 #   #1891; the example's `${LDAP_ADMIN_PASSWORD:?}` made every compose call need the value);
 # - KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out: asyla has no read of
@@ -95,10 +100,13 @@ services:
     environment:
       - POSTGRES_DB=keycloak
       - POSTGRES_USER=keycloak
-      # Name only: identity-platform.sh sets it from IDP_KEYCLOAK_DB_PASSWORD.
-      - POSTGRES_PASSWORD
+    # No POSTGRES_PASSWORD, not even by name (theOrg #1891): postgres reads it only to initialise an
+    # empty data dir, so it is passed once, by identity-platform.sh init-db, through
+    # compose.keycloak-db-init.yml; up refuses an empty data dir. The socket volume is shared with
+    # keycloak-backup, which reaches the database over it with no password.
     volumes:
       - ${IDENTITY_PLATFORM_ROOT:?}/keycloak-db:/var/lib/postgresql/data
+      - keycloak-db-socket:/var/run/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
       interval: 10s
@@ -160,23 +168,24 @@ services:
       - identity-platform-net
 
   # One-shot, profile ops (DEPLOY.md "Keycloak: backup, restore and verify"). Never started by up.
-  # The database password goes on stdin (`run -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1`, bb456ee),
-  # never listed here.
+  # No password (theOrg #1891): it uses keycloak-db's socket (PGHOST a directory: libpq's Unix
+  # socket), shared through the keycloak-db-socket volume, with no network; identity-platform.sh
+  # runs it with stdin /dev/null.
   keycloak-backup:
     image: gitea.asyla.org/theorg/identity-platform-keycloak-backup:${IDENTITY_PLATFORM_TAG:?}
     profiles: [ops]
     restart: "no"
+    network_mode: none
     environment:
-      - PGHOST=keycloak-db
+      - PGHOST=/var/run/postgresql
       - KEYCLOAK_BACKUP_FORCE
       - KEYCLOAK_BACKUP_DUMP_TIMEOUT
       - KEYCLOAK_BACKUP_QUERY_TIMEOUT
     volumes:
       - ${IDENTITY_PLATFORM_ROOT:?}/backup:/backup
+      - keycloak-db-socket:/var/run/postgresql
     cpus: 1
     mem_limit: 1g
-    networks:
-      - identity-platform-net
 
   # One-shot, profile ops (DEPLOY.md "Directory: backup, restore and verify"): no network, no
   # secret; the data volume read-write on purpose (LMDB's reader lock), the config ro.
@@ -245,3 +254,8 @@ networks:
   identity-platform-edge:
     name: identity-platform-edge
     external: true
+
+# keycloak-db's Unix socket dir, shared with keycloak-backup (theOrg #1891). Made by compose, empty
+# of data: it holds only the socket and its lock file.
+volumes:
+  keycloak-db-socket: {}

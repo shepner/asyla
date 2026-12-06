@@ -160,17 +160,19 @@ GO_ENV="IDP_CUTOVER_BUNDLE_IDENTITY=$V1" go "$S" d05 identity-platform unpack-bu
   && [ "$(cat "$T/stdin")" = "$V1" ] && [ "$(wc -l < "$T/stdin" | tr -d ' ')" -eq 1 ] && nowhere \
   && ! grep -q '^IDP_CUTOVER_BUNDLE_IDENTITY=' "$T/envdump" \
   && ok "d05 unpack-bundle: the three sha256 ARGs on the remote command, the value on stdin alone" || bad "d05 unpack-bundle" "rc=$rc; $(args | tail -n 1)"
-for sw in reset-cutover cutover-clean restore-openldap count-check cutover-done restore-mirror restore-mirror-accept-age reset-mirror mirror-check; do
+for sw in reset-cutover cutover-clean restore-openldap restore-keycloak count-check cutover-done restore-mirror restore-mirror-accept-age reset-mirror mirror-check; do
   go "$S" d05 identity-platform "$sw"; rc=$?
   [ "$rc" -eq 0 ] && [ "$(args | tail -n 1)" = "$IP $sw" ] && [ ! -s "$T/stdin" ] \
     && ok "d05 $sw: allowed, no VAR, no ARG, stdin empty" || bad "d05 $sw" "rc=$rc; $(args | tail -n 1)"
 done
-GO_ENV="IDP_KEYCLOAK_DB_PASSWORD=$V1" go "$S" d05 identity-platform restore-keycloak IDP_KEYCLOAK_DB_PASSWORD; rc=$?
-[ "$rc" -eq 0 ] && [ "$(grep -c '^SSH$' "$T/log")" -eq 1 ] && [ "$(args | tail -n 1)" = "$IP restore-keycloak" ] \
+# init-db takes keycloak-db's value since theOrg #1891 (restore-keycloak takes none: keycloak-backup
+# uses keycloak-db's socket): one ssh, the switch alone on the remote command, the value on stdin alone.
+GO_ENV="IDP_KEYCLOAK_DB_PASSWORD=$V1" go "$S" d05 identity-platform init-db IDP_KEYCLOAK_DB_PASSWORD; rc=$?
+[ "$rc" -eq 0 ] && [ "$(grep -c '^SSH$' "$T/log")" -eq 1 ] && [ "$(args | tail -n 1)" = "$IP init-db" ] \
   && [ "$(cat "$T/stdin")" = "$V1" ] && [ "$(wc -l < "$T/stdin" | tr -d ' ')" -eq 1 ] && nowhere \
   && ! grep -q '^IDP_KEYCLOAK_DB_PASSWORD=' "$T/envdump" \
-  && ok "d05 restore-keycloak: the switch alone on the remote command, keycloak-db's value on stdin alone" \
-  || bad "d05 restore-keycloak" "rc=$rc; $(args | tail -n 1)"
+  && ok "d05 init-db: the switch alone on the remote command, keycloak-db's value on stdin alone (theOrg #1891)" \
+  || bad "d05 init-db" "rc=$rc; $(args | tail -n 1)"
 # start-keycloak takes no value since theOrg #1716 (Keycloak reads its password through SecretSpec):
 # one ssh, the switch alone on the remote command, nothing on stdin.
 go "$S" d05 identity-platform start-keycloak; rc=$?
@@ -325,7 +327,8 @@ GO_ENV="LDAP_PROVISIONER_PASSWORD=$V1" go "$S" d05 identity-platform leaf-renew 
 GO_ENV="AAA=$V1" go "$S" d05 identity-platform leaf-issue AAA; refused $? "a VAR not in switch_env (AAA for leaf-issue)" "takes LDAP_PROVISIONER_PASSWORD; AAA is not listed"
 go "$S" d05 identity-platform leaf-issue; refused $? "a listed VAR missing (leaf-issue with none)" "needs exactly: LDAP_PROVISIONER_PASSWORD"
 GO_ENV="IDP_KEYCLOAK_DB_PASSWORD=$V1" go "$S" d05 identity-platform restore-openldap IDP_KEYCLOAK_DB_PASSWORD; refused $? "a VAR to a switch that takes none (restore-openldap)" "not listed|takes no"
-go "$S" d05 identity-platform restore-keycloak; refused $? "a listed VAR missing (restore-keycloak with none)" "needs exactly: IDP_KEYCLOAK_DB_PASSWORD"
+GO_ENV="IDP_KEYCLOAK_DB_PASSWORD=$V1" go "$S" d05 identity-platform restore-keycloak IDP_KEYCLOAK_DB_PASSWORD; refused $? "a VAR to a switch that takes none (restore-keycloak, theOrg #1891)" "not listed|takes no"
+go "$S" d05 identity-platform init-db; refused $? "a listed VAR missing (init-db with none)" "needs exactly: IDP_KEYCLOAK_DB_PASSWORD"
 GO_ENV="AAA=$V1 BBB=$V2" go "$F/scripts/app_switch.sh" h01 two one AAA BBB; refused $? "two VARs to a switch that takes one" "takes AAA; AAA BBB is not listed"
 GO_ENV="LDAP_PROVISIONER_PASSWORD=$V1 AAA=$V2" go "$S" d05 identity-platform leaf-issue LDAP_PROVISIONER_PASSWORD AAA; refused $? "two VARs for leaf-issue" "takes LDAP_PROVISIONER_PASSWORD; LDAP_PROVISIONER_PASSWORD AAA is not listed"
 GO_ENV="AAA=$V1 BBB=$V2" go "$F/scripts/app_switch.sh" h01 two triple AAA BBB; refused $? "a switch_env list naming three VARs" "at most two distinct variable names"
@@ -390,12 +393,12 @@ go "$H" h01 unanchored x a; refused $? "an unanchored switch_args pattern" "anch
 go "$H" h01 broken x a; refused $? "a switch_args pattern that does not compile" "does not compile"
 
 # --- d05's allowlist: each value goes to its one switch alone ---
-"$REAL_PY" - "$REPO/d05/host.toml" <<'PY' && ok "d05 switch_env: LDAP_PROVISIONER_PASSWORD for leaf-issue, the pull token for fetch-bundle, the age identity for unpack-bundle, keycloak-db's for restore-keycloak, none for start-keycloak (theOrg #1716), the LDAP admin's for start-openldap, the LDAP admin's then the deploy Dex client's for configure, the deploy Dex client's alone for check-reset-off and check-mail-off, no other VAR (reset-cutover, cutover-clean, restore-openldap, count-check, cutover-done, restore-mirror, restore-mirror-accept-age, reset-mirror, mirror-check, rollback-stop and rollback-reset none); no up or restore switch listed; build restore false; start_env keycloak-db's alone (no LDAP admin's, theOrg #1891); switch_args for fetch-bundle and unpack-bundle alone" || bad "d05 switch_env"
+"$REAL_PY" - "$REPO/d05/host.toml" <<'PY' && ok "d05 switch_env: LDAP_PROVISIONER_PASSWORD for leaf-issue, the pull token for fetch-bundle, the age identity for unpack-bundle, keycloak-db's for init-db, none for restore-keycloak (theOrg #1891) or start-keycloak (theOrg #1716), the LDAP admin's for start-openldap, the LDAP admin's then the deploy Dex client's for configure, the deploy Dex client's alone for check-reset-off and check-mail-off, no other VAR (reset-cutover, cutover-clean, restore-openldap, count-check, cutover-done, restore-mirror, restore-mirror-accept-age, reset-mirror, mirror-check, rollback-stop and rollback-reset none); no up or restore switch listed; build restore false; start_env empty (no LDAP admin's, no keycloak-db's: theOrg #1891); switch_args for fetch-bundle and unpack-bundle alone" || bad "d05 switch_env"
 import sys, tomllib
 a = [x for x in tomllib.load(open(sys.argv[1], "rb"))["app"] if x["name"] == "identity-platform"][0]
 se = a["switch_env"]
 want = {"leaf-issue": ["LDAP_PROVISIONER_PASSWORD"], "fetch-bundle": ["THEORG_REGISTRY_PULL_TOKEN"],
-        "unpack-bundle": ["IDP_CUTOVER_BUNDLE_IDENTITY"], "restore-keycloak": ["IDP_KEYCLOAK_DB_PASSWORD"],
+        "unpack-bundle": ["IDP_CUTOVER_BUNDLE_IDENTITY"], "init-db": ["IDP_KEYCLOAK_DB_PASSWORD"],
         "start-openldap": ["IDP_LDAP_ADMIN_PASSWORD"], "start-keycloak": [],
         "configure": ["IDP_LDAP_ADMIN_PASSWORD", "IDP_DEPLOY_DEX_CLIENT_SECRET"],
         "check-reset-off": ["IDP_DEPLOY_DEX_CLIENT_SECRET"], "check-mail-off": ["IDP_DEPLOY_DEX_CLIENT_SECRET"]}
@@ -403,12 +406,12 @@ assert all(se[k] == v for k, v in want.items()), se
 assert all(v == [] for k, v in se.items() if k not in want), se
 assert set(se) == {"leaf-issue", "leaf-renew", "leaf-schedule-install", "leaf-schedule-status", "leaf-schedule-remove",
                    "fetch-bundle", "unpack-bundle", "reset-cutover", "cutover-clean",
-                   "restore-keycloak", "restore-openldap", "start-openldap", "start-keycloak", "configure", "check-reset-off",
+                   "restore-keycloak", "init-db", "restore-openldap", "start-openldap", "start-keycloak", "configure", "check-reset-off",
                    "check-mail-off", "count-check", "cutover-done", "restore-mirror", "restore-mirror-accept-age", "reset-mirror", "mirror-check",
                    "rollback-stop", "rollback-reset"}, sorted(se)
 assert not {"up", "pull", "images", "verify", "down", "restore"} & set(se), se
 assert a["restore"] is False, a["restore"]
-assert a["start_env"] == ["IDP_KEYCLOAK_DB_PASSWORD"], a["start_env"]
+assert a["start_env"] == [], a["start_env"]
 assert a["switch_args"] == {"fetch-bundle": ["^m5-[0-9a-f]{12}$"],
                             "unpack-bundle": ["^[0-9a-f]{64}$"] * 3}, a["switch_args"]
 PY

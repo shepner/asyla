@@ -3,10 +3,10 @@
 # against stubs (docker, hostname, flock, mountpoint, and a cp that logs and then copies).
 # backup is host-maintenance's nightly task: refused (exit 3, no docker call, nothing written) on a
 # replica, before cutover-done, with a symlinked backup dir, with the cutover lock held, and combined
-# with another switch. Past cutover-done: openldap-backup backup and verify, keycloak-db's
-# POSTGRES_PASSWORD read from the running container with a one-key docker inspect template, written
-# to keycloak-backup backup's stdin alone (never an argv, an environment, a file or the output, also
-# under SHELLOPTS=xtrace and bash -x), keycloak-backup verify with no stdin, then each copy staged
+# with another switch. Past cutover-done: openldap-backup backup and verify, keycloak-backup backup
+# over keycloak-db's socket with no value (theOrg #1891: no docker inspect, no -e
+# KEYCLOAK_BACKUP_PASSWORD_STDIN, stdin /dev/null even when the script's own stdin carries a marker,
+# also under SHELLOPTS=xtrace and bash -x), keycloak-backup verify with no stdin, then each copy staged
 # by mirror-stage.sh (run here by the docker stub with the real script) under flock -s and mirrored
 # to the NAS dir: the mirror's STATUS removed first, the named files, manifest.sha256, the NAS copy
 # checked against it, then STATUS last; .work, .prev, .lock and unnamed files never copied; the copy
@@ -17,15 +17,15 @@
 # unpacked manifests-sha256 or keycloak-summary-sha256 not 64 hex, combined; exit 2 for an ARG.
 # Otherwise the Mini's backup/summary.txt read first, read-only: its sha256 not unpacked's
 # keycloak-summary-sha256 is exit 1 with no backup run; then count-check/ emptied (find, only when it
-# holds files), keycloak-db's value on `run -v count-check:/backup ... backup`'s stdin alone (also
+# holds files), `run -v count-check:/backup ... backup` with no value and stdin /dev/null (also
 # under xtrace), d05's summary read read-only, and count-check/ pruned to summary.txt (no dump left;
 # a failed prune: exit 1); equal (order ignored; changesets compared): counted (date, manifests-sha256,
 # counts equal); not equal: exit 1, both line sets, no counted; the backup failing: its exit, no
-# d05 read, pruned. Every value is a plain stand-in word made at run time.
+# d05 read, pruned. The stdin marker is a plain stand-in word made at run time.
 # Run: bash scripts/tests/test_identity_platform_backup_sh.sh
 set -uo pipefail
 unset IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD POSTGRES_PASSWORD PGPASSWORD KC_DB_PASSWORD \
-  STUB_OL_BACKUP_RC STUB_OL_VERIFY_RC STUB_KC_BACKUP_RC STUB_KC_VERIFY_RC STUB_NO_DB STUB_NO_PW \
+  KEYCLOAK_BACKUP_PASSWORD_STDIN STUB_OL_BACKUP_RC STUB_OL_VERIFY_RC STUB_KC_BACKUP_RC STUB_KC_VERIFY_RC \
   STUB_STAGE_RC STUB_NOT_MOUNTED STUB_CP_FAIL STUB_CP_CORRUPT STUB_FLOCK_W STUB_FIND_RC STUB_NO_SUMMARY
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -38,11 +38,11 @@ bad() { echo "FAIL $1${2:+: $2}"; fail=1; }
 
 mkdir -p "$T/home/scripts/docker" "$T/bin" "$T/app" "$T/dl" "$T/nas"
 printf 'DOCKER_DL=%s\nDOCKER_D1=%s\n' "$T/dl" "$T/nas" > "$T/home/scripts/docker/common.env"
-cp "$SRC"/{compose.yml,compose.keycloak-spiffe.yml,identity-platform.sh,mirror-stage.sh} "$T/app/"
+cp "$SRC"/{compose.yml,compose.keycloak-spiffe.yml,compose.keycloak-db-init.yml,identity-platform.sh,mirror-stage.sh} "$T/app/"
 ROOT="$T/dl/IdentityPlatform"
 MIR="$T/nas/IdentityPlatform/mirror"
-WORD="stand-in-db-word-$$"     # keycloak-db's stand-in value; only in $T/dbword and the checks
-printf '%s' "$WORD" > "$T/dbword"
+WORD="kcdb-stdin-marker-$$"     # the script's own stdin (RUN_STDIN); keycloak-backup must never read it
+printf '%s\n' "$WORD" > "$T/stdin-in"
 TAG="stand-in-tag"
 
 # Every stub turns xtrace off first (SHELLOPTS=xtrace reaches them too), logs its call with $T
@@ -55,16 +55,13 @@ env >> "$STUB_T/envdump"
 case "$*" in
   *"--profile ops run --rm -T openldap-backup backup") exit "${STUB_OL_BACKUP_RC:-0}" ;;
   *"--profile ops run --rm -T openldap-backup verify") exit "${STUB_OL_VERIFY_RC:-0}" ;;
-  *"ps -q --status running keycloak-db") [ -n "${STUB_NO_DB:-}" ] || echo dbid ;;
-  "inspect -f "*POSTGRES_PASSWORD*" dbid")
-    [ -n "${STUB_NO_PW:-}" ] || printf '%s=%s\n' POSTGRES_PASSWORD "$(cat "$STUB_T/dbword")" ;;
-  *"--profile ops run --rm -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup backup")
+  *"--profile ops run --rm -T keycloak-backup backup")
     cat > "$STUB_T/kcstdin"; exit "${STUB_KC_BACKUP_RC:-0}" ;;
   *"--profile ops run --rm -T keycloak-backup verify")
     echo "VERIFYSTDIN $(wc -c | tr -d ' ')" >> "$STUB_LOG"; exit "${STUB_KC_VERIFY_RC:-0}" ;;
   # count-check's backup into the -v dir: its stdin kept; writes a stand-in dump, a manifest, a
   # STATUS and a .work dir (also before a failure), then $STUB_T/newsummary there as summary.txt.
-  *"--profile ops run --rm -T -v "*":/backup -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup backup")
+  *"--profile ops run --rm -T -v "*":/backup keycloak-backup backup")
     cat > "$STUB_T/kcstdin"
     for a in "$@"; do case "$a" in *:/backup) d="${a%:/backup}" ;; esac; done
     mkdir -p "$d/.work"; echo stand-in-dump > "$d/keycloak.dump"
@@ -172,14 +169,15 @@ for s in docker hostname flock mountpoint cp; do
   [ "$(PATH="$T/bin:$PATH" command -v "$s")" = "$T/bin/$s" ] || { echo "stub $s not runnable in $T/bin" >&2; exit 2; }
 done
 
-run() {   # run [ENV=V...] -- SWITCH...: output in $OUT, calls in $T/log, status returned; d05 unless STUB_HOST
+run() {   # run [ENV=V...] -- SWITCH...: output in $OUT, calls in $T/log, status returned; d05 unless
+  # STUB_HOST; the script's stdin is RUN_STDIN (default /dev/null)
   local pre=() rc
   while [ "$1" != -- ]; do pre+=("$1"); shift; done
   shift
   : > "$T/log"; : > "$T/envdump"; rm -f "$T/kcstdin"
   OUT="$(env ${pre[@]+"${pre[@]}"} HOME="$T/home" PATH="$T/bin:$PATH" STUB_LOG="$T/log" STUB_T="$T" \
     STUB_HOST="${STUB_HOST:-d05}" IDENTITY_PLATFORM_TAG_OVERRIDE="$TAG" \
-    bash ${BASH_OPTS:-} "$T/app/identity-platform.sh" "$@" </dev/null 2>&1)"
+    bash ${BASH_OPTS:-} "$T/app/identity-platform.sh" "$@" <"${RUN_STDIN:-/dev/null}" 2>&1)"
   rc=$?
   return "$rc"
 }
@@ -210,9 +208,14 @@ setup() {   # a d05 past cutover-done, both copies made by a backup, an old mirr
 }
 snap() { find "$T/dl" "$T/nas" ! -path "$ROOT/cutover-state/.lock" | LC_ALL=C sort; }
 docker_lines() { grep '^docker ' "$T/log"; }
-no_word() {   # the value in no output, argv, environment or file under the host's dirs
+no_word() {   # the stdin marker in no output, argv, environment or file under the host's dirs, and no
+  # KEYCLOAK_BACKUP_PASSWORD_STDIN or POSTGRES_PASSWORD in any docker call's environment or argv
   ! printf '%s' "$OUT" | grep -qF "$WORD" && ! grep -qF "$WORD" "$T/log" "$T/envdump" \
-    && ! grep -rqF "$WORD" "$T/dl" "$T/nas"
+    && ! grep -rqF "$WORD" "$T/dl" "$T/nas" \
+    && ! grep -qE 'KEYCLOAK_BACKUP_PASSWORD_STDIN|POSTGRES_PASSWORD' "$T/log" "$T/envdump"
+}
+stdin_null() {   # keycloak-backup backup ran and read nothing on its stdin
+  [ -e "$T/kcstdin" ] && [ ! -s "$T/kcstdin" ]
 }
 
 # --- the host-maintenance contract ---
@@ -226,9 +229,7 @@ IMG="gitea.asyla.org/theorg/identity-platform"
 U="$(id -u) $(id -g)"
 EXPECT="$C --profile ops run --rm -T openldap-backup backup
 $C --profile ops run --rm -T openldap-backup verify
-$C ps -q --status running keycloak-db
-docker inspect -f {{range .Config.Env}}{{if eq (index (split . \"=\") 0) \"POSTGRES_PASSWORD\"}}{{.}}{{end}}{{end}} dbid
-$C --profile ops run --rm -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup backup
+$C --profile ops run --rm -T keycloak-backup backup
 $C --profile ops run --rm -T keycloak-backup verify
 docker run --rm --network none --pull never --user 0:0 --entrypoint sh -v T/dl/IdentityPlatform/openldap-backup:/backup:ro -v T/dl/IdentityPlatform/mirror-stage/openldap:/stage -v T/app/mirror-stage.sh:/mirror-stage.sh:ro $IMG-openldap-backup:$TAG /mirror-stage.sh /backup /stage $U
 docker run --rm --network none --pull never --user 0:0 --entrypoint sh -v T/dl/IdentityPlatform/backup:/backup:ro -v T/dl/IdentityPlatform/mirror-stage/keycloak:/stage -v T/app/mirror-stage.sh:/mirror-stage.sh:ro $IMG-keycloak-backup:$TAG /mirror-stage.sh /backup /stage $U"
@@ -251,13 +252,14 @@ check_mirror() {   # check_mirror NAME FILE...: mirror and stage hold exactly th
 }
 
 setup
-run -- backup; rc=$?
+RUN_STDIN="$T/stdin-in" run -- backup; rc=$?
 [ "$rc" -eq 0 ] && [ "$(docker_lines)" = "$EXPECT" ] \
-  && ok "backup: exit 0 and exactly the eight docker calls, in order" || bad "backup happy path" "rc=$rc; $OUT; $(docker_lines)"
-[ "$(cat "$T/kcstdin" 2>/dev/null)" = "$WORD" ] && [ "$(wc -l < "$T/kcstdin" | tr -d ' ')" = 1 ] \
-  && ok "keycloak-backup backup's stdin is keycloak-db's value, one line" || bad "keycloak-backup stdin"
+  && ok "backup: exit 0 and exactly the six docker calls, in order (no docker inspect, no -e)" || bad "backup happy path" "rc=$rc; $OUT; $(docker_lines)"
+stdin_null && ok "keycloak-backup backup's stdin is /dev/null, not the script's (which holds a marker)" \
+  || bad "keycloak-backup stdin" "$(wc -c < "$T/kcstdin" 2>/dev/null)"
 grep -qx "VERIFYSTDIN 0" "$T/log" && ok "keycloak-backup verify gets no stdin" || bad "verify stdin" "$(grep VERIFYSTDIN "$T/log")"
-no_word && ok "the value is in no output, argv, environment or file" || bad "the value leaked"
+no_word && ok "no KEYCLOAK_BACKUP_PASSWORD_STDIN or POSTGRES_PASSWORD in any docker call; the marker nowhere" \
+  || bad "a value name or the marker reached a docker call"
 check_mirror openldap "${OL_FILES[@]}" >"$T/cm" && ok "openldap: mirror and stage hold exactly the named files, manifest and STATUS; STATUS copied last" \
   || bad "openldap mirror" "$(cat "$T/cm")"
 check_mirror keycloak "${KC_FILES[@]}" >"$T/cm" && ok "keycloak: mirror and stage hold exactly the named files, manifest and STATUS; STATUS copied last" \
@@ -272,12 +274,12 @@ grep -qx "mountpoint -q T/nas" "$T/log" && ok "the NAS share is checked as a mou
 [ "$(stat -f '%Lp' "$ROOT/mirror-stage/keycloak" 2>/dev/null || stat -c '%a' "$ROOT/mirror-stage/keycloak")" = 700 ] \
   && ok "the stage is owner-only" || bad "stage mode"
 
-# --- leak checks under xtrace ---
+# --- under xtrace: the same, stdin still /dev/null ---
 for mode in shellopts bashx; do
   setup
-  if [ "$mode" = shellopts ]; then run SHELLOPTS=xtrace -- backup; else BASH_OPTS=-x run -- backup; fi; rc=$?
-  [ "$rc" -eq 0 ] && [ "$(cat "$T/kcstdin" 2>/dev/null)" = "$WORD" ] && no_word \
-    && ok "under $mode: exit 0, the value only on keycloak-backup's stdin" || bad "xtrace ($mode)" "rc=$rc"
+  if [ "$mode" = shellopts ]; then RUN_STDIN="$T/stdin-in" run SHELLOPTS=xtrace -- backup; else RUN_STDIN="$T/stdin-in" BASH_OPTS=-x run -- backup; fi; rc=$?
+  [ "$rc" -eq 0 ] && stdin_null && no_word \
+    && ok "under $mode: exit 0, keycloak-backup's stdin /dev/null, no value name" || bad "xtrace ($mode)" "rc=$rc"
 done
 
 # --- refusals: exit 3, no docker call, nothing written ---
@@ -330,12 +332,10 @@ step_skips() {   # step_skips DESC PATTERN CALLS [ENV=V...]: CALLS = the docker 
 }
 step_skips "openldap-backup backup" "step 1 failed: openldap-backup backup (exit 1)" 1 STUB_OL_BACKUP_RC=1
 step_skips "openldap-backup verify" "step 1 failed: openldap-backup verify (exit 1)" 2 STUB_OL_VERIFY_RC=1
-step_skips "keycloak-db not running" "step 2 failed: keycloak-db's password" 3 STUB_NO_DB=1
-step_skips "keycloak-db without POSTGRES_PASSWORD" "step 2 failed: keycloak-db's password" 4 STUB_NO_PW=1
-step_skips "keycloak-backup backup" "step 2 failed: keycloak-backup backup (exit 1)" 5 STUB_KC_BACKUP_RC=1
-step_skips "keycloak-backup verify" "step 2 failed: keycloak-backup verify (exit 1)" 6 STUB_KC_VERIFY_RC=1
-step_skips "the NAS share not mounted" "step 3 failed: mirror (exit 1)" 6 STUB_NOT_MOUNTED=1
-step_skips "openldap's stage run fails" "step 3 failed: mirror of openldap" 7 STUB_STAGE_RC=1
+step_skips "keycloak-backup backup" "step 2 failed: keycloak-backup backup (exit 1)" 3 STUB_KC_BACKUP_RC=1
+step_skips "keycloak-backup verify" "step 2 failed: keycloak-backup verify (exit 1)" 4 STUB_KC_VERIFY_RC=1
+step_skips "the NAS share not mounted" "step 3 failed: mirror (exit 1)" 4 STUB_NOT_MOUNTED=1
+step_skips "openldap's stage run fails" "step 3 failed: mirror of openldap" 5 STUB_STAGE_RC=1
 
 # mirror-stage.sh refusals (the real script, through the stub): no STATUS staged or mirrored.
 stage_fails() {   # stage_fails DESC PATTERN FIXUP
@@ -443,9 +443,7 @@ stays_on_fs() {
     | grep -F -- " /t -xdev -mindepth 1 -maxdepth 1 " | grep -qF -- " -exec rm -rf --one-file-system --preserve-root=all {} +"
 }
 # After the Mini's read (and the emptying, when count-check/ holds files): the backup, d05's read, the prune.
-CC_BACKUP="$C ps -q --status running keycloak-db
-docker inspect -f {{range .Config.Env}}{{if eq (index (split . \"=\") 0) \"POSTGRES_PASSWORD\"}}{{.}}{{end}}{{end}} dbid
-$C --profile ops run --rm -T -v T/dl/IdentityPlatform/count-check:/backup -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup backup"
+CC_BACKUP="$C --profile ops run --rm -T -v T/dl/IdentityPlatform/count-check:/backup keycloak-backup backup"
 CC_REST="$CC_BACKUP
 docker run --rm --pull never --network none --user 0:0 --entrypoint cat -v T/dl/IdentityPlatform/count-check:/s:ro $KCDB /s/summary.txt
 $CC_PRUNE"
@@ -466,16 +464,17 @@ run -- 2>/dev/null; echo "$OUT" | grep -q '^  count-check ' && ok "usage lists c
 
 # The happy path: count-check/ missing (made, no find), exact calls; equal changesets, order ignored.
 cc_setup
-run -- count-check; rc=$?
+RUN_STDIN="$T/stdin-in" run -- count-check; rc=$?
 [ "$rc" -eq 0 ] && [ "$(docker_lines)" = "$CC_EXPECT" ] && counted_ok && [ -d "$CC" ] \
   && echo "$OUT" | grep -q 'count-check: the realm names and each realm.s users, clients and credentials by type are equal (2 realm(s)); next: cutover-done' \
-  && ok "count-check: exit 0, exactly the six docker calls (the Mini's read first, the -v count-check:/backup override, the prune last); counted written; equal changesets pass, line order ignored" \
+  && ok "count-check: exit 0, exactly the four docker calls (the Mini's read first, the -v count-check:/backup override with no -e, the prune last); counted written; equal changesets pass, line order ignored" \
   || bad "count-check happy path" "rc=$rc; $OUT; $(docker_lines)"
 cc_only_summary && ok "count-check: count-check/ keeps only summary.txt (no Keycloak dump, manifest, STATUS or .work left)" \
   || bad "count-check left more than summary.txt" "$(ls -A "$CC")"
-[ "$(cat "$T/kcstdin" 2>/dev/null)" = "$WORD" ] && [ "$(wc -l < "$T/kcstdin" | tr -d ' ')" = 1 ] \
-  && ok "count-check: keycloak-backup backup's stdin is keycloak-db's value, one line" || bad "count-check stdin"
-no_word && ok "count-check: the value is in no output, argv, environment or file" || bad "count-check: the value leaked"
+stdin_null && ok "count-check: keycloak-backup backup's stdin is /dev/null, not the script's (which holds a marker)" \
+  || bad "count-check stdin" "$(wc -c < "$T/kcstdin" 2>/dev/null)"
+no_word && ok "count-check: no KEYCLOAK_BACKUP_PASSWORD_STDIN or POSTGRES_PASSWORD in any docker call; the marker nowhere" \
+  || bad "count-check: a value name or the marker reached a docker call"
 [ "$(cat "$ROOT/backup/summary.txt")" = "$MINI_SUM" ] && ok "count-check: backup/ (the Mini's copy) untouched" || bad "backup/ changed"
 
 # A stale count-check/ (an earlier run's copy) is emptied first through find; lost+found kept.
@@ -567,24 +566,18 @@ run -- count-check; rc=$?
   && echo "$OUT" | grep -qF "count-check: could not read a realm line from the Mini's $ROOT/backup/summary.txt; no backup run" \
   && ok "count-check: summaries with no realm line are not equal counts: exit 1, no backup run, no counted" || bad "count-check no realm" "rc=$rc; $OUT"
 
-# The backup failing: its exit, no d05 read, no counted, the partial dump pruned. keycloak-db's
-# password not taken: 1, no backup.
+# The backup failing: its exit, no d05 read, no counted, the partial dump pruned.
 cc_setup; run STUB_KC_BACKUP_RC=4 -- count-check; rc=$?
 [ "$rc" -eq 4 ] && [ "$(docker_lines)" = "$(printf '%s\n%s\n%s' "$CC_MINI" "$CC_BACKUP" "$CC_PRUNE")" ] && [ ! -e "$ROOT/cutover-state/counted" ] \
   && echo "$OUT" | grep -qF "count-check: keycloak-backup backup exited 4; no counted marker" && no_word \
   && [ -z "$(ls -A "$CC")" ] \
   && ok "count-check: the backup failing: its exit (4), no d05 read, no counted, its partial dump removed" || bad "count-check backup fails" "rc=$rc; $OUT; $(docker_lines)"
-cc_setup; run STUB_NO_DB=1 -- count-check; rc=$?
-[ "$rc" -eq 1 ] && [ "$(docker_lines)" = "$(printf '%s\n' "$CC_EXPECT" | head -n 2)" ] && [ ! -e "$ROOT/cutover-state/counted" ] \
-  && echo "$OUT" | grep -qF "count-check: keycloak-db is not running" \
-  && ok "count-check: keycloak-db not running: exit 1, no backup, no counted" || bad "count-check no db" "rc=$rc; $OUT; $(docker_lines)"
-
-# Under xtrace: exit 0, the value only on keycloak-backup's stdin.
+# Under xtrace: exit 0, keycloak-backup's stdin still /dev/null.
 for mode in shellopts bashx; do
   cc_setup
-  if [ "$mode" = shellopts ]; then run SHELLOPTS=xtrace -- count-check; else BASH_OPTS=-x run -- count-check; fi; rc=$?
-  [ "$rc" -eq 0 ] && [ "$(cat "$T/kcstdin" 2>/dev/null)" = "$WORD" ] && no_word && counted_ok \
-    && ok "count-check under $mode: exit 0, the value only on keycloak-backup's stdin" || bad "count-check xtrace ($mode)" "rc=$rc"
+  if [ "$mode" = shellopts ]; then RUN_STDIN="$T/stdin-in" run SHELLOPTS=xtrace -- count-check; else RUN_STDIN="$T/stdin-in" BASH_OPTS=-x run -- count-check; fi; rc=$?
+  [ "$rc" -eq 0 ] && stdin_null && no_word && counted_ok \
+    && ok "count-check under $mode: exit 0, keycloak-backup's stdin /dev/null, no value name" || bad "count-check xtrace ($mode)" "rc=$rc"
 done
 
 # Refusals: exit 3, no docker call, nothing changed.
