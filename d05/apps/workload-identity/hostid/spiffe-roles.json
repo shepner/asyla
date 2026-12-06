@@ -28,6 +28,21 @@
         "token_explicit_max_ttl": "24h",
         "token_type": "service"
       },
+      "spiffe-communications-vector": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d06/communications/vector",
+        "token_policies": [
+          "communications-d06-vector"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
+      },
       "spiffe-identity-platform-keycloak": {
         "role_type": "jwt",
         "user_claim": "sub",
@@ -151,6 +166,14 @@
       "spiffe_id": "spiffe://theorg.asyla.org/d06/communications/mail-relay",
       "role": "spiffe-communications-mail-relay",
       "policy": "communications-d06-mail-relay"
+    },
+    {
+      "host": "d06",
+      "stack": "communications",
+      "service": "vector",
+      "spiffe_id": "spiffe://theorg.asyla.org/d06/communications/vector",
+      "role": "spiffe-communications-vector",
+      "policy": "communications-d06-vector"
     },
     {
       "host": "d06",
