@@ -185,6 +185,22 @@ value to compose; `d05/host.toml`'s `start_env` no longer names `IDP_LDAP_ADMIN_
 `start-openldap` still reads it on stdin, for its admin bind check alone, and `configure` for
 keycloak-configure.
 
+- `check-admin-bind` is that bind check alone, read-only: it reads `IDP_LDAP_ADMIN_PASSWORD`'s
+  value as one line on stdin (the same read and the same bind code as `start-openldap`), then runs
+  `ldapwhoami -x -H ldaps://localhost:636 -D cn=admin,dc=theorg,dc=local -y /dev/stdin` in the
+  running openldap through `docker exec -i`, the value on its stdin. It is not a cutover switch (no
+  cutover lock, no gate, no marker) and starts, recreates or writes nothing, so it runs before or
+  past `cutover-done`: after any deploy that recreates openldap, it proves the directory still
+  holds OpenBao's admin password. Exit 0 on a bind; 1 on a failed bind (`ldapwhoami exited 49`:
+  the directory's admin password is not OpenBao's `IDP_LDAP_ADMIN_PASSWORD`); 3, nothing done,
+  when openldap is not running, with the value's name in the environment, a terminal or an empty
+  read, or on a replica (openldap never runs on one, and `app_switch.sh` refuses a replica's spec).
+  From the workstation, alone:
+
+  ```bash
+  cd ~/local/asyla && python3 core/tools/credentials.py exec IDP_LDAP_ADMIN_PASSWORD -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform check-admin-bind IDP_LDAP_ADMIN_PASSWORD
+  ```
+
 - Why both changes go together: osixia/openldap 1.5.0 treats every new container as a first start,
   and when the config holds the marker `docker-openldap-was-admin-password-set` (d05's does) it
   re-applies `LDAP_ADMIN_PASSWORD` and `LDAP_CONFIG_PASSWORD` to `cn=admin` and `cn=config`. With
@@ -328,6 +344,16 @@ openldap taking their values from compose. The order, each command run alone fro
    environment and its image tag changed). keycloak is not recreated: its service config and image
    are unchanged, so `keycloak_holder.py` is not needed (keycloak-spiffe's pin and image are
    unchanged).
+
+   Then at once the bind check ("openldap's passwords (theOrg #1891)"): a `cn=admin` bind with
+   OpenBao's `IDP_LDAP_ADMIN_PASSWORD` against the recreated openldap, read-only, allowed past
+   `cutover-done` (`start-openldap` is refused there). It must print
+   `dn:cn=admin,dc=theorg,dc=local` and exit 0; `ldapwhoami exited 49` means the recreate did not
+   keep the directory's admin password: stop there, before step 3.
+
+   ```bash
+   cd ~/local/asyla && python3 core/tools/credentials.py exec IDP_LDAP_ADMIN_PASSWORD -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform check-admin-bind IDP_LDAP_ADMIN_PASSWORD
+   ```
 3. **Then by hand**: the nightly backup now, not at 03:45 (the hub's `tools/host_maintenance_run.py`
    form, with host-maintenance's app name; no form for it in this README). Its step 2 is
    keycloak-backup's backup and verify over the socket ("Backup (M5 unit D)"). `count-check` cannot

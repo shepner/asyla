@@ -180,7 +180,7 @@ go "$S" d05 identity-platform start-keycloak; rc=$?
   && [ ! -s "$T/stdin" ] && nowhere \
   && ok "d05 start-keycloak: the switch alone on the remote command, no value on stdin (theOrg #1716)" \
   || bad "d05 start-keycloak" "rc=$rc; $(args | tail -n 1)"
-for pair in start-openldap:IDP_LDAP_ADMIN_PASSWORD; do
+for pair in start-openldap:IDP_LDAP_ADMIN_PASSWORD check-admin-bind:IDP_LDAP_ADMIN_PASSWORD; do
   sw="${pair%%:*}" var="${pair#*:}"
   GO_ENV="$var=$V1" go "$S" d05 identity-platform "$sw" "$var"; rc=$?
   [ "$rc" -eq 0 ] && [ "$(grep -c '^SSH$' "$T/log")" -eq 1 ] && [ "$(args | tail -n 1)" = "$IP $sw" ] \
@@ -303,7 +303,7 @@ refused() {   # refused RC LABEL PATTERN: the last go refused (2) with PATTERN i
   [ "$rc" -eq 2 ] && no_ssh && grep -qE -- "$pat" <<< "$OUT" && nowhere \
     && ok "refused: $label" || bad "refusal $label" "rc=$rc; $OUT"
 }
-for pair in start-openldap:IDP_LDAP_ADMIN_PASSWORD; do
+for pair in start-openldap:IDP_LDAP_ADMIN_PASSWORD check-admin-bind:IDP_LDAP_ADMIN_PASSWORD; do
   sw="${pair%%:*}" var="${pair#*:}"
   go "$S" d05 identity-platform "$sw"; refused $? "a listed VAR missing ($sw with none)" "needs exactly: $var"
 done
@@ -393,12 +393,12 @@ go "$H" h01 unanchored x a; refused $? "an unanchored switch_args pattern" "anch
 go "$H" h01 broken x a; refused $? "a switch_args pattern that does not compile" "does not compile"
 
 # --- d05's allowlist: each value goes to its one switch alone ---
-"$REAL_PY" - "$REPO/d05/host.toml" <<'PY' && ok "d05 switch_env: LDAP_PROVISIONER_PASSWORD for leaf-issue, the pull token for fetch-bundle, the age identity for unpack-bundle, keycloak-db's for init-db, none for restore-keycloak (theOrg #1891) or start-keycloak (theOrg #1716), the LDAP admin's for start-openldap, the LDAP admin's then the deploy Dex client's for configure, the deploy Dex client's alone for check-reset-off and check-mail-off, no other VAR (reset-cutover, cutover-clean, restore-openldap, count-check, cutover-done, restore-mirror, restore-mirror-accept-age, reset-mirror, mirror-check, rollback-stop and rollback-reset none); no up or restore switch listed; build restore false; start_env empty (no LDAP admin's, no keycloak-db's: theOrg #1891); switch_args for fetch-bundle and unpack-bundle alone" || bad "d05 switch_env"
+"$REAL_PY" - "$REPO/d05/host.toml" <<'PY' && ok "d05 switch_env: LDAP_PROVISIONER_PASSWORD for leaf-issue, the pull token for fetch-bundle, the age identity for unpack-bundle, keycloak-db's for init-db, none for restore-keycloak (theOrg #1891) or start-keycloak (theOrg #1716), the LDAP admin's for start-openldap and check-admin-bind, the LDAP admin's then the deploy Dex client's for configure, the deploy Dex client's alone for check-reset-off and check-mail-off, no other VAR (reset-cutover, cutover-clean, restore-openldap, count-check, cutover-done, restore-mirror, restore-mirror-accept-age, reset-mirror, mirror-check, rollback-stop and rollback-reset none); no up or restore switch listed; build restore false; start_env empty (no LDAP admin's, no keycloak-db's: theOrg #1891); switch_args for fetch-bundle and unpack-bundle alone" || bad "d05 switch_env"
 import sys, tomllib
 a = [x for x in tomllib.load(open(sys.argv[1], "rb"))["app"] if x["name"] == "identity-platform"][0]
 se = a["switch_env"]
 want = {"leaf-issue": ["LDAP_PROVISIONER_PASSWORD"], "fetch-bundle": ["THEORG_REGISTRY_PULL_TOKEN"],
-        "unpack-bundle": ["IDP_CUTOVER_BUNDLE_IDENTITY"], "init-db": ["IDP_KEYCLOAK_DB_PASSWORD"],
+        "unpack-bundle": ["IDP_CUTOVER_BUNDLE_IDENTITY"], "init-db": ["IDP_KEYCLOAK_DB_PASSWORD"], "check-admin-bind": ["IDP_LDAP_ADMIN_PASSWORD"],
         "start-openldap": ["IDP_LDAP_ADMIN_PASSWORD"], "start-keycloak": [],
         "configure": ["IDP_LDAP_ADMIN_PASSWORD", "IDP_DEPLOY_DEX_CLIENT_SECRET"],
         "check-reset-off": ["IDP_DEPLOY_DEX_CLIENT_SECRET"], "check-mail-off": ["IDP_DEPLOY_DEX_CLIENT_SECRET"]}
@@ -406,7 +406,7 @@ assert all(se[k] == v for k, v in want.items()), se
 assert all(v == [] for k, v in se.items() if k not in want), se
 assert set(se) == {"leaf-issue", "leaf-renew", "leaf-schedule-install", "leaf-schedule-status", "leaf-schedule-remove",
                    "fetch-bundle", "unpack-bundle", "reset-cutover", "cutover-clean",
-                   "restore-keycloak", "init-db", "restore-openldap", "start-openldap", "start-keycloak", "configure", "check-reset-off",
+                   "restore-keycloak", "init-db", "check-admin-bind", "restore-openldap", "start-openldap", "start-keycloak", "configure", "check-reset-off",
                    "check-mail-off", "count-check", "cutover-done", "restore-mirror", "restore-mirror-accept-age", "reset-mirror", "mirror-check",
                    "rollback-stop", "rollback-reset"}, sorted(se)
 assert not {"up", "pull", "images", "verify", "down", "restore"} & set(se), se

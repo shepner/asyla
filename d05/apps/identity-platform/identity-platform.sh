@@ -63,7 +63,8 @@
 #                                     exports it as POSTGRES_PASSWORD to the one compose process
 #                                     that initialises an empty keycloak-db (never KC_DB_PASSWORD).
 #   IDP_LDAP_ADMIN_PASSWORD        -> never exported, never taken from the environment (#1891): only
-#                                     start-openldap's admin bind check and configure read it, on stdin
+#                                     start-openldap's admin bind check, check-admin-bind and
+#                                     configure read it, on stdin
 #   IDP_DEPLOY_DEX_CLIENT_SECRET   -> never exported: keycloak-configure takes it on stdin (#86; M5;
 #                                     not sent in M1)
 # On any host but d05 (test01 as a replica of d05) up runs in replica mode: build_host.py sends a
@@ -162,6 +163,12 @@
 #               docker call) on a replica and past their own started-* marker or cutover-done;
 #               start-openldap also with its value's name in the environment, a terminal or an
 #               empty read.
+#   check-admin-bind  read-only, not a cutover switch (no lock, no gate, no marker): start-openldap's
+#               admin bind check alone, the same stdin read and the same bind code, against the
+#               running openldap, before or past cutover-done (the post-deploy check, #1891). Refused
+#               (exit 3, no docker call) with the value's name in the environment, on a replica, a
+#               terminal or an empty read; exit 3 when openldap is not running, 2 for an ARG, 1 on a
+#               failed bind (49: the directory's admin password is not OpenBao's), 0 on success.
 #   restore refuses (exit 1: never build_host.py's skip status 3)
 #   and points at restore-openldap and restore-keycloak. reset-cutover and unpack-bundle refuse
 #   (exit 3) when a target or cutover-state/ is a symlink.
@@ -270,7 +277,7 @@ fi
 unset IDP_CUTOVER_BUNDLE_IDENTITY
 # IDP_LDAP_ADMIN_PASSWORD: no switch takes it from the environment (theOrg #1891: openldap runs with
 # KEEP_EXISTING_CONFIG=true and gets no password; build_host.py start_env no longer sends it);
-# start-openldap and configure read it on stdin and refuse while it is set (LDAP_ADMIN_IN_ENV). Note
+# start-openldap, check-admin-bind and configure read it on stdin and refuse while it is set (LDAP_ADMIN_IN_ENV). Note
 # its presence, keep no copy, and unset it before any child runs (dirname below included) or
 # common.env is sourced.
 LDAP_ADMIN_IN_ENV=false
@@ -1764,6 +1771,39 @@ dhparam_ensure() {   # dhparam_ensure SWITCH
 # any child runs), a terminal on stdin or an empty read. Exit 2 for an ARG; 1 when the service does not become healthy.
 # start-openldap, after those refusals and before the up, ensures dhparam.pem (dhparam_ensure): a
 # failure there exits 1 with no up and no marker.
+# start-openldap's value handling, shared with check-admin-bind (one code path for both):
+# value_in_env_refused SWITCH NAME: the refusal of a value's name in the environment (exit 3).
+value_in_env_refused() {
+  echo "[ERROR] $1: refused: $2 is set in the environment; unset it and write the value as one line to $1's stdin (scripts/app_switch.sh does); nothing changed" >&2
+  return 3
+}
+# read_stdin_value SWITCH NAME: NAME's value as one line on this script's stdin into the caller's
+# local pw (bash's dynamic scope; never exported, never printed), xtrace and allexport off first;
+# stdin is /dev/null after. Refused (exit 3) on a terminal or an empty read.
+read_stdin_value() {
+  if [ -t 0 ]; then
+    echo "[ERROR] $1: refused: stdin is a terminal; $1 reads $2's value as one line on stdin (scripts/app_switch.sh writes it); nothing changed" >&2
+    return 3
+  fi
+  { set +x; } 2>/dev/null
+  set +a
+  IFS= builtin read -r pw || true
+  exec </dev/null
+  if [[ -z $pw ]]; then
+    echo "[ERROR] $1: refused: no value read on stdin; nothing changed" >&2
+    return 3
+  fi
+}
+# admin_bind CONTAINER_ID: the admin bind as LDAP_ADMIN_DN, ldapwhoami -y /dev/stdin through docker
+# exec -i, the caller's local pw on its stdin with no newline (builtin printf: never an argv, an
+# environment or a file). Returns ldapwhoami's exit (49: the directory's admin password is not pw).
+admin_bind() {
+  local rc=0
+  { set +x; } 2>/dev/null
+  builtin printf '%s' "$pw" \
+    | (builtin exec docker exec -i "$1" ldapwhoami -x -H ldaps://localhost:636 -D "$LDAP_ADMIN_DN" -y /dev/stdin) || rc=$?
+  return "$rc"
+}
 do_start() {   # do_start SWITCH VALUE_NAME|- SERVICE MARKER [ARG...]
   local sw="$1" name="$2" svc="$3" marker="$4" h id rc=0 in_env=false
   shift 4
@@ -1773,8 +1813,8 @@ do_start() {   # do_start SWITCH VALUE_NAME|- SERVICE MARKER [ARG...]
   elif [ "$name" = IDP_LDAP_ADMIN_PASSWORD ]; then in_env="$LDAP_ADMIN_IN_ENV"
   elif [ -n "${!name+x}" ]; then in_env=true; fi
   if [ "$in_env" = true ]; then
-    echo "[ERROR] $sw: refused: $name is set in the environment; unset it and write the value as one line to $sw's stdin (scripts/app_switch.sh does); nothing changed" >&2
-    return 3
+    value_in_env_refused "$sw" "$name"
+    return
   fi
   if [ $# -ne 0 ]; then
     echo "[ERROR] $sw: usage: $sw (no ARG)" >&2
@@ -1804,18 +1844,7 @@ do_start() {   # do_start SWITCH VALUE_NAME|- SERVICE MARKER [ARG...]
   unset -v pw
   local +x pw=""
   if [ "$name" != - ]; then
-    if [ -t 0 ]; then
-      echo "[ERROR] $sw: refused: stdin is a terminal; $sw reads $name's value as one line on stdin (scripts/app_switch.sh writes it); nothing changed" >&2
-      return 3
-    fi
-    { set +x; } 2>/dev/null
-    set +a
-    IFS= builtin read -r pw || true
-    exec </dev/null
-    if [[ -z $pw ]]; then
-      echo "[ERROR] $sw: refused: no value read on stdin; nothing changed" >&2
-      return 3
-    fi
+    read_stdin_value "$sw" "$name" || return
   else
     exec </dev/null
   fi
@@ -1853,8 +1882,7 @@ do_start() {   # do_start SWITCH VALUE_NAME|- SERVICE MARKER [ARG...]
     echo "[ERROR] $sw: openldap's container not found after the start; admin bind not checked; no $marker marker" >&2
     return 1
   fi
-  builtin printf '%s' "$pw" \
-    | (builtin exec docker exec -i "$id" ldapwhoami -x -H ldaps://localhost:636 -D "$LDAP_ADMIN_DN" -y /dev/stdin) || rc=$?
+  admin_bind "$id" || rc=$?
   unset -v pw
   if [ "$rc" -ne 0 ]; then
     echo "[ERROR] $sw: the admin bind as $LDAP_ADMIN_DN failed (ldapwhoami exited $rc; 49: the restored copy's admin password is not OpenBao's IDP_LDAP_ADMIN_PASSWORD); openldap left running; no $marker marker" >&2
@@ -1864,6 +1892,47 @@ do_start() {   # do_start SWITCH VALUE_NAME|- SERVICE MARKER [ARG...]
 }
 do_start_openldap() { do_start start-openldap IDP_LDAP_ADMIN_PASSWORD openldap started-openldap "$@"; }
 do_start_keycloak() { do_start start-keycloak - keycloak started-keycloak "$@"; }
+
+# check-admin-bind (theOrg #1891): start-openldap's admin bind check alone, read-only, for any time
+# openldap runs (before or past cutover-done): IDP_LDAP_ADMIN_PASSWORD's value as one line on stdin
+# (read_stdin_value), then admin_bind against the running openldap container. Not a cutover switch:
+# no cutover lock, no cutover_gate, no marker; it starts, recreates and writes nothing. Refused
+# (exit 3, no docker call, nothing changed) with the name in the environment (LDAP_ADMIN_IN_ENV), on
+# a replica (openldap never runs there and a replica gets no d05 value), a terminal or an empty read;
+# exit 2 for an ARG; exit 3 when openldap's container is not running (after the read; the value
+# unused). Exit 0 on a successful bind; 1 when ldapwhoami fails (49: the directory's admin password
+# is not OpenBao's IDP_LDAP_ADMIN_PASSWORD).
+do_check_admin_bind() {
+  local sw=check-admin-bind id rc=0
+  if $LDAP_ADMIN_IN_ENV; then
+    value_in_env_refused "$sw" IDP_LDAP_ADMIN_PASSWORD
+    return
+  fi
+  if [ $# -ne 0 ]; then
+    echo "[ERROR] $sw: usage: $sw (no ARG)" >&2
+    return 2
+  fi
+  if is_replica; then
+    echo "[ERROR] $sw: refused: not on a replica ($(hostname -s </dev/null)); openldap runs on $SERVING_HOST alone; nothing changed" >&2
+    return 3
+  fi
+  unset -v pw
+  local +x pw=""
+  read_stdin_value "$sw" IDP_LDAP_ADMIN_PASSWORD || return
+  id="$(run_compose --profile restored ps -q openldap </dev/null)" || id=""
+  if [ -z "$id" ]; then
+    unset -v pw
+    echo "[ERROR] $sw: refused: openldap's container is not running (start-openldap starts it at the cutover, up past cutover-done); no bind; nothing changed" >&2
+    return 3
+  fi
+  admin_bind "$id" || rc=$?
+  unset -v pw
+  if [ "$rc" -ne 0 ]; then
+    echo "[ERROR] $sw: the admin bind as $LDAP_ADMIN_DN failed (ldapwhoami exited $rc; 49: the directory's admin password is not OpenBao's IDP_LDAP_ADMIN_PASSWORD); nothing changed" >&2
+    return 1
+  fi
+  echo "[INFO] $sw: the admin bind as $LDAP_ADMIN_DN works with OpenBao's IDP_LDAP_ADMIN_PASSWORD"
+}
 
 # keycloak's health, as db_health's (keycloak is in profile restored, so ps names it).
 kc_health() { restored_health keycloak; }
@@ -3467,6 +3536,11 @@ usage() {
   echo "                    value as one line on stdin for that bind alone (scripts/app_switch.sh); needs" >&2
   echo "                    unpacked and restored-openldap;" >&2
   echo "                    writes started-openldap. Runs alone. Not on a replica" >&2
+  echo "  check-admin-bind - Read-only: start-openldap's admin bind check alone (ldapwhoami as" >&2
+  echo "                    $LDAP_ADMIN_DN in the running openldap); reads IDP_LDAP_ADMIN_PASSWORD's value as" >&2
+  echo "                    one line on stdin (scripts/app_switch.sh); before or past cutover-done; refused" >&2
+  echo "                    when openldap is not running; exit 1 on a failed bind (49: not OpenBao's value);" >&2
+  echo "                    no marker, not a cutover switch. Runs alone. Not on a replica" >&2
   echo "  start-keycloak  - M5: start keycloak the same way; no value (it reads its database password from" >&2
   echo "                    OpenBao by its SPIFFE identity); makes the volume $SOCKET_VOLUME if absent;" >&2
   echo "                    keycloak-db must be healthy; needs unpacked, restored-keycloak and" >&2
@@ -3645,6 +3719,11 @@ case "$1" in
     do_init_db "${@:2}" || exit $?
     exit 0
     ;;
+  check-admin-bind)
+    # Not a cutover switch, but it reads IDP_LDAP_ADMIN_PASSWORD's value on stdin: alone, first.
+    do_check_admin_bind "${@:2}" || exit $?
+    exit 0
+    ;;
 esac
 
 # leaf-issue runs alone: its stdin carries the provisioner password, and no other switch's
@@ -3652,7 +3731,7 @@ esac
 if [ $# -gt 1 ]; then
   for cmd in "$@"; do
     case "$cmd" in
-      leaf-issue|fetch-bundle|unpack-bundle|reset-cutover|cutover-clean|restore-keycloak|restore-openldap|start-openldap|start-keycloak|configure|check-reset-off|check-mail-off|count-check|cutover-done|backup|restore-mirror|restore-mirror-accept-age|reset-mirror|mirror-check|rollback-stop|rollback-reset|image-id|init-db)
+      leaf-issue|fetch-bundle|unpack-bundle|reset-cutover|cutover-clean|restore-keycloak|restore-openldap|start-openldap|start-keycloak|configure|check-reset-off|check-mail-off|count-check|cutover-done|backup|restore-mirror|restore-mirror-accept-age|reset-mirror|mirror-check|rollback-stop|rollback-reset|image-id|init-db|check-admin-bind)
         echo "[ERROR] $cmd: refused: run it alone (it reads a value on stdin, takes ARGs or holds the cutover lock), not with: $*" >&2
         exit 3
         ;;

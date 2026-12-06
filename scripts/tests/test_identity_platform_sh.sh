@@ -59,6 +59,10 @@
 # no up, nothing changed) on a replica, a missing marker (start-keycloak: started-openldap too), past
 # its own marker or cutover-done, a symlinked cutover-state, combined, the lock held; start-openldap
 # also with the value's name in its environment, a terminal or an empty read; also under xtrace.
+# check-admin-bind (theOrg #1891) runs start-openldap's bind alone, read-only: openldap's ps and the
+# bind, the value on its stdin alone, before or past cutover-done or with the lock held; exit 1 on a
+# failed bind (49); refused (3) with openldap not running, the name in its environment, an empty
+# read, a terminal, on a replica or combined; 2 for an ARG; nothing changed; also under xtrace.
 # configure reads two values (one line each on stdin) and writes both, as theOrg's
 # LDAP_ADMIN_PASSWORD= and VAULT_DEX_CLIENT_SECRET= lines, to the exact keycloak-configure apply's
 # stdin, then reconcile's, alone (in no environment, argv, output or file); writes configured on
@@ -2308,6 +2312,113 @@ for sw in start-openldap start-keycloak; do
   done
 done
 rm -f "$T/upenv" "$T/bindin"
+
+# --- check-admin-bind (theOrg #1891): start-openldap's admin bind check alone, read-only ---
+# The value is $LDAP_MARK, a plain stand-in word made at run time, as one line on stdin. It reaches
+# the bind's stdin alone ($T/bindin, a temp file read only by the checks), with no newline: in no
+# output, docker argv or log, or file under the host's dirs. Two docker calls (openldap's ps, the
+# bind), no up, run or recreate, no marker, nothing changed; before or past cutover-done.
+LDAP_MARK="ldap-stdin-marker-$$"
+no_ldap_mark() {
+  ! grep -qF -- "$LDAP_MARK" <<< "$OUT" && ! grep -qF -- "$LDAP_MARK" "$T/log" \
+    && ! grep -rqF -- "$LDAP_MARK" "$T/dl" "$T/systemd" "$T/home"
+}
+# cab_run [ARG...]: check-admin-bind with $LDAP_MARK as one line on stdin (CAB_STDIN, a plain global,
+# replaces it as is when set: CAB_STDIN= gives an empty stdin); CAB_EXTRA: more NAME=value words.
+cab_run() {
+  local nl=$'\n'
+  local LEAF_STDIN="${CAB_STDIN-$LDAP_MARK$nl}"
+  rm -f "$T/bindin"
+  LEAF_EXTRA="STUB_ENV_NAMES=1 STUB_BIND_FILE=$T/bindin ${CAB_EXTRA:-}" leaf_run check-admin-bind "$@"
+}
+cab_ok() {   # openldap's ps, then the exact bind, alone; no secret name in any call's env; the bind's stdin the value, no newline; nothing changed
+  [ "$(grep -c '^docker ' "$T/log")" -eq 2 ] && [ "$(grep '^docker ' "$T/log" | sed -n 1p)" = "$OL_PS" ] \
+    && [ "$(grep '^docker ' "$T/log" | sed -n 2p)" = "$OL_BIND" ] && [ "$(grep -c '^ENVNAMES ' "$T/log")" -eq 0 ] \
+    && ! grep -qE ' (up|run|create|start|restart|stop|rm|kill)( |$)|--force-recreate' "$T/log" \
+    && [ "$(cat "$T/bindin" 2>/dev/null)" = "$LDAP_MARK" ] && [ "$(wc -c < "$T/bindin" | tr -d ' ')" -eq "${#LDAP_MARK}" ] \
+    && [ "$(snap)" = "$before" ] && no_ldap_mark \
+    && echo "$OUT" | grep -qxF "[INFO] check-admin-bind: the admin bind as cn=admin,dc=theorg,dc=local works with OpenBao's IDP_LDAP_ADMIN_PASSWORD"
+}
+cab_refused() {   # cab_refused CODE WHAT PATTERN [ps]: that exit, PATTERN in the output, no docker call (ps: openldap's ps alone), no bind, nothing changed
+  local calls=""
+  [ "${4:-}" != ps ] || calls="$OL_PS"
+  [ "$rc" -eq "$1" ] && echo "$OUT" | grep -qF -- "$3" && [ "$(grep '^docker ' "$T/log")" = "$calls" ] \
+    && ! grep -q 'exec -i' "$T/log" && [ ! -e "$T/bindin" ] && [ "$(snap)" = "$before" ] && no_ldap_mark \
+    && ok "check-admin-bind $2: refused ($1), no bind, nothing changed" || bad "check-admin-bind $2" "rc=$rc; $OUT; $(cat "$T/log")"
+}
+unset CAB_STDIN CAB_EXTRA
+# openldap started (started-openldap), before cutover-done: the bind, exit 0.
+start_setup; printf 'date 2026-11-16T00:00:00Z\nadmin-bind ok\n' > "$ROOT/cutover-state/started-openldap"; before="$(snap)"
+cab_run; rc=$?
+[ "$rc" -eq 0 ] && cab_ok \
+  && ok "check-admin-bind before cutover-done: openldap's ps, then the exact bind with the value on its stdin alone (no newline); no up, no marker, nothing changed" \
+  || bad "check-admin-bind before cutover-done" "rc=$rc; $OUT; $(cat "$T/log")"
+# Past cutover-done (start-openldap is refused there): the same, exit 0.
+echo done > "$ROOT/cutover-state/cutover-done"; before="$(snap)"
+cab_run; rc=$?
+[ "$rc" -eq 0 ] && cab_ok \
+  && ok "check-admin-bind with cutover-done present: allowed (not a cutover switch); the same bind; nothing changed" \
+  || bad "check-admin-bind past cutover-done" "rc=$rc; $OUT; $(cat "$T/log")"
+# Not a cutover switch: it takes no cutover lock, so a held one does not refuse it.
+before="$(snap)"
+exec 7> "$ROOT/cutover-state/.lock"
+if "$T/bin/flock" -n 7; then
+  cab_run; rc=$?
+  [ "$rc" -eq 0 ] && cab_ok && ok "check-admin-bind with the cutover lock held: runs (no lock), the same bind" \
+    || bad "check-admin-bind lock held" "rc=$rc; $OUT; $(cat "$T/log")"
+else
+  bad "the test could not take the cutover lock (check-admin-bind)"
+fi
+exec 7>&-
+# A failed bind (49): exit 1, the message, nothing changed.
+before="$(snap)"
+CAB_EXTRA="STUB_BIND_RC=49" cab_run; rc=$?
+[ "$rc" -eq 1 ] && grep -qxF "$OL_BIND" "$T/log" && [ "$(grep -c '^docker ' "$T/log")" -eq 2 ] \
+  && echo "$OUT" | grep -qF "[ERROR] check-admin-bind: the admin bind as cn=admin,dc=theorg,dc=local failed (ldapwhoami exited 49; 49: the directory's admin password is not OpenBao's IDP_LDAP_ADMIN_PASSWORD); nothing changed" \
+  && ! grep -qE ' (up|run|create|start|restart|stop|rm|kill)( |$)' "$T/log" && [ "$(snap)" = "$before" ] && no_ldap_mark \
+  && ok "check-admin-bind with a failed bind (49): exit 1, the 49 message, nothing changed" \
+  || bad "check-admin-bind bind failure" "rc=$rc; $OUT; $(cat "$T/log")"
+# openldap not running: refused after the read (its ps alone), no bind.
+before="$(snap)"
+CAB_EXTRA="STUB_NO_OL=1" cab_run; rc=$?
+cab_refused 3 "with openldap not running" "check-admin-bind: refused: openldap's container is not running" ps
+# Refused before any docker call: the name in the environment (set, empty), an empty read, a
+# terminal on stdin, a replica, an ARG; combined with another switch.
+for how in set empty; do
+  if [ "$how" = set ]; then e="IDP_LDAP_ADMIN_PASSWORD=$LDAP_MARK"; else e="IDP_LDAP_ADMIN_PASSWORD="; fi
+  before="$(snap)"
+  CAB_EXTRA="$e" cab_run; rc=$?
+  cab_refused 3 "with IDP_LDAP_ADMIN_PASSWORD in its environment ($how)" "check-admin-bind: refused: IDP_LDAP_ADMIN_PASSWORD is set in the environment"
+done
+before="$(snap)"
+CAB_STDIN= cab_run; rc=$?
+cab_refused 3 "with an empty read" "check-admin-bind: refused: no value read on stdin"
+before="$(snap)"; rm -f "$T/bindin"
+tty_run check-admin-bind; rc=$?
+cab_refused 3 "with a terminal on stdin" "check-admin-bind: refused: stdin is a terminal"
+before="$(snap)"
+STUB_HOST=test01 cab_run; rc=$?
+cab_refused 3 "on a replica" "check-admin-bind: refused: not on a replica (test01)"
+before="$(snap)"
+cab_run extra; rc=$?
+cab_refused 2 "with an ARG" "usage: check-admin-bind (no ARG)"
+before="$(snap)"; rm -f "$T/bindin"
+run verify check-admin-bind; rc=$?
+cab_refused 3 "combined (verify first)" "check-admin-bind: refused: run it alone"
+# Under xtrace (SHELLOPTS=xtrace inherited, or bash -x): traced up to the read, the value in no
+# trace, argv or file; the bind still gets it.
+for mode in SHELLOPTS bash-x; do
+  before="$(snap)"
+  if [ "$mode" = SHELLOPTS ]; then
+    CAB_EXTRA="SHELLOPTS=xtrace" cab_run; rc=$?
+  else
+    LEAF_BASH_X=1 cab_run; rc=$?
+  fi
+  [ "$rc" -eq 0 ] && grep -q '^+.*do_check_admin_bind' <<< "$OUT" && cab_ok \
+    && ok "check-admin-bind under xtrace ($mode): traced up to the read, the value in no trace, argv or file; bound" \
+    || bad "check-admin-bind xtrace $mode" "rc=$rc; leaked=$(grep -cF -- "$LDAP_MARK" <<< "$OUT"); $(grep -c '^+' <<< "$OUT") trace lines; $(cat "$T/log")"
+done
+rm -f "$T/bindin"
 
 # --- configure (cutover step 6): keycloak-configure apply, then reconcile ---
 # Two stand-in values, one line each on stdin (CONF_STDIN, a plain global, replaces both lines when
