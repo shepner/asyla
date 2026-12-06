@@ -259,9 +259,12 @@ reads it (`KC_DB_PASSWORD` through SecretSpec, "Keycloak through SecretSpec (the
   the override and checks that its environment no longer names `POSTGRES_PASSWORD`. Any step
   failing is exit 1. Refused (exit 3, nothing started or changed) with the value's name in the
   environment, on a replica (its `up` initialises with a throwaway), with the cutover lock busy, a
-  symlinked data dir, keycloak-db's image missing (run the build first: its `up` pulls the image,
-  then refuses the empty dir), a data dir that is not empty, or a terminal or an empty read on
-  stdin; exit 2 with an ARG. **init-db is untested**: the lab measured its two halves (an empty
+  symlinked data dir, past `cutover-done` (keycloak-db's data is then the live copy: bring it back
+  with `restore-mirror`, or `rollback-stop` and `rollback-reset`, which removes `cutover-done`,
+  before `init-db`), keycloak-db's image missing (run the build first: its `up` pulls the image,
+  then refuses the empty dir), a data dir that is not empty or that cannot be listed (state
+  `unreadable`, which `up` refuses too), or a terminal or an empty read on stdin; exit 2 with an
+  ARG. **init-db is untested**: the lab measured its two halves (an empty
   volume started with the name, then recreated without it), not the script. It is needed after a
   d05 rebuild, after `reset-mirror` reset keycloak, and after `rollback-reset` (each section below
   has it in its commands). d05's keycloak-db needs none today (inference: it has run there since
@@ -270,6 +273,20 @@ reads it (`KC_DB_PASSWORD` through SecretSpec, "Keycloak through SecretSpec (the
 
   ```
   cd ~/local/asyla && python3 core/tools/credentials.py exec IDP_KEYCLOAK_DB_PASSWORD -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform init-db IDP_KEYCLOAK_DB_PASSWORD
+  ```
+
+- If `init-db` stops partway (exit 1), its last error says which step. keycloak-db may then still
+  run with `POSTGRES_PASSWORD` in its environment (after a failed first start, a TCP wait that ran
+  out, a failed second start or a failed environment check). The build's `apps` phase alone (or a
+  plain `up`) reads the data dir first and acts on its state: with `PG_VERSION` it starts
+  keycloak-db with no value, which recreates it without the name (inference: compose recreates a
+  service whose config changed; the lab proved the recreate, not this path); still empty, it
+  refuses with "run init-db", so run `init-db` again; files but no `PG_VERSION` (state `other`: an
+  initialisation that did not finish), both `up` and `init-db` refuse, and the dir must be wiped
+  by hand (as root, `lost+found` kept) before `init-db` again; no switch empties it alone.
+
+  ```
+  cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --apply --only apps --app identity-platform
   ```
 
 ## Keycloak through SecretSpec (theOrg #1716)

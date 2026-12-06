@@ -41,7 +41,8 @@
 # POSTGRES_PASSWORD, and up takes no value. postgres reads it only to initialise an empty data dir
 # (no PG_VERSION), so up refuses (exit 1, nothing started) while keycloak-db/ has no PG_VERSION:
 # "empty volume: run init-db". init-db (switch; the value on ssh stdin, IDP_KEYCLOAK_DB_PASSWORD
-# in switch_env) is the one place it is passed: only into an empty data dir, by
+# in switch_env) is the one place it is passed: only into an empty data dir, never past
+# cutover-done, by
 # compose.keycloak-db-init.yml, then keycloak-db is recreated without it, so its Config.Env ends
 # with no such name. Keycloak reads the same value from OpenBao (KC_DB_PASSWORD, through
 # SecretSpec). Every keycloak-backup run (backup, count-check, restore-keycloak, restore-mirror,
@@ -431,16 +432,17 @@ replica_db_secret() {
 
 # keycloak-db's data dir, read as root in keycloak-db's image (postgres makes it 0700; as
 # check_post_cutover_data reads; no pull, no network): prints initialised (PG_VERSION is there),
-# empty (missing, or nothing but lost+found) or other (files, no PG_VERSION). Returns 1, printing
-# nothing, when it cannot tell (the image missing included).
+# empty (missing, or nothing but lost+found), other (files, no PG_VERSION) or unreadable (ls
+# failed: never taken for empty). Returns 1, printing nothing, when it cannot tell (the image
+# missing included).
 kc_db_state() {
   local dir="$APP_ROOT/keycloak-db" st
   if [ ! -e "$dir" ]; then echo empty; return 0; fi
   st="$(docker run --rm --pull never --network none --user 0:0 --entrypoint sh -v "$dir:/d:ro" "$KC_DB_IMAGE" \
-    -c 'if test -f /d/PG_VERSION; then echo initialised; elif test -z "$(ls -A /d | grep -vx lost+found)"; then echo empty; else echo other; fi' \
+    -c 'if test -f /d/PG_VERSION; then echo initialised; elif ! l="$(ls -A /d)"; then echo unreadable; elif test -z "$(printf "%s\n" "$l" | grep -vx lost+found)"; then echo empty; else echo other; fi' \
     </dev/null 2>/dev/null)" || return 1
   case "$st" in
-    initialised|empty|other) echo "$st" ;;
+    initialised|empty|other|unreadable) echo "$st" ;;
     *) return 1 ;;
   esac
 }
@@ -456,6 +458,9 @@ kc_db_ready() {
     initialised) return 0 ;;
     empty)
       if is_replica; then
+        # The throwaway is made below: xtrace and allexport off first, as every value's handling.
+        { set +x; } 2>/dev/null
+        set +a
         unset -v pw
         local +x pw=""
         replica_db_secret || return 1
@@ -468,6 +473,10 @@ kc_db_ready() {
       ;;
     other)
       echo "[ERROR] up: refused: $APP_ROOT/keycloak-db has no PG_VERSION but is not empty (an initialisation that did not finish?); init-db takes only an empty dir; nothing started" >&2
+      return 1
+      ;;
+    unreadable)
+      echo "[ERROR] up: refused: $APP_ROOT/keycloak-db could not be listed (as root, through keycloak-db's image), so it is neither known initialised nor known empty; check the dir and its mount; nothing started" >&2
       return 1
       ;;
     *)
@@ -531,7 +540,7 @@ db_init() {
     return 1
   fi
   if ! db_tcp_ready; then
-    echo "[ERROR] $who: keycloak-db's initialisation did not finish within ${DB_WAIT_S}s (no TCP answer); not recreated: its environment still names POSTGRES_PASSWORD" >&2
+    echo "[ERROR] $who: keycloak-db's initialisation did not finish within ${DB_WAIT_S}s (no TCP answer); not recreated: its environment still names POSTGRES_PASSWORD. A plain up (or build_host.py d05 build --only apps --app identity-platform --apply) recreates keycloak-db without the name once the dir has PG_VERSION; a dir left in state other (files, no PG_VERSION) must be wiped by hand before init-db again" >&2
     return 1
   fi
   echo "[INFO] $who: recreating keycloak-db without POSTGRES_PASSWORD"
@@ -552,10 +561,12 @@ db_init() {
 # then keycloak-db runs without it. Keycloak reads the same value from OpenBao (SecretSpec). Refused
 # (exit 3, nothing started or changed) with IDP_KEYCLOAK_DB_PASSWORD in the environment (checked
 # before any child runs), on a replica (its up initialises with a throwaway), keycloak-db/ a
-# symlink, the cutover lock busy, a data dir that is not empty (kc_db_state: only empty, never
-# initialised or other) or cannot be checked, keycloak-db's image missing (run up: it pulls, then
-# refuses the empty dir), a terminal on stdin or an empty read. Exit 2 for an ARG; 1 when the
-# networks cannot be made or db_init fails.
+# symlink, the cutover lock busy, past cutover-done (keycloak-db's data is the live copy: restore
+# it with restore-mirror, or rollback-stop and rollback-reset, which removes cutover-done, before
+# init-db), keycloak-db's image missing (run up: it pulls, then refuses the empty dir), a data dir
+# that is not empty (kc_db_state: only empty, never initialised, other or unreadable) or cannot be
+# checked, a terminal on stdin or an empty read. Exit 2 for an ARG; 1 when the networks cannot be
+# made or db_init fails.
 do_init_db() {
   local sw=init-db st
   if [ "$KCDB_IN_ENV" = true ]; then
@@ -572,11 +583,19 @@ do_init_db() {
   fi
   refuse_symlinks "$sw" "$APP_ROOT/keycloak-db" || return
   cutover_lock "$sw" || return
+  if cutover_is_done; then
+    echo "[ERROR] $sw: refused: $STATE_DIR/$CUTOVER_DONE exists (the cutover is done: keycloak-db's data is the live copy); to bring keycloak back from the nas01 mirror run restore-mirror (README, \"Rebuild from the nas01 mirror\"); to start the cutover over, rollback-stop then rollback-reset (it removes $CUTOVER_DONE), then $sw; nothing changed" >&2
+    return 3
+  fi
   if ! docker image inspect "$KC_DB_IMAGE" >/dev/null 2>&1 </dev/null; then
     echo "[ERROR] $sw: refused: keycloak-db's image is missing here (run up first: it pulls the images, then refuses the empty dir); nothing changed" >&2
     return 3
   fi
   st="$(kc_db_state)" || st=""
+  if [ "$st" = unreadable ]; then
+    echo "[ERROR] $sw: refused: $APP_ROOT/keycloak-db could not be listed (as root, through keycloak-db's image), so it is not known empty; check the dir and its mount; nothing changed" >&2
+    return 3
+  fi
   if [ "$st" != empty ]; then
     echo "[ERROR] $sw: refused: $APP_ROOT/keycloak-db is ${st:-not checkable}, not empty; $sw only initialises an empty data dir; nothing changed" >&2
     return 3

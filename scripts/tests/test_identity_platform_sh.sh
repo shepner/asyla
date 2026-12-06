@@ -6,7 +6,9 @@
 # refused; a missing openldap-tls leaf is reported, not fatal; up takes no value and refuses an empty
 # keycloak-db/ (no PG_VERSION: "run init-db"); init-db (theOrg #1891) reads keycloak-db's value on
 # stdin, starts it once with compose.keycloak-db-init.yml and that value in that compose call's
-# environment alone, then recreates it without; the replica mode (a host not named d05: an empty
+# environment alone, then recreates it without; its refusals (past cutover-done, a replica, a
+# symlink, the lock, the image, an unreadable dir, a terminal, an ARG) and failures (each up, the TCP
+# wait, the environment check), the value nowhere; the replica mode (a host not named d05: an empty
 # keycloak-db/ initialised with a throwaway) and images (build_host.py's replica guard); usage only for
 # an unknown switch. Plus compose.yml's rules (networks external, secrets by name only, the restored
 # profile, keycloak's address, no ports, its proxy, theOrg's digests; the default services from a
@@ -97,7 +99,8 @@ unset IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD IDP_DEPLOY_DEX_CLIENT_SEC
   STUB_ENV_NAMES STUB_UP_ENV STUB_UP_RC STUB_BIND_FILE STUB_BIND_RC STUB_NO_OL IDENTITY_PLATFORM_START_WAIT_S \
   STUB_KC_RUNNING STUB_KC_HEALTH STUB_CONF_IN STUB_APPLY_RC STUB_RECONCILE_RC CONF_STDIN STUB_OL_HEALTH \
   STUB_DATA_RC STUB_RESETOFF_RC STUB_DHPARAM_PRESENT STUB_DHPARAM_FAIL \
-  STUB_VOL_CREATE_RC STUB_KC_REF STUB_KC_ID STUB_KC_RUN_ID STUB_KC_ENV STUB_KCDB_STATE STUB_DB_ENV STUB_UP_ENVS
+  STUB_VOL_CREATE_RC STUB_KC_REF STUB_KC_ID STUB_KC_RUN_ID STUB_KC_ENV STUB_KCDB_STATE STUB_DB_ENV STUB_UP_ENVS \
+  STUB_UP_FAIL_N STUB_PG_READY_RC
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SRC="$REPO/d05/apps/identity-platform"
@@ -210,9 +213,14 @@ case "$*" in
   "run "*"--entrypoint openssl "*"dhparam -in "*) [ -n "${STUB_DHPARAM_PRESENT:-}" ]; exit ;;
   "run "*"--entrypoint openssl "*"dhparam -out "*) exit "${STUB_DHPARAM_FAIL:-0}" ;;
   # kc_db_state's PG_VERSION check answers STUB_KCDB_STATE (default initialised; fail exits 1, a
-  # docker failure). The post-cutover data check: lists the mounted host dir here as the image's sh
-  # would (lost+found aside); STUB_DATA_RC exits that instead (a docker failure).
+  # docker failure; real runs the script's own sh -c check here, on the mounted host dir as /d).
+  # The post-cutover data check: lists the mounted host dir here as the image's sh would
+  # (lost+found aside); STUB_DATA_RC exits that instead (a docker failure).
   "run "*":/d:ro "*PG_VERSION*)
+    if [ "${STUB_KCDB_STATE:-}" = real ]; then
+      d=""; for a in "$@"; do case "$a" in *:/d:ro) d="${a%:/d:ro}" ;; esac; done
+      c="${!#}"; exec sh -c "${c//\/d/$d}"
+    fi
     [ "${STUB_KCDB_STATE:-initialised}" != fail ] || exit 1
     echo "${STUB_KCDB_STATE:-initialised}" ;;
   "run "*":/d:ro "*)
@@ -291,13 +299,17 @@ case "$*" in
     done
     [ -z "${STUB_PW_FILE:-}" ] || [ -z "${POSTGRES_PASSWORD+x}" ] || printf '%s' "$POSTGRES_PASSWORD" > "$STUB_PW_FILE"
     # The starts: the call's environment to STUB_UP_ENV (a temp file read only by the checks), and
-    # its exported names alone (never a value) to $STUB_UP_ENVS/N, N counting the up calls from 1; exit STUB_UP_RC.
+    # its exported names alone (never a value) to $STUB_UP_ENVS/N, N counting the up calls from 1; exit STUB_UP_RC
+    # (with STUB_UP_ENVS, the Nth call alone exits 1 when STUB_UP_FAIL_N is N).
     [ -z "${STUB_UP_ENV:-}" ] || env >> "$STUB_UP_ENV"
     if [ -n "${STUB_UP_ENVS:-}" ]; then
       mkdir -p "$STUB_UP_ENVS"; n=1; while [ -e "$STUB_UP_ENVS/$n" ]; do n=$((n + 1)); done
       compgen -e > "$STUB_UP_ENVS/$n"
+      [ "${STUB_UP_FAIL_N:-}" != "$n" ] || exit 1
     fi
     exit "${STUB_UP_RC:-0}" ;;
+  # db_tcp_ready's TCP pg_isready in keycloak-db: exit STUB_PG_READY_RC (default 0, ready).
+  "exec dbid pg_isready "*) exit "${STUB_PG_READY_RC:-0}" ;;
   # start-openldap's admin bind: its stdin to STUB_BIND_FILE (a temp file read only by the checks); exit STUB_BIND_RC.
   "exec -i "*ldapwhoami*)
     if [ -n "${STUB_BIND_FILE:-}" ]; then cat > "$STUB_BIND_FILE"; else cat > /dev/null; fi
@@ -650,8 +662,33 @@ while IFS='|' read -r st want; do
 done <<EOF
 empty|has no PG_VERSION (empty volume: run init-db
 other|has no PG_VERSION but is not empty
+unreadable|keycloak-db could not be listed
 fail|could not check $ROOT/keycloak-db for PG_VERSION
 EOF
+# kc_db_state's own check (STUB_KCDB_STATE=real: the script's sh -c, run here on the host dir): a dir
+# ls cannot list is unreadable, never empty; lost+found alone is empty; a stray file is other.
+if [ "$(id -u)" -ne 0 ]; then
+  while IFS='|' read -r how want; do
+    reset_host; mkdir -p "$ROOT/keycloak-db"
+    case "$how" in
+      unlistable) chmod 000 "$ROOT/keycloak-db" ;;
+      lost+found) mkdir "$ROOT/keycloak-db/lost+found" ;;
+      stray-file) : > "$ROOT/keycloak-db/stray" ;;
+    esac
+    STUB_KCDB_STATE=real run up; rc=$?
+    chmod 700 "$ROOT/keycloak-db"
+    [ "$rc" -eq 1 ] && echo "$OUT" | grep -qF "$want" && ! grep -qE '^docker compose .* up ' "$T/log" \
+      && ok "kc_db_state's own check, keycloak-db/ $how: up refused (exit 1) with \"$want\"" \
+      || bad "kc_db_state real $how" "rc=$rc; $OUT"
+  done <<EOF
+unlistable|keycloak-db could not be listed
+lost+found|has no PG_VERSION (empty volume: run init-db
+stray-file|has no PG_VERSION but is not empty
+EOF
+  reset_host
+else
+  echo "skip kc_db_state's own unreadable check: running as root (chmod 000 does not stop root)"
+fi
 run no-such-switch; rc=$?
 [ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'unknown switch: no-such-switch' && echo "$OUT" | grep -q 'Usage:' && [ ! -s "$T/log" ] \
   && ok "an unknown switch: usage, exit $rc, no docker call" || bad "unknown switch" "rc=$rc; $OUT"
@@ -825,6 +862,7 @@ LEAF_VAL="stand-in-value-$$"
 # under bash -x; LEAF_STDIN, when set,
 # is written instead, as is: LEAF_STDIN= gives an empty stdin). LEAF_IN_ENV=1 also puts
 # LDAP_PROVISIONER_PASSWORD=$LEAF_VAL in its environment, LEAF_IN_ENV=empty puts it there empty.
+# LEAF_DB_WAIT_S sets IDENTITY_PLATFORM_DB_WAIT_S (default 120).
 leaf_run() {
   local rc envset=()
   case "${LEAF_IN_ENV:-}" in
@@ -834,7 +872,7 @@ leaf_run() {
   : > "$T/log"
   # shellcheck disable=SC2086  # LEAF_EXTRA is NAME=value words
   OUT="$(leaf_stdin | env ${envset[@]+"${envset[@]}"} ${LEAF_EXTRA:-} HOME="$T/home" PATH="$T/bin:$PATH" STUB_LOG="$T/log" \
-    STUB_NET="$T/net" STUB_HOST="${STUB_HOST:-d05}" IDENTITY_PLATFORM_DB_WAIT_S=120 \
+    STUB_NET="$T/net" STUB_HOST="${STUB_HOST:-d05}" IDENTITY_PLATFORM_DB_WAIT_S="${LEAF_DB_WAIT_S:-120}" \
     IDENTITY_PLATFORM_SYSTEMD_DIR="$T/systemd" bash ${LEAF_BASH_X:+-x} "$T/app/identity-platform.sh" "$@" 2>&1)"
   rc=$?
   return "$rc"
@@ -1923,7 +1961,85 @@ for mode in SHELLOPTS bash-x; do
     && ok "init-db under xtrace ($mode): traced up to the read, the value in no trace, argv or file; initialised" \
     || bad "init-db xtrace $mode" "rc=$rc; leaked=$(grep -cF -- "$KCDB_MARK" <<< "$OUT"); $(grep -c '^+' <<< "$OUT") trace lines"
 done
-rm -rf "$T/upenvs" "$T/kcdb-in"
+
+# More refusals, each exit 3 (2 for an ARG) with no compose up and the value nowhere: past
+# cutover-done (pointing at restore-mirror and rollback-reset), on a replica, keycloak-db/ a symlink,
+# the cutover lock held, keycloak-db's image missing, keycloak-db/ unreadable, a terminal on stdin.
+idb_setup; mkdir -p "$ROOT/cutover-state"; echo done > "$ROOT/cutover-state/cutover-done"
+LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty" leaf_run init-db; rc=$?
+idb_refused "past cutover-done" 'init-db: refused: .*cutover-done exists (the cutover is done.*restore-mirror.*rollback-reset (it removes cutover-done), then init-db; nothing changed'
+[ "$(cat "$ROOT/cutover-state/cutover-done")" = done ] || bad "init-db past cutover-done touched the marker"
+idb_setup
+STUB_HOST=test01 LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty" leaf_run init-db; rc=$?
+idb_refused "on a replica" 'init-db: refused: not on a replica (test01)'
+idb_setup; rmdir "$ROOT/keycloak-db"; mkdir -p "$ROOT/keycloak-db.real"; ln -s "$ROOT/keycloak-db.real" "$ROOT/keycloak-db"
+LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty" leaf_run init-db; rc=$?
+idb_refused "with keycloak-db/ a symlink" "init-db: refused: $ROOT/keycloak-db is a symlink"
+idb_setup; mkdir -p "$ROOT/cutover-state"
+exec 7> "$ROOT/cutover-state/.lock"
+if "$T/bin/flock" -n 7; then
+  LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty" leaf_run init-db; rc=$?
+  idb_refused "with the cutover lock held" 'init-db: refused: another cutover switch is running'
+else
+  bad "the test could not take the cutover lock for init-db"
+fi
+exec 7>&-
+idb_setup
+LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty STUB_MISSING=1" leaf_run init-db; rc=$?
+idb_refused "with keycloak-db's image missing" "init-db: refused: keycloak-db's image is missing here"
+idb_setup
+LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=unreadable" leaf_run init-db; rc=$?
+idb_refused "with keycloak-db/ unreadable" 'init-db: refused: .*/keycloak-db could not be listed'
+idb_setup
+STUB_KCDB_STATE=empty tty_run init-db; rc=$?
+idb_refused "with a terminal on stdin" 'init-db: refused: stdin is a terminal'
+idb_setup
+LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty" leaf_run init-db extra-arg; rc=$?
+[ "$rc" -eq 2 ] && echo "$OUT" | grep -q 'init-db: usage: init-db (no ARG)' && [ ! -s "$T/log" ] && no_marker \
+  && ok "init-db with an ARG: usage (2), no docker call, the value nowhere" || bad "init-db ARG" "rc=$rc; $OUT; $(cat "$T/log")"
+
+# db_init's failures after the read, each exit 1 with its message and the value in no output, log,
+# argv or file: the first up fails (no second); db_tcp_ready times out (no second up; the message
+# names the plain up and the wipe of a dir left other); the second up fails; db_env_clean finds
+# POSTGRES_PASSWORD still named.
+idb_failed() {   # idb_failed WHAT PATTERN UPS: exit 1, PATTERN in the output, UPS up calls, no value anywhere
+  [ "$rc" -eq 1 ] && echo "$OUT" | grep -q -- "$2" && [ "$(ls "$T/upenvs" 2>/dev/null | wc -l | tr -d ' ')" -eq "$3" ] \
+    && ! echo "$OUT" | grep -q 'keycloak-db initialised; its environment' && no_marker \
+    && ok "init-db $1: exit 1, $3 up call(s), the value nowhere" || bad "init-db $1" "rc=$rc; $OUT; $(ls "$T/upenvs" 2>/dev/null)"
+}
+idb_setup
+LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty STUB_UP_RC=1" leaf_run init-db; rc=$?
+idb_failed "with the first up failing" 'init-db: keycloak-db did not initialise and become healthy within 120s (docker compose exited 1)' 1
+idb_setup
+LEAF_DB_WAIT_S=2 LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty STUB_PG_READY_RC=1" leaf_run init-db; rc=$?
+idb_failed "with no TCP answer in time" "init-db: keycloak-db's initialisation did not finish within 2s (no TCP answer); not recreated" 1
+echo "$OUT" | grep -q 'A plain up (or build_host.py d05 build --only apps --app identity-platform --apply) recreates keycloak-db without the name' \
+  && echo "$OUT" | grep -q 'a dir left in state other (files, no PG_VERSION) must be wiped by hand before init-db again' \
+  && grep -q '^docker exec dbid pg_isready ' "$T/log" \
+  && ok "init-db's TCP timeout names the recovery: a plain up, or a hand wipe of a dir left other" \
+  || bad "init-db TCP timeout message" "$OUT"
+idb_setup
+LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty STUB_UP_FAIL_N=2" leaf_run init-db; rc=$?
+idb_failed "with the second up failing" 'init-db: keycloak-db did not come back healthy within 120s after its recreate without POSTGRES_PASSWORD' 2
+idb_setup
+LEAF_STDIN="$KCDB_MARK"$'\n' LEAF_EXTRA="$IDB_ENV STUB_KCDB_STATE=empty STUB_DB_ENV=POSTGRES_PASSWORD" leaf_run init-db; rc=$?
+idb_failed "with POSTGRES_PASSWORD still named after the recreate" "init-db: keycloak-db's environment still names POSTGRES_PASSWORD (or could not be read) after the recreate" 2
+# A replica's up under xtrace (SHELLOPTS=xtrace inherited, or bash -x), keycloak-db empty: traced up
+# to kc_db_ready, the throwaway (made with xtrace off) in no trace; initialised.
+for mode in SHELLOPTS bash-x; do
+  idb_setup; rm -f "$T/pw3"
+  if [ "$mode" = SHELLOPTS ]; then
+    STUB_HOST=test01 LEAF_STDIN= LEAF_EXTRA="$IDB_ENV STUB_PW_FILE=$T/pw3 STUB_KCDB_STATE=empty SHELLOPTS=xtrace" leaf_run up; rc=$?
+  else
+    STUB_HOST=test01 LEAF_BASH_X=1 LEAF_STDIN= LEAF_EXTRA="$IDB_ENV STUB_PW_FILE=$T/pw3 STUB_KCDB_STATE=empty" leaf_run up; rc=$?
+  fi
+  pw3="$(cat "$T/pw3" 2>/dev/null)"
+  [ "$rc" -eq 0 ] && grep -q '^+.*kc_db_ready' <<< "$OUT" && [ "${#pw3}" -eq 48 ] && ! grep -qF -- "$pw3" <<< "$OUT" \
+    && ! grep -qF -- "$pw3" "$T/log" && echo "$OUT" | grep -q 'keycloak-db initialised with a throwaway' \
+    && ok "up on a replica under xtrace ($mode): traced up to kc_db_ready, the throwaway in no trace or log; initialised" \
+    || bad "replica up xtrace $mode" "rc=$rc; length ${#pw3}; $(grep -c '^+' <<< "$OUT") trace lines"
+done
+rm -rf "$T/upenvs" "$T/kcdb-in" "$T/pw3"; unset pw3
 
 # --- start-openldap and start-keycloak (cutover steps 5-6) ---
 # start-openldap's value is $LEAF_VAL, one line on stdin. It reaches no docker call's environment
