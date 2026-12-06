@@ -60,8 +60,8 @@ def quiet(call):
 
 
 def registry_cases() -> list[bool]:
-    out = [check("accounts: loki-clients.toml lists the 14 accounts, alert-relay, hub-theorg and both check accounts among them",
-                 len(la.accounts()) == 14 and "alert-relay" in la.accounts() and "hub-theorg" in la.accounts()
+    out = [check("accounts: loki-clients.toml lists the 15 accounts, alert-relay, hub-theorg and both check accounts among them",
+                 len(la.accounts()) == 15 and "alert-relay" in la.accounts() and "hub-theorg" in la.accounts()
                  and all(n in la.accounts() for n in la.CHECK_ACCOUNTS), repr(la.accounts()))]
     with tempfile.TemporaryDirectory() as d:
         empty = Path(d) / "empty.toml"
@@ -105,9 +105,12 @@ def path_cases() -> list[bool]:
         check("path: the record is KV_PREFIX/alert-relay = compose.yml ALERT_RELAY_LOKI_KV less #password",
               len(kv) == 1 and kv[0].endswith("#password")
               and f"{la.KV_PREFIX}/alert-relay" == kv[0].removesuffix("#password"), repr(kv)),
-        check("path: ... = deploy_role.kv_path of alert-relay's IDENTITIES record",
+        # Since asyla #1849 alert-relay is a SPIFFE holder: it reads the record itself, and IDENTITIES
+        # (the mint) no longer names it.
+        check("path: ... = deploy_role.kv_path of that record; alert-relay is a holder, not in IDENTITIES",
               f"{la.KV_PREFIX}/alert-relay" == dr.kv_path(record)
-              and record in {c: rs for c, _, rs in dr.IDENTITIES}["alert-relay"]),
+              and "alert-relay" in {s for s, _ in dr.HOLDERS}
+              and "alert-relay" not in {c for c, _, _ in dr.IDENTITIES}, repr((dr.HOLDERS, dr.IDENTITIES))),
     ]
 
 

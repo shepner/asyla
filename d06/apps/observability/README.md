@@ -160,7 +160,7 @@ under `secret/hubs/asyla/` but alert-relay's Vikunja token:
 - scrape-proxy (`HOME_ASSISTANT_TOKEN_KV`, plain path, field `value`):
   `home-assistant-prometheus-token`.
 - loki-gateway (`LOKI_CLIENTS_KV_PREFIX`, `LOKI_GATEWAY_ACCOUNTS`): every account of
-  `loki-clients.toml`, `secret/hubs/asyla/own/loki-clients/<name>` (14 records). It reads each at
+  `loki-clients.toml`, `secret/hubs/asyla/own/loki-clients/<name>` (15 records). It reads each at
   its start, and only then, and checks each caller's Basic auth against it, push accounts
   for pushes only and query accounts for queries only (theOrg `loki-gateway/gateway.go`).
   `observability.sh` lists the accounts of `loki-clients.toml` in `LOKI_GATEWAY_ACCOUNTS` (a test

@@ -11,7 +11,8 @@
 # (internal-access hosts/d06). Loki itself, inside the stack, still has auth_enabled false.
 #
 # The accounts are in name order, the order theOrg's `loki_clients.py gateway-accounts` prints. None
-# has a `container` key: no sender runs on d06 (check-senders there would see none).
+# has a `container` key. One sender runs on d06 since theOrg #1892, communications-vector-1
+# (vector-communications); the others are off the host.
 #
 # Adding one, in this order:
 # 1. its record in the policy `observability-d06-loki-gateway` (secrets-vault policies/hubs.toml),
@@ -59,6 +60,13 @@ scope = ["query"]
 
 # certificate-management's Vector on the Mini (T3/T4; theorg #1270, #1271).
 [clients.vector-certificate-management]
+scope = ["push"]
+
+# communications' Vector on d06, communications-vector-1 (theOrg #1892): it pushes through
+# https://loki.asyla.org with this account, signed in to OpenBao by its SPIFFE identity
+# (spiffe-communications-vector; secrets-vault 63407a10, policy communications-d06-vector, which
+# reads this record alone). Before #1892 it pushed to loki:3100 with no account.
+[clients.vector-communications]
 scope = ["push"]
 
 # identity-platform's Vector on the Mini (T3/T4; theorg #1270, #1271).
