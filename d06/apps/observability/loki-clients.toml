@@ -11,8 +11,9 @@
 # (internal-access hosts/d06). Loki itself, inside the stack, still has auth_enabled false.
 #
 # The accounts are in name order, the order theOrg's `loki_clients.py gateway-accounts` prints. None
-# has a `container` key. One sender runs on d06 since theOrg #1892, communications-vector-1
-# (vector-communications); the others are off the host.
+# has a `container` key: asyla never runs theOrg's check-senders. One sender runs on d06 since theOrg
+# #1892, communications-vector-1 (vector-communications), signed in by its SPIFFE identity; the
+# others are off the host.
 #
 # Adding one, in this order:
 # 1. its record in the policy `observability-d06-loki-gateway` (secrets-vault policies/hubs.toml),
@@ -27,8 +28,8 @@
 # "Removing an account of loki-gateway", says what to look at first).
 
 # alert-relay's query account: it runs an alert's logql annotation and puts the lines in the task
-# it opens. It reads the password from OpenBao itself, with its own token (compose.yml
-# ALERT_RELAY_LOKI_KV; deploy_role.py IDENTITIES). It queries loki:3100 inside the stack today.
+# it opens. It reads the password from OpenBao itself, signed in by its SPIFFE identity (compose.yml
+# ALERT_RELAY_LOKI_KV; deploy_role.py HOLDERS, since asyla #1849). It queries loki:3100 inside the stack today.
 [clients.alert-relay]
 scope = ["query"]
 
