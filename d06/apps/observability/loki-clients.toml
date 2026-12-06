@@ -11,7 +11,9 @@
 # (internal-access hosts/d06). Loki itself, inside the stack, still has auth_enabled false.
 #
 # The accounts are in name order, the order theOrg's `loki_clients.py gateway-accounts` prints. None
-# has a `container` key: no sender runs on d06 (check-senders there would see none).
+# has a `container` key: asyla never runs theOrg's check-senders. One sender runs on d06 since theOrg
+# #1892, communications-vector-1 (vector-communications), signed in by its SPIFFE identity; the
+# others are off the host.
 #
 # Adding one, in this order:
 # 1. its record in the policy `observability-d06-loki-gateway` (secrets-vault policies/hubs.toml),
@@ -26,8 +28,8 @@
 # "Removing an account of loki-gateway", says what to look at first).
 
 # alert-relay's query account: it runs an alert's logql annotation and puts the lines in the task
-# it opens. It reads the password from OpenBao itself, with its own token (compose.yml
-# ALERT_RELAY_LOKI_KV; deploy_role.py IDENTITIES). It queries loki:3100 inside the stack today.
+# it opens. It reads the password from OpenBao itself, signed in by its SPIFFE identity (compose.yml
+# ALERT_RELAY_LOKI_KV; deploy_role.py HOLDERS, since asyla #1849). It queries loki:3100 inside the stack today.
 [clients.alert-relay]
 scope = ["query"]
 
@@ -59,6 +61,13 @@ scope = ["query"]
 
 # certificate-management's Vector on the Mini (T3/T4; theorg #1270, #1271).
 [clients.vector-certificate-management]
+scope = ["push"]
+
+# communications' Vector on d06, communications-vector-1 (theOrg #1892): it pushes through
+# https://loki.asyla.org with this account, signed in to OpenBao by its SPIFFE identity
+# (spiffe-communications-vector; secrets-vault 63407a10, policy communications-d06-vector, which
+# reads this record alone). Before #1892 it pushed to loki:3100 with no account.
+[clients.vector-communications]
 scope = ["push"]
 
 # identity-platform's Vector on the Mini (T3/T4; theorg #1270, #1271).
