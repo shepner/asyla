@@ -206,8 +206,8 @@ for host in d05 test01; do
   ol_reset && kc_reset && [ "$(snap_nas)" = "$nas" ] \
     && ok "$host, both copies: dirs removed (lost+found kept alone), markers and stages gone, NAS unchanged" \
     || bad "$host both copies: state" "$(ls -AR "$ROOT")"
-  echo "$OUT" | grep -qF "keycloak-db is stopped with no data dir: next the build's up" \
-    && ok "$host, both copies: the last line names the build's up, then restore-mirror" || bad "$host next line" "$OUT"
+  echo "$OUT" | grep -qF "keycloak-db is stopped with no data dir: next init-db (a replica: up), then the build's up (README), then restore-mirror" \
+    && ok "$host, both copies: the last line names init-db, then the build's up, then restore-mirror" || bad "$host next line" "$OUT"
   [ "$(docker_lines | grep -c -- '--entrypoint find ')" -eq 5 ] \
     && ! docker_lines | grep -F -- '--entrypoint find ' | grep -vF -- ' /t -xdev -mindepth 1 -maxdepth 1 ' | grep -q . \
     && ! docker_lines | grep -F -- '--entrypoint find ' | grep -vF -- ' -exec rm -rf --one-file-system --preserve-root=all {} +' | grep -q . \

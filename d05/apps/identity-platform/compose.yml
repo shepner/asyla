@@ -6,39 +6,52 @@
 # 5dd8de6 (the #88 merge), bb456ee (the #89 merge: keycloak-configure's check-reset-off),
 # d706369c (the #98 merge: the mail switch KEYCLOAK_MAIL and keycloak-configure's check-mail-off;
 # read 2026-11-22), 10b25f39 (identity-platform#112: client gitea without PKCE; asyla #645) and
-# 2c9beed9 (theOrg merged main, below). Run it with identity-platform.sh, which sets
+# 2c9beed9 and e2f17119 (theOrg merged main, below). Run it with identity-platform.sh, which sets
 # IDENTITY_PLATFORM_ROOT and IDENTITY_PLATFORM_TAG, names compose.keycloak-spiffe.yml after this
-# file on every compose call, and keeps M1's rule: only keycloak-db starts.
-# Pinned to theOrg's merged main 2c9beed9b87b48d5fd24df784bcac3c18b112afa (the #115 merge, after
-# #113 and #114: Keycloak through SecretSpec, theOrg #1716), whose images are published; from
-# d706369c to 10b25f39 nothing under deploy/d05/ changed, and from 10b25f39 to 2c9beed9 only
+# file on every compose call (and compose.keycloak-db-init.yml after both for init-db's one start
+# alone), and keeps M1's rule: only keycloak-db starts.
+# Pinned to theOrg's merged main e2f1711931876a0d6c9176319a07adfbdfa4ddfc (the #116 merge, theOrg
+# #1891), whose images are published; from d706369c to 10b25f39 nothing under deploy/d05/ changed,
+# from 10b25f39 to 2c9beed9 (the #115 merge: Keycloak through SecretSpec, theOrg #1716) only
 # deploy/d05/compose.keycloak-spiffe.yml was added (asyla's copy is compose.keycloak-spiffe.yml
-# here); compose.example.yml did not change. From bb456ee to d706369c the example's only change adds `- KEYCLOAK_MAIL` by name to
+# here), and from 2c9beed9 to e2f17119 compose.example.yml took the form this file already had
+# (theOrg #1891: no POSTGRES_PASSWORD or KC_BOOTSTRAP_ADMIN_*, openldap KEEP_EXISTING_CONFIG=true,
+# keycloak-backup over the keycloak-db-socket volume with network none). From bb456ee to d706369c the example's only change adds `- KEYCLOAK_MAIL` by name to
 # keycloak-configure; this file sets it, `- KEYCLOAK_MAIL=on`, by the operator's decision ("yes",
 # turning on Keycloak's mail once asyla #657, the d06 relay, landed; this replaces R3's mail off), so
 # configure turns on mail, the SMTP server and "Forgot password?" when the relay record is complete
 # (theOrg #1097, #1219). Since 5dd8de6 (the #88 merge, after #86 a5415377 and
-# #87 8ff2201a): keycloak-backup lists no PGPASSWORD (the password goes on stdin,
-# `run -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1`), keycloak-configure lists no
+# #87 8ff2201a): keycloak-backup lists no PGPASSWORD, keycloak-configure lists no
 # VAULT_DEX_CLIENT_SECRET (its secrets go on stdin, #86), and openldap's healthcheck is an
-# anonymous rootDSE read with no password. Only the long-running services (keycloak, keycloak-db,
-# openldap) name a secret; no ops one-shot does (keycloak's KC_DB_PASSWORD is never passed: below).
+# anonymous rootDSE read with no password. Since e2f17119 (theOrg #1891) keycloak-backup takes no
+# password at all, here as in the example: it uses keycloak-db's socket over the keycloak-db-socket
+# volume, with no network. No service here names the keycloak-db value: only
+# compose.keycloak-db-init.yml adds it by name, for init-db's one start on an empty data dir.
+# keycloak names KC_DB_PASSWORD but is never passed it (below).
 # theOrg's own images are pinned by IDENTITY_PLATFORM_TAG (identity-platform.sh); keycloak's and
-# keycloak-db's digests are the example's at 2c9beed9, unchanged since 701e893. keycloak's image
+# keycloak-db's digests are the example's at e2f17119, unchanged since 701e893. keycloak's image
 # here is never run by identity-platform.sh: compose.keycloak-spiffe.yml replaces it with keycloak-spiffe's.
+# As in the example at e2f17119 (theOrg #1891; before it these were asyla's own changes), no
+# service here gets a secret at up: keycloak-db's POSTGRES_PASSWORD is left out (only
+# compose.keycloak-db-init.yml names it, for identity-platform.sh init-db), keycloak-backup uses
+# keycloak-db's socket (the project's own keycloak-db-socket volume, below, and network_mode none,
+# not identity-platform-net), and openldap gets neither LDAP_ADMIN_PASSWORD nor LDAP_CONFIG_PASSWORD
+# at all: it runs with KEEP_EXISTING_CONFIG=true and keeps the passwords its directory holds (the
+# example's `${LDAP_ADMIN_PASSWORD:?}` before e2f17119 made every compose call need the value).
+# KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out, as in the example:
+# asyla has no read of them, and the M5 cutover restores a sealed database that already has its
+# admin. keycloak and openldap are in profile `restored`, as in the example since 47f65add (still
+# at e2f17119), so no compose call without it (a bare `docker compose up -d` here included) can
+# start them before the M5 cutover. After the cutover every compose command (pull, up, down, a
+# recreate) needs COMPOSE_PROFILES=restored, or compose leaves both out with no error (DEPLOY.md,
+# measured with Compose v5.7.0); identity-platform.sh's M1 commands never set it.
+# compose.keycloak-db-init.yml is not a change to the example: it is the keycloak-db part of the
+# init override that theOrg's DEPLOY.md at e2f17119 ("Production on d05: a rebuild from empty
+# volumes") leaves to asyla to write beside this file (that override's openldap and keycloak parts,
+# for a fresh directory or a fresh install, are not in it).
 # Changes from the example, each asyla's choice:
 # - both networks are external: identity-platform.sh creates them (edge with --internal), so
 #   internal-access hosts/d05's Caddy can join edge at 10.213.5.2 whichever project starts first;
-# - every secret is passed by name only, LDAP_ADMIN_PASSWORD and LDAP_CONFIG_PASSWORD included (the
-#   example's `${LDAP_ADMIN_PASSWORD:?}` makes every compose call need the value, M1's included);
-#   identity-platform.sh maps the workstation's IDP_* values onto these names;
-# - KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out: asyla has no read of
-#   them, and the M5 cutover restores a sealed database that already has its admin;
-# - keycloak and openldap are in profile `restored`, as in the example since 47f65add (still at 2c9beed9), so no
-#   compose call without it (a bare `docker compose up -d` here included) can start them before the
-#   M5 cutover. After the cutover every compose command (pull, up, down, a recreate) needs
-#   COMPOSE_PROFILES=restored, or compose leaves both out with no error (DEPLOY.md, measured with
-#   Compose v5.7.0); identity-platform.sh's M1 commands never set it;
 # - keycloak-configure's non-secret settings are written here (asyla's values).
 name: identity-platform
 
@@ -94,10 +107,13 @@ services:
     environment:
       - POSTGRES_DB=keycloak
       - POSTGRES_USER=keycloak
-      # Name only: identity-platform.sh sets it from IDP_KEYCLOAK_DB_PASSWORD.
-      - POSTGRES_PASSWORD
+    # No POSTGRES_PASSWORD, not even by name (theOrg #1891): postgres reads it only to initialise an
+    # empty data dir, so it is passed once, by identity-platform.sh init-db, through
+    # compose.keycloak-db-init.yml; up refuses an empty data dir. The socket volume is shared with
+    # keycloak-backup, which reaches the database over it with no password.
     volumes:
       - ${IDENTITY_PLATFORM_ROOT:?}/keycloak-db:/var/lib/postgresql/data
+      - keycloak-db-socket:/var/run/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
       interval: 10s
@@ -127,9 +143,13 @@ services:
       - LDAP_ORGANISATION=theOrg
       - LDAP_DOMAIN=theorg.local
       - LDAP_BASE_DN=dc=theorg,dc=local
-      # Names only: identity-platform.sh sets both from IDP_LDAP_ADMIN_PASSWORD.
-      - LDAP_ADMIN_PASSWORD
-      - LDAP_CONFIG_PASSWORD
+      # No LDAP_ADMIN_PASSWORD or LDAP_CONFIG_PASSWORD, not even by name (theOrg #1891): the
+      # directory keeps the passwords it holds. KEEP_EXISTING_CONFIG=true is what makes that safe:
+      # without it a recreate over d05's config (it holds the marker
+      # docker-openldap-was-admin-password-set) resets cn=admin and cn=config to the image defaults.
+      # Proven by the lab identity-platform a040ba8, lab/openldap-no-env, 7 of 7. On EMPTY volumes
+      # it would init with the image default instead: README.md "openldap's passwords".
+      - KEEP_EXISTING_CONFIG=true
       - LDAP_TLS=true
       - LDAP_TLS_VERIFY_CLIENT=never
       - LDAP_TLS_CRT_FILENAME=ldap.crt
@@ -155,23 +175,24 @@ services:
       - identity-platform-net
 
   # One-shot, profile ops (DEPLOY.md "Keycloak: backup, restore and verify"). Never started by up.
-  # The database password goes on stdin (`run -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1`, bb456ee),
-  # never listed here.
+  # No password (theOrg #1891): it uses keycloak-db's socket (PGHOST a directory: libpq's Unix
+  # socket), shared through the keycloak-db-socket volume, with no network; identity-platform.sh
+  # runs it with stdin /dev/null.
   keycloak-backup:
     image: gitea.asyla.org/theorg/identity-platform-keycloak-backup:${IDENTITY_PLATFORM_TAG:?}
     profiles: [ops]
     restart: "no"
+    network_mode: none
     environment:
-      - PGHOST=keycloak-db
+      - PGHOST=/var/run/postgresql
       - KEYCLOAK_BACKUP_FORCE
       - KEYCLOAK_BACKUP_DUMP_TIMEOUT
       - KEYCLOAK_BACKUP_QUERY_TIMEOUT
     volumes:
       - ${IDENTITY_PLATFORM_ROOT:?}/backup:/backup
+      - keycloak-db-socket:/var/run/postgresql
     cpus: 1
     mem_limit: 1g
-    networks:
-      - identity-platform-net
 
   # One-shot, profile ops (DEPLOY.md "Directory: backup, restore and verify"): no network, no
   # secret; the data volume read-write on purpose (LMDB's reader lock), the config ro.
@@ -240,3 +261,8 @@ networks:
   identity-platform-edge:
     name: identity-platform-edge
     external: true
+
+# keycloak-db's Unix socket dir, shared with keycloak-backup (theOrg #1891). Made by compose, empty
+# of data: it holds only the socket and its lock file.
+volumes:
+  keycloak-db-socket: {}

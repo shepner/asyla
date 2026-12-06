@@ -9,10 +9,10 @@ the workstation, from ~/local/asyla (the values come from the credentials capabi
 
 For a new pin (compose.keycloak-spiffe.yml's keycloak image; README.md, Keycloak through
 SecretSpec) or the first move, the one command is deploy: add, the deploy, only. Its names are
-d05/host.toml [[app]] identity-platform pull_token_env and start_env. The command:
+d05/host.toml [[app]] identity-platform pull_token_env and start_env (empty since theOrg #1891:
+up takes no value, so the pull token is the only one). The command:
 
-    cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN \\
-        IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD -- \\
+    cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- \\
         python3 projects/asyla-hosts/d05/apps/identity-platform/keycloak_holder.py deploy [--dry-run]
 
 add and only stay for a step-by-step run (add needs only the pull token, only needs no value):
@@ -45,8 +45,8 @@ only:
    keycloak may have no other image.
 
 deploy (the order, for a new pin):
-1. start values: the pull token and every start_env name must be set before anything runs
-   (build_host.app_env).
+1. start values: the pull token and every start_env name (none since theOrg #1891) must be set
+   before anything runs (build_host.app_env).
 2. add, as above. A holder's first image on d05's list shuts out every other image, the one that runs
    included, so the new image must be listed before d05 starts it. A failed add: nothing is built.
 3. the deploy: `build_host.py d05 build --only apps --app identity-platform --apply`, run here with
@@ -298,7 +298,9 @@ def plan(how: str, spec: dict, pin: str) -> list[str]:
     else:
         a = app_of(spec)
         build = " ".join(["build_host.py"] + build_argv(spec)[2:])
-        steps = ([f"here: the pull token and start_env {', '.join(a.get('start_env', []))} must be set"]
+        start = a.get("start_env", [])
+        values = f"the pull token and start_env {', '.join(start)}" if start else "the pull token (start_env is empty)"
+        steps = ([f"here: {values} must be set"]
                  + [f"add: {x}" for x in add]
                  + [f"here: {build}, with this environment; it fails: stop, {HOLDER_HOST} accepts both images, "
                     f"but {SERVICE} may be down (README.md rollback)"]

@@ -330,14 +330,13 @@ for sw in start-openldap start-keycloak configure check-reset-off check-mail-off
 done
 run -- up; rc=$?
 blocked 1 up "past cutover-done" "up: refused: $SW/rolled-back exists"
-UPV=x   # a stand-in start_env value, set through a variable so no fixture reads as a secret
-run IDP_KEYCLOAK_DB_PASSWORD="$UPV" IDP_LDAP_ADMIN_PASSWORD="$UPV" -- up; rc=$?
-blocked 1 up "past cutover-done, both start_env values set" "up: refused: $SW/rolled-back exists"
 PRE=1 stopped
 run -- up; rc=$?
-[ "$rc" -eq 1 ] && ! echo "$OUT" | grep -qF "rolled-back exists" && echo "$OUT" | grep -qF "IDP_KEYCLOAK_DB_PASSWORD is not in this process's environment" \
-  && ok "up before cutover-done with rolled-back: not refused for it (keycloak-db alone; here no password: exit 1)" \
-  || bad "up pre rolled-back" "rc=$rc; $OUT"
+# up takes no value (theOrg #1891), so it goes on to its networks: this stub answers no network
+# call, so the run stops there (exit 1). Not refused for rolled-back is the check.
+[ "$rc" -eq 1 ] && ! echo "$OUT" | grep -qF "rolled-back exists" && docker_lines | head -n 1 | grep -q '^docker network ' \
+  && ok "up before cutover-done with rolled-back: not refused for it (keycloak-db alone; it reaches its networks)" \
+  || bad "up pre rolled-back" "rc=$rc; $OUT; $(docker_lines)"
 
 # ===================== rollback-reset =====================
 RS_HEAD="$(printf '%s\n' "$C --profile restored --profile ops ps -q openldap keycloak keycloak-backup openldap-backup keycloak-configure" \

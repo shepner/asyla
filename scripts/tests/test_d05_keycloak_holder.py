@@ -10,6 +10,7 @@ that records it; any other subprocess.run fails the test. The values are stand-i
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import json
 import os
@@ -198,7 +199,10 @@ class KeycloakHolderTest(unittest.TestCase):
         lines = [ln.strip() for ln in out.splitlines()]
         steps = [ln for ln in lines if ln[:2] in {f"{i}." for i in range(1, 10)}]
         self.assertEqual(len(steps), 8, out)
-        self.assertIn("start_env " + ", ".join(START), steps[0])
+        # theOrg #1891: up takes no value, so start_env is empty and the pull token is the only one.
+        self.assertEqual(START, [])
+        self.assertIn("here: the pull token (start_env is empty) must be set", steps[0])
+        self.assertNotIn("  ", steps[0])
         self.assertIn("identity-platform.sh images", steps[1])
         self.assertIn("image-id keycloak", steps[2])
         self.assertIn(f"holder-image add {kh.SPIFFE_ID} <id>", steps[3])
@@ -207,6 +211,12 @@ class KeycloakHolderTest(unittest.TestCase):
         self.assertIn("identity-platform.sh verify", steps[5])
         self.assertIn(f"holder-image only {kh.SPIFFE_ID} <id>", steps[7])
         self.assertIn("DRY RUN: nothing contacted", out)
+
+    def test_plan_names_a_nonempty_start_env(self):
+        spec = copy.deepcopy(bh.load_spec("d05"))
+        kh.app_of(spec)["start_env"] = ["IDP_FIXTURE_ONE", "IDP_FIXTURE_TWO"]
+        steps = kh.plan("deploy", spec, self.pin)
+        self.assertIn("here: the pull token and start_env IDP_FIXTURE_ONE, IDP_FIXTURE_TWO must be set", steps[0])
 
     # ---- add
     def test_add(self):

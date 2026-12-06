@@ -1,0 +1,15 @@
+# keycloak-db's first start on an empty data dir (theOrg #1891). Used by identity-platform.sh
+# init-db alone (db_init; a replica's up runs the same step with a throwaway made on the replica),
+# named after compose.yml and compose.keycloak-spiffe.yml
+# (`-f compose.yml -f compose.keycloak-spiffe.yml -f compose.keycloak-db-init.yml`); no other compose
+# call names it. postgres reads POSTGRES_PASSWORD only to initialise an empty data dir (it sets the
+# keycloak role's password there) and ignores it once PG_VERSION exists, so compose.yml leaves it
+# out: up, backups, count checks and restores never carry it, and `docker inspect` of the running
+# keycloak-db shows no such name. init-db reads the value on its stdin (scripts/app_switch.sh, from
+# OpenBao), refuses a data dir that is not empty, exports it to this one compose process alone, then recreates keycloak-db from compose.yml
+# without this file, so the container keeps no trace of it. Name only: the value is never written
+# here.
+services:
+  keycloak-db:
+    environment:
+      - POSTGRES_PASSWORD

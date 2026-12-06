@@ -7,9 +7,10 @@
 # Happy path: exactly the docker calls, in order; each copy staged from the mirror (named files,
 # manifest, STATUS last; unnamed files never), copied into its empty target (named files, manifest,
 # STATUS last; dir 0700, files 0600; lost+found kept) before theOrg's restore; openldap's restore
-# with OPENLDAP_BACKUP_CONFIG_MOUNT=rw and no stdin; keycloak-db's value read from the running
-# container and written to keycloak-backup restore's stdin alone (never an argv, an environment, a
-# file or the output, also under SHELLOPTS=xtrace and bash -x); both mirror-restored-* markers; the
+# with OPENLDAP_BACKUP_CONFIG_MOUNT=rw and no stdin; keycloak-db checked healthy (db_health) before
+# backup/ is written, then keycloak-backup restore over keycloak-db's socket with no value (theOrg
+# #1891: no docker inspect, no -e KEYCLOAK_BACKUP_PASSWORD_STDIN, stdin /dev/null even when the
+# script's own stdin carries a marker, also under SHELLOPTS=xtrace and bash -x); both mirror-restored-* markers; the
 # mirror never changed (paths, modes, mtimes, contents). Also on a replica.
 # Refusals (exit 3, nothing changed): the value's name in the environment, each symlinked path, the
 # lock held, each M5 marker, an invalid marker, both markers valid, compose unable to tell, a
@@ -19,12 +20,13 @@
 # restores each, with a warning), a bad manifest or one with
 # no summary.txt, the mirror changed while staged, combined with another switch. Exit 2 for an ARG.
 # Failures: a stage or target that does not match its manifest (exit 1, no STATUS, no restore);
-# the restores' exits pass through with no marker; a re-run skips a valid marker.
-# Every value is a plain stand-in word made at run time.
+# the restores' exits pass through with no marker; keycloak-db unhealthy by keycloak's step (exit 1,
+# backup/ left empty, openldap's marker alone); a re-run skips a valid marker.
+# The stdin marker is a plain stand-in word made at run time.
 # Run: bash scripts/tests/test_identity_platform_mirror_restore_sh.sh
 set -uo pipefail
 unset IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD POSTGRES_PASSWORD PGPASSWORD KC_DB_PASSWORD \
-  STUB_PS_RC STUB_IDS STUB_HEALTH STUB_NO_DB STUB_OL_RESTORE_RC STUB_KC_RESTORE_RC STUB_UNSTAGE_RC \
+  KEYCLOAK_BACKUP_PASSWORD_STDIN STUB_PS_RC STUB_IDS STUB_HEALTH STUB_HEALTH_2 STUB_OL_RESTORE_RC STUB_KC_RESTORE_RC STUB_UNSTAGE_RC \
   STUB_NOT_MOUNTED STUB_CHANGE STUB_CP_CORRUPT OPENLDAP_BACKUP_CONFIG_MOUNT
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -37,12 +39,12 @@ bad() { echo "FAIL $1${2:+: $2}"; fail=1; }
 
 mkdir -p "$T/home/scripts/docker" "$T/bin" "$T/app" "$T/dl" "$T/nas"
 printf 'DOCKER_DL=%s\nDOCKER_D1=%s\n' "$T/dl" "$T/nas" > "$T/home/scripts/docker/common.env"
-cp "$SRC"/{compose.yml,compose.keycloak-spiffe.yml,identity-platform.sh,mirror-stage.sh} "$T/app/"
+cp "$SRC"/{compose.yml,compose.keycloak-spiffe.yml,compose.keycloak-db-init.yml,identity-platform.sh,mirror-stage.sh} "$T/app/"
 ROOT="$T/dl/IdentityPlatform"
 MIR="$T/nas/IdentityPlatform/mirror"
 SW="$ROOT/cutover-state"
-WORD="stand-in-db-word-$$"     # keycloak-db's stand-in value; only in $T/dbword and the checks
-printf '%s' "$WORD" > "$T/dbword"
+WORD="kcdb-stdin-marker-$$"     # the script's own stdin (RUN_STDIN); keycloak-backup must never read it
+printf '%s\n' "$WORD" > "$T/stdin-in"
 TAG="stand-in-tag"
 
 # Every stub turns xtrace off first (SHELLOPTS=xtrace reaches them too) and logs its call with $T
@@ -62,13 +64,16 @@ case "${args[*]}" in
     [ -z "${STUB_PS_RC:-}" ] || exit "$STUB_PS_RC"
     [ -z "${STUB_IDS:-}" ] || echo "$STUB_IDS" ;;
   *" ps -q keycloak-db") echo dbid ;;
-  "inspect -f {{if .State.Health}}"*" dbid") echo "${STUB_HEALTH:-healthy}" ;;
-  *" ps -q --status running keycloak-db") [ -n "${STUB_NO_DB:-}" ] || echo dbid ;;
-  "inspect -f "*POSTGRES_PASSWORD*" dbid") printf '%s=%s\n' POSTGRES_PASSWORD "$(cat "$STUB_T/dbword")" ;;
+  # keycloak-db's health: STUB_HEALTH (default healthy); STUB_HEALTH_2, when set, from the second
+  # check on (the gate's check passes, mirror_restore's pre-target check sees it).
+  "inspect -f {{if .State.Health}}"*" dbid")
+    echo x >> "$STUB_T/healthcalls"
+    if [ -n "${STUB_HEALTH_2:-}" ] && [ "$(wc -l < "$STUB_T/healthcalls")" -gt 1 ]; then echo "$STUB_HEALTH_2"
+    else echo "${STUB_HEALTH:-healthy}"; fi ;;
   *"--profile ops run --rm -T openldap-backup restore")
     echo "OLRESTORE mount=${OPENLDAP_BACKUP_CONFIG_MOUNT:-unset} stdin=$(wc -c | tr -d ' ') target=$(ls -A "$STUB_T/dl/IdentityPlatform/openldap-backup" | LC_ALL=C sort | tr '\n' ' ')" >> "$STUB_LOG"
     exit "${STUB_OL_RESTORE_RC:-0}" ;;
-  *"--profile ops run --rm -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup restore")
+  *"--profile ops run --rm -T keycloak-backup restore")
     cat > "$STUB_T/kcstdin"
     echo "KCRESTORE target=$(ls -A "$STUB_T/dl/IdentityPlatform/backup" | LC_ALL=C sort | tr '\n' ' ')" >> "$STUB_LOG"
     exit "${STUB_KC_RESTORE_RC:-0}" ;;
@@ -139,14 +144,15 @@ for s in docker hostname flock mountpoint chown cp; do
   [ "$(PATH="$T/bin:$PATH" command -v "$s")" = "$T/bin/$s" ] || { echo "stub $s not runnable in $T/bin" >&2; exit 2; }
 done
 
-run() {   # run [ENV=V...] -- SWITCH...: output in $OUT, calls in $T/log, status returned; d05 unless STUB_HOST
+run() {   # run [ENV=V...] -- SWITCH...: output in $OUT, calls in $T/log, status returned; d05 unless
+  # STUB_HOST; the script's stdin is RUN_STDIN (default /dev/null)
   local pre=() rc
   while [ "$1" != -- ]; do pre+=("$1"); shift; done
   shift
-  : > "$T/log"; : > "$T/envdump"; rm -f "$T/kcstdin"
+  : > "$T/log"; : > "$T/envdump"; : > "$T/healthcalls"; rm -f "$T/kcstdin"
   OUT="$(env ${pre[@]+"${pre[@]}"} HOME="$T/home" PATH="$T/bin:$PATH" STUB_LOG="$T/log" STUB_T="$T" \
     STUB_HOST="${STUB_HOST:-d05}" IDENTITY_PLATFORM_TAG_OVERRIDE="$TAG" \
-    bash ${BASH_OPTS:-} "$T/app/identity-platform.sh" "$@" </dev/null 2>&1)"
+    bash ${BASH_OPTS:-} "$T/app/identity-platform.sh" "$@" <"${RUN_STDIN:-/dev/null}" 2>&1)"
   rc=$?
   return "$rc"
 }
@@ -208,9 +214,14 @@ valid_marker() {   # valid_marker NAME: a mirror-restored-NAME as the switch wri
 docker_lines() { grep '^docker ' "$T/log"; }
 no_run() { ! docker_lines | grep -q ' run '; }   # no docker run and no compose run (ps and inspect only)
 no_marker() { [ ! -e "$SW/mirror-restored-openldap" ] && [ ! -e "$SW/mirror-restored-keycloak" ]; }
-no_word() {   # the value in no output, argv, environment or file under the host's dirs
+no_word() {   # the stdin marker in no output, argv, environment or file under the host's dirs, and no
+  # KEYCLOAK_BACKUP_PASSWORD_STDIN or POSTGRES_PASSWORD in any docker call's argv or environment
   ! printf '%s' "$OUT" | grep -qF "$WORD" && ! grep -qF "$WORD" "$T/log" "$T/envdump" \
-    && ! grep -rqF "$WORD" "$T/dl" "$T/nas"
+    && ! grep -rqF "$WORD" "$T/dl" "$T/nas" \
+    && ! grep -qE 'KEYCLOAK_BACKUP_PASSWORD_STDIN|POSTGRES_PASSWORD' "$T/log" "$T/envdump"
+}
+stdin_null() {   # keycloak-backup restore ran and read nothing on its stdin
+  [ -e "$T/kcstdin" ] && [ ! -s "$T/kcstdin" ]
 }
 
 # --- usage ---
@@ -223,13 +234,13 @@ IMG="gitea.asyla.org/theorg/identity-platform"
 UNSTAGE="docker run --rm --network none --pull never --user 0:0 --entrypoint sh"
 DB_HEALTH="$C ps -q keycloak-db
 docker inspect -f {{if .State.Health}}{{.State.Health.Status}}{{else}}no healthcheck{{end}} dbid"
-DB_PW="$C ps -q --status running keycloak-db
-docker inspect -f {{range .Config.Env}}{{if eq (index (split . \"=\") 0) \"POSTGRES_PASSWORD\"}}{{.}}{{end}}{{end}} dbid"
 OL_CALLS="$UNSTAGE -v T/dl/IdentityPlatform/mirror-stage/openldap:/stage:ro -v T/dl/IdentityPlatform/openldap-backup:/backup $IMG-openldap-backup:$TAG -c UNSTAGE_SH mirror-unstage /stage /backup config.ldif data.ldif summary.txt
 $C --profile ops run --rm -T openldap-backup restore"
-KC_CALLS="$DB_PW
+# keycloak's: db_health before backup/ is written (theOrg #1891: no password taken), then the copy,
+# then the restore with no -e.
+KC_CALLS="$DB_HEALTH
 $UNSTAGE -v T/dl/IdentityPlatform/mirror-stage/keycloak:/stage:ro -v T/dl/IdentityPlatform/backup:/backup $IMG-keycloak-backup:$TAG -c UNSTAGE_SH mirror-unstage /stage /backup keycloak.dump summary.txt
-$C --profile ops run --rm -T -e KEYCLOAK_BACKUP_PASSWORD_STDIN=1 keycloak-backup restore"
+$C --profile ops run --rm -T keycloak-backup restore"
 PS="$C --profile restored ps -a -q openldap keycloak"
 EXPECT="$PS
 $DB_HEALTH
@@ -269,7 +280,7 @@ check_marker() {   # check_marker NAME: mirror-restored-NAME's four lines match 
 for host in d05 test01; do
   setup
   nas_before="$(snap_of "$T/nas")"
-  STUB_HOST=$host run -- restore-mirror; rc=$?
+  STUB_HOST=$host RUN_STDIN="$T/stdin-in" run -- restore-mirror; rc=$?
   [ "$rc" -eq 0 ] && [ "$(docker_lines)" = "$EXPECT" ] \
     && ok "on $host: exit 0 and exactly the docker calls, in order" || bad "happy path on $host" "rc=$rc; $OUT; $(docker_lines)"
   [ "$(snap_of "$T/nas")" = "$nas_before" ] && ok "on $host: the mirror is unchanged (paths, modes, mtimes, contents)" \
@@ -290,20 +301,21 @@ grep -qx "OLRESTORE mount=rw stdin=0 target=STATUS config.ldif data.ldif manifes
   || bad "openldap restore" "$(grep OLRESTORE "$T/log")"
 grep -qx "KCRESTORE target=STATUS keycloak.dump lost+found manifest.sha256 summary.txt " "$T/log" \
   && ok "keycloak-backup restore runs after the copy landed with its STATUS" || bad "keycloak restore" "$(grep KCRESTORE "$T/log")"
-[ "$(cat "$T/kcstdin" 2>/dev/null)" = "$WORD" ] && [ "$(wc -l < "$T/kcstdin" | tr -d ' ')" = 1 ] \
-  && ok "keycloak-backup restore's stdin is keycloak-db's value, one line" || bad "keycloak-backup stdin"
-no_word && ok "the value is in no output, argv, environment or file" || bad "the value leaked"
+stdin_null && ok "keycloak-backup restore's stdin is /dev/null, not the script's (which holds a marker)" \
+  || bad "keycloak-backup stdin" "$(wc -c < "$T/kcstdin" 2>/dev/null)"
+no_word && ok "no KEYCLOAK_BACKUP_PASSWORD_STDIN or POSTGRES_PASSWORD in any docker call; the marker nowhere" \
+  || bad "a value name or the marker reached a docker call"
 grep -qx "chown 0:0 T/dl/IdentityPlatform/openldap-backup" "$T/log" && grep -qx "chown 0:0 T/dl/IdentityPlatform/backup" "$T/log" \
   && ok "each target is made root's in the image" || bad "chown" "$(grep chown "$T/log")"
 grep -qx "mountpoint -q T/nas" "$T/log" && ok "the NAS share is checked as a mount point" || bad "mountpoint check"
 [ "$(mode_of "$ROOT/mirror-stage/openldap")" = 700 ] && ok "the stage is owner-only" || bad "stage mode"
 
-# --- leak checks under xtrace ---
+# --- under xtrace: the same, stdin still /dev/null ---
 for mode in shellopts bashx; do
   setup
-  if [ "$mode" = shellopts ]; then run SHELLOPTS=xtrace -- restore-mirror; else BASH_OPTS=-x run -- restore-mirror; fi; rc=$?
-  [ "$rc" -eq 0 ] && [ "$(cat "$T/kcstdin" 2>/dev/null)" = "$WORD" ] && no_word \
-    && ok "under $mode: exit 0, the value only on keycloak-backup restore's stdin" || bad "xtrace ($mode)" "rc=$rc"
+  if [ "$mode" = shellopts ]; then RUN_STDIN="$T/stdin-in" run SHELLOPTS=xtrace -- restore-mirror; else RUN_STDIN="$T/stdin-in" BASH_OPTS=-x run -- restore-mirror; fi; rc=$?
+  [ "$rc" -eq 0 ] && stdin_null && no_word \
+    && ok "under $mode: exit 0, keycloak-backup restore's stdin /dev/null, no value name" || bad "xtrace ($mode)" "rc=$rc"
 done
 
 # --- refusals: exit 3, nothing changed ---
@@ -326,6 +338,8 @@ refused_ro() {   # refused_ro DESC PATTERN [ENV=V...] -- SWITCH...: ps and inspe
 setup
 refused "IDP_KEYCLOAK_DB_PASSWORD in the environment" "restore-mirror: refused: IDP_KEYCLOAK_DB_PASSWORD is set" \
   IDP_KEYCLOAK_DB_PASSWORD="$WORD" -- restore-mirror
+echo "$OUT" | grep -qF "restore-mirror takes no value (keycloak-backup uses keycloak-db's socket); nothing changed" \
+  && ok "the refusal says keycloak-backup uses keycloak-db's socket" || bad "refusal text" "$OUT"
 for p in "$SW" "$ROOT/backup" "$ROOT/openldap-backup" "$ROOT/openldap-data" "$ROOT/openldap-config" \
   "$ROOT/mirror-stage" "$ROOT/mirror-stage/openldap" "$ROOT/mirror-stage/keycloak" "$MIR" "$MIR/openldap" "$MIR/keycloak"; do
   setup
@@ -494,10 +508,12 @@ run STUB_KC_RESTORE_RC=1 -- restore-mirror; rc=$?
   && [ ! -e "$SW/mirror-restored-keycloak" ] && ok "keycloak-backup restore exit 1 passes through: openldap's marker only" \
   || bad "keycloak restore 1" "rc=$rc; $OUT"
 setup
-run STUB_NO_DB=1 -- restore-mirror; rc=$?
+run STUB_HEALTH_2=starting -- restore-mirror; rc=$?
 [ "$rc" -eq 1 ] && check_marker openldap && [ ! -e "$SW/mirror-restored-keycloak" ] && [ "$(ls -A "$ROOT/backup")" = "lost+found" ] \
-  && ! docker_lines | grep -q 'mirror-stage/keycloak:/stage' \
-  && ok "keycloak-db's value not readable: exit 1, backup/ not written, openldap's marker only" || bad "no db value" "rc=$rc; $OUT"
+  && echo "$OUT" | grep -qF "keycloak-db is not running and healthy; keycloak not restored" \
+  && ! docker_lines | grep -q 'mirror-stage/keycloak:/stage' && ! docker_lines | grep -q 'keycloak-backup restore' \
+  && ok "keycloak-db unhealthy by keycloak's step: exit 1, backup/ left empty, no restore, openldap's marker only" \
+  || bad "keycloak-db unhealthy at keycloak's step" "rc=$rc; $OUT"
 run -- restore-mirror; rc=$?
 [ "$rc" -eq 0 ] && [ "$(docker_lines)" = "$PS
 $DB_HEALTH
