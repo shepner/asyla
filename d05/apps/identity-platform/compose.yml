@@ -23,30 +23,35 @@
 # (theOrg #1097, #1219). Since 5dd8de6 (the #88 merge, after #86 a5415377 and
 # #87 8ff2201a): keycloak-backup lists no PGPASSWORD, keycloak-configure lists no
 # VAULT_DEX_CLIENT_SECRET (its secrets go on stdin, #86), and openldap's healthcheck is an
-# anonymous rootDSE read with no password. Here keycloak-backup takes no password at all (theOrg
-# #1891): it uses keycloak-db's socket over the keycloak-db-socket volume, with no network, not the
-# example's stdin form. No service here names the keycloak-db value. Only
-# compose.keycloak-db-init.yml adds it by name, for init-db's one start on an empty data dir. keycloak names KC_DB_PASSWORD but
-# is never passed it (below).
+# anonymous rootDSE read with no password. Since e2f17119 (theOrg #1891) keycloak-backup takes no
+# password at all, here as in the example: it uses keycloak-db's socket over the keycloak-db-socket
+# volume, with no network. No service here names the keycloak-db value: only
+# compose.keycloak-db-init.yml adds it by name, for init-db's one start on an empty data dir.
+# keycloak names KC_DB_PASSWORD but is never passed it (below).
 # theOrg's own images are pinned by IDENTITY_PLATFORM_TAG (identity-platform.sh); keycloak's and
 # keycloak-db's digests are the example's at e2f17119, unchanged since 701e893. keycloak's image
 # here is never run by identity-platform.sh: compose.keycloak-spiffe.yml replaces it with keycloak-spiffe's.
+# As in the example at e2f17119 (theOrg #1891; before it these were asyla's own changes), no
+# service here gets a secret at up: keycloak-db's POSTGRES_PASSWORD is left out (only
+# compose.keycloak-db-init.yml names it, for identity-platform.sh init-db), keycloak-backup uses
+# keycloak-db's socket (the project's own keycloak-db-socket volume, below, and network_mode none,
+# not identity-platform-net), and openldap gets neither LDAP_ADMIN_PASSWORD nor LDAP_CONFIG_PASSWORD
+# at all: it runs with KEEP_EXISTING_CONFIG=true and keeps the passwords its directory holds (the
+# example's `${LDAP_ADMIN_PASSWORD:?}` before e2f17119 made every compose call need the value).
+# KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out, as in the example:
+# asyla has no read of them, and the M5 cutover restores a sealed database that already has its
+# admin. keycloak and openldap are in profile `restored`, as in the example since 47f65add (still
+# at e2f17119), so no compose call without it (a bare `docker compose up -d` here included) can
+# start them before the M5 cutover. After the cutover every compose command (pull, up, down, a
+# recreate) needs COMPOSE_PROFILES=restored, or compose leaves both out with no error (DEPLOY.md,
+# measured with Compose v5.7.0); identity-platform.sh's M1 commands never set it.
+# compose.keycloak-db-init.yml is not a change to the example: it is the keycloak-db part of the
+# init override that theOrg's DEPLOY.md at e2f17119 ("Production on d05: a rebuild from empty
+# volumes") leaves to asyla to write beside this file (that override's openldap and keycloak parts,
+# for a fresh directory or a fresh install, are not in it).
 # Changes from the example, each asyla's choice:
 # - both networks are external: identity-platform.sh creates them (edge with --internal), so
 #   internal-access hosts/d05's Caddy can join edge at 10.213.5.2 whichever project starts first;
-# - no service here gets a secret at up: keycloak-db's POSTGRES_PASSWORD is left out (only
-#   compose.keycloak-db-init.yml names it, for identity-platform.sh init-db), keycloak-backup uses
-#   keycloak-db's socket (a volume of the project's own, below, and network_mode none, not
-#   identity-platform-net), and openldap gets neither LDAP_ADMIN_PASSWORD nor LDAP_CONFIG_PASSWORD at
-#   all: it runs with KEEP_EXISTING_CONFIG=true and keeps the passwords its directory holds (theOrg
-#   #1891; the example's `${LDAP_ADMIN_PASSWORD:?}` made every compose call need the value);
-# - KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out: asyla has no read of
-#   them, and the M5 cutover restores a sealed database that already has its admin;
-# - keycloak and openldap are in profile `restored`, as in the example since 47f65add (still at e2f17119), so no
-#   compose call without it (a bare `docker compose up -d` here included) can start them before the
-#   M5 cutover. After the cutover every compose command (pull, up, down, a recreate) needs
-#   COMPOSE_PROFILES=restored, or compose leaves both out with no error (DEPLOY.md, measured with
-#   Compose v5.7.0); identity-platform.sh's M1 commands never set it;
 # - keycloak-configure's non-secret settings are written here (asyla's values).
 name: identity-platform
 

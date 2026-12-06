@@ -244,8 +244,10 @@ reads it (`KC_DB_PASSWORD` through SecretSpec, "Keycloak through SecretSpec (the
 - keycloak-backup takes no password. `backup`, `count-check`, `restore-keycloak`, `restore-mirror`
   and `mirror-check` run it with nothing on its stdin, `network_mode: none` and
   `PGHOST=/var/run/postgresql`, over the volume `keycloak-db-socket`, which keycloak-db mounts at
-  `/var/run/postgresql`. The image's `pg_hba.conf` trusts a login on the socket; TCP still needs
-  the password. So `restore-keycloak`'s `switch_env` is empty too.
+  `/var/run/postgresql`. The data dir's `pg_hba.conf`, which the image's initdb wrote, trusts a
+  login on the socket (d05's holds `local all all trust`: a read-only `docker exec` read of
+  d05's keycloak-db, 2026-12-06); TCP still needs the password. So `restore-keycloak`'s
+  `switch_env` is empty too.
 - Proven by the lab identity-platform `5819205`, `lab/keycloak-db-no-env`: 13 of 13. An
   initialised volume recreated without the name stays healthy with its data, and the init password
   still works over TCP; keycloak-backup backup, verify and restore work over the shared socket with
@@ -295,6 +297,82 @@ reads it (`KC_DB_PASSWORD` through SecretSpec, "Keycloak through SecretSpec (the
   ```
   cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --apply --only apps --app identity-platform
   ```
+
+### Deploying #1891 (from 2c9beed9)
+
+d05 runs the tree before this change: `IDENTITY_PLATFORM_TAG` `2c9beed9`, with keycloak-db and
+openldap taking their values from compose. The order, each command run alone from the workstation:
+
+1. **Before the merge**: the operator adds `e2f1711931876a0d6c9176319a07adfbdfa4ddfc` to theOrg's
+   keep pattern in Gitea's UI (`d04/apps/gitea/README.md`, Registry retention). The whole field is
+   `GITEA_THEORG_KEEP_PATTERN` in `d04/apps/gitea/gitea.sh`, which this change already updates. A
+   tag the pattern does not name is deleted 7 days after its push.
+2. **Merge, then at once**, not at the 02:30 updater: the bootstrap, then the apps build, back to
+   back. Once master reaches d05, the nightly backup (03:45, host-maintenance
+   `config/maintenance.toml`) runs this tree's `identity-platform.sh backup`: before the apps build
+   it would pull the missing `e2f17119` ops images with no registry login and fail. And
+   keycloak-db should create and own the `keycloak-db-socket` volume before any keycloak-backup run
+   does (inference: Docker fills a new, empty volume from the image of the first container that
+   mounts it, so a keycloak-backup run first could leave the socket directory without postgres's
+   owner and mode).
+
+   ```bash
+   cd ~/local/asyla && python3 core/tools/credentials.py exec ASYLA_HOSTS_DEPLOY_USER ASYLA_HOSTS_DEPLOY_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --only bootstrap --apply
+   ```
+
+   ```bash
+   cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --apply --only apps --app identity-platform
+   ```
+
+   Expected recreates: keycloak-db (its environment and volumes changed) and openldap (its
+   environment and its image tag changed). keycloak is not recreated: its service config and image
+   are unchanged, so `keycloak_holder.py` is not needed (keycloak-spiffe's pin and image are
+   unchanged).
+3. **Then by hand**: the nightly backup now, not at 03:45 (the hub's `tools/host_maintenance_run.py`
+   form, with host-maintenance's app name; no form for it in this README). Its step 2 is
+   keycloak-backup's backup and verify over the socket ("Backup (M5 unit D)"). `count-check` cannot
+   be the check here: it is a cutover switch, refused once `cutover-done` exists.
+
+   ```bash
+   cd ~/local/asyla && python3 tools/host_maintenance_run.py --task backup --hosts d05 --apps identity-platform
+   ```
+
+   Then `build_host.py d05 verify` (read-only):
+
+   ```bash
+   cd ~/local/asyla/projects/asyla-hosts && scripts/build_host.py d05 verify
+   ```
+
+   Then the operator's check on d05 (`ssh -t -i ~/.ssh/docker_rsa docker@d05`) that no container
+   environment names the three values. Names only, never values: the output must list no
+   `POSTGRES_PASSWORD`, `LDAP_ADMIN_PASSWORD` or `LDAP_CONFIG_PASSWORD`.
+
+   ```bash
+   docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' identity-platform-keycloak-db-1 identity-platform-openldap-1 | cut -d= -f1
+   ```
+
+4. **Why the backup needs no password**: on 2026-12-06 d05's keycloak-db data dir `pg_hba.conf`
+   holds `local all all trust` (a read-only `docker exec` read), so a login on the socket is
+   trusted.
+
+- **Rollback**: revert this change's merge on master (an MR), then the bootstrap (step 2's first
+  command), then the apps build with BOTH values. The reverted tree's `up` needs
+  `IDP_KEYCLOAK_DB_PASSWORD` always and `IDP_LDAP_ADMIN_PASSWORD` past `cutover-done`, and exits 1
+  without them (`identity-platform.sh` at `47dae22`, `require_db_secret` and `up_secrets`; that
+  tree's `d05/host.toml` `start_env` names both). The line is that tree's own (README at `47dae22`,
+  "Rollback inside the Mini's window (M5)" and "Rebuild from the nas01 mirror (#1101)"):
+
+  ```bash
+  cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN IDP_KEYCLOAK_DB_PASSWORD IDP_LDAP_ADMIN_PASSWORD -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --apply --only apps --app identity-platform
+  ```
+
+  postgres reads `POSTGRES_PASSWORD` only on an empty data dir, so the old compose starts keycloak-db
+  on the existing dir unchanged (above; lab/keycloak-db-no-env). The `keycloak-db-socket` volume is
+  left as an orphan, harmless (inference: nothing in the old tree mounts it). `2c9beed9` stays in
+  Gitea's keep pattern (`gitea.sh`: the back-out for the other images), so the old images stay
+  pullable (inference: the registry deletes only tags the pattern does not name). The revert also
+  takes `e2f17119` out of `gitea.sh`'s keep pattern (and Gitea's README); leave Gitea's field as it
+  is until that tag is no longer needed: `gitea.sh verify` warns for theOrg meanwhile.
 
 ## Keycloak through SecretSpec (theOrg #1716)
 
