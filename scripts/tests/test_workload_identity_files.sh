@@ -3,7 +3,7 @@
 #   - every file taken unchanged from theOrg has the sha256 recorded in
 #     fixtures/workload-identity-upstream.sha256. Recorded 2026-12-03 from theOrg/workload-identity
 #     main 08d7fb6e (compose.yml is its compose.example.yml) and, for hostid/spiffe-roles.json,
-#     theOrg/secrets-vault main b814a6e7. To take a new upstream revision: copy the files, run shasum
+#     theOrg/secrets-vault main 63407a10. To take a new upstream revision: copy the files, run shasum
 #     again over the same paths, and change the two revisions here;
 #   - d05's and d06's workload-identity-agent are byte-equal, but for the host's name and address in host-certificate.conf;
 #   - .gitignore does not hide the settings, the credential helpers and ca/ek-ca.crt. It does hide host-certificate.env,
