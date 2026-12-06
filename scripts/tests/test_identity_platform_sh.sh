@@ -392,11 +392,13 @@ for s in docker hostname sudo systemctl flock curl; do
 done
 
 run() {   # run SWITCH...: output in $OUT, docker calls in $T/log, status returned; on d05 unless STUB_HOST
+  # stdin is /dev/null, never the caller's: a switch that reads stdin (start-openldap) would block on
+  # an open pipe with no data (the suite run as `... | bash test_identity_platform_sh.sh`).
   : > "$T/log"
   local set=() n rc
   for n in ${STUB_SET:-}; do set+=("$n=stand-in"); done
   OUT="$(env ${set[@]+"${set[@]}"} HOME="$T/home" PATH="$T/bin:$PATH" STUB_LOG="$T/log" STUB_NET="$T/net" STUB_HOST="${STUB_HOST:-d05}" \
-    IDENTITY_PLATFORM_DB_WAIT_S=120 IDENTITY_PLATFORM_SYSTEMD_DIR="$T/systemd" bash "$T/app/identity-platform.sh" "$@" 2>&1)"
+    IDENTITY_PLATFORM_DB_WAIT_S=120 IDENTITY_PLATFORM_SYSTEMD_DIR="$T/systemd" bash "$T/app/identity-platform.sh" "$@" 2>&1 </dev/null)"
   rc=$?
   return "$rc"
 }
@@ -496,13 +498,14 @@ grep -qxF '      - KC_PROXY_TRUSTED_ADDRESSES=10.213.5.2' <<< "$KC" \
 # theOrg identity-platform deploy/d05/compose.example.yml, read 2026-11-14 (git show): the same at
 # 701e893, 47f65add and fcbed3fe; read again 2026-11-20: the same at 5dd8de6; 2026-11-21: at bb456ee;
 # 2026-11-22: at d706369c; 2026-12-01: at 10b25f39 (nothing under deploy/d05/ changed); 2026-12-05: at
-# 2c9beed9 (compose.example.yml unchanged; deploy/d05/compose.keycloak-spiffe.yml added: its own checks).
+# 2c9beed9 (compose.example.yml unchanged; deploy/d05/compose.keycloak-spiffe.yml added: its own checks);
+# 2026-12-06: at e2f17119 (#116: the example's environments changed, its two upstream digests did not).
 KC_IMAGE="quay.io/keycloak/keycloak:26.8.2@sha256:3879c623248408de29a5303178b5816c77e8dfef3890c361f8c0bbeaa979ba3b"
 DB_IMAGE="postgres:16.14-bookworm@sha256:64154d0babcb1741988719e703419af0382b19953706149f9872fbd0f438efa8"
 [ "$(grep -E '^    image:' <<< "$KC")" = "    image: $KC_IMAGE" ] \
-  && ok "compose.yml: keycloak's image is 2c9beed9's digest" || bad "compose.yml: keycloak image" "$(grep -E '^    image:' <<< "$KC")"
+  && ok "compose.yml: keycloak's image is e2f17119's digest" || bad "compose.yml: keycloak image" "$(grep -E '^    image:' <<< "$KC")"
 [ "$(grep -E '^    image:' <<< "$DB")" = "    image: $DB_IMAGE" ] \
-  && ok "compose.yml: keycloak-db's image is 2c9beed9's digest" || bad "compose.yml: keycloak-db image" "$(grep -E '^    image:' <<< "$DB")"
+  && ok "compose.yml: keycloak-db's image is e2f17119's digest" || bad "compose.yml: keycloak-db image" "$(grep -E '^    image:' <<< "$DB")"
 db_img_script="$(sed -nE 's/^KC_DB_IMAGE="(.*)"$/\1/p' "$SRC/identity-platform.sh")"
 [ "    image: $db_img_script" = "$(grep -E '^    image:' <<< "$DB")" ] \
   && ok "identity-platform.sh's KC_DB_IMAGE (the data check's image) equals compose.yml's keycloak-db image" \
@@ -543,9 +546,12 @@ sock_script="$(sed -nE 's/^SOCKET_VOLUME="(.*)"$/\1/p' "$SRC/identity-platform.s
   && ok "identity-platform.sh's SOCKET_VOLUME (ensure_volume's) is the override's volume" || bad "SOCKET_VOLUME" "[$sock_script]"
 O_IMG="$(sed -nE 's/^    image: (.*)$/\1/p' <<< "$OKC")"
 tag_script="$(sed -nE 's/^IDENTITY_PLATFORM_TAG="\$\{IDENTITY_PLATFORM_TAG_OVERRIDE:-([0-9a-f]{40})\}"$/\1/p' "$SRC/identity-platform.sh")"
+# keycloak-spiffe's tag is its own (2c9beed9 since IDENTITY_PLATFORM_TAG moved to e2f17119: equal
+# content, and a new digest needs keycloak_holder.py); Gitea's keep pattern must hold both tags.
+keep_line="$(grep -E '^GITEA_THEORG_KEEP_PATTERN=' "$REPO/d04/apps/gitea/gitea.sh")"
 [[ $O_IMG =~ ^gitea\.asyla\.org/theorg/identity-platform-keycloak-spiffe:([0-9a-f]{40})@sha256:[0-9a-f]{64}$ ]] \
-  && [ -n "$tag_script" ] && [ "${BASH_REMATCH[1]}" = "$tag_script" ] \
-  && ok "compose.keycloak-spiffe.yml: keycloak-spiffe pinned by tag and digest, its tag the script's IDENTITY_PLATFORM_TAG default" \
+  && [ -n "$tag_script" ] && grep -qF "|${BASH_REMATCH[1]}|" <<< "$keep_line" && grep -qF "|$tag_script|" <<< "$keep_line" \
+  && ok "compose.keycloak-spiffe.yml: keycloak-spiffe pinned by tag and digest; its tag and the script's IDENTITY_PLATFORM_TAG default both in gitea.sh's theOrg keep pattern" \
   || bad "override image pin" "[$O_IMG] [$tag_script]"
 grep -q 'IDENTITY_PLATFORM_TAG' <<< "$OKC" && bad "override image uses \${IDENTITY_PLATFORM_TAG}" || ok "compose.keycloak-spiffe.yml: the image names no \${IDENTITY_PLATFORM_TAG} (a hand pin cannot move it)"
 # Every compose call names both files, compose.yml first (COMPOSE_F); no call names compose.yml alone.
@@ -830,8 +836,9 @@ STUB_MISSING=1 STUB_SET="$DB_NAME" run up; rc=$?
 STUB_MISSING=1 STUB_SET="$DB_NAME $PULL_NAME" run up; rc=$?
 [ "$rc" -eq 0 ] && grep -q HELPER_OK "$T/log" && ok "up with an image missing: pulls it through the helper, then starts" || bad "up pulls missing" "rc=$rc; $OUT"
 tags="$(awk '/^TAG / {print $2}' "$T/log" | sort -u)"
-[ "$tags" = "2c9beed9b87b48d5fd24df784bcac3c18b112afa" ] \
-  && ok "theOrg's images are pinned to merged main 2c9beed9's full sha in every compose call" || bad "tag pin" "[$tags]"
+[ "$tags" = "e2f1711931876a0d6c9176319a07adfbdfa4ddfc" ] \
+  && ok "theOrg's images are pinned to merged main e2f17119's full sha in every compose call" || bad "tag pin" "[$tags]"
+# The cutover bundle stays at 2c9beed9 (d05's cutover is done; Gitea's keep pattern keeps it).
 cut_commit="$(sed -nE 's/^CUTOVER_BUNDLE_COMMIT="([0-9a-f]{40})"$/\1/p' "$SRC/identity-platform.sh")"
 [ "$cut_commit" = "2c9beed9b87b48d5fd24df784bcac3c18b112afa" ] \
   && ok "the cutover-bundle image is pinned to merged main 2c9beed9's full sha" || bad "cutover pin" "[$cut_commit]"
@@ -2159,7 +2166,7 @@ START_EXTRA="STUB_NO_OL=1" start_run start-openldap; rc=$?
 
 # dhparam.pem (asyla #654): every step a one-off of the pinned openldap image as root, no network,
 # openldap-tls at /certs; then the up.
-OL_IMG="gitea.asyla.org/theorg/identity-platform-openldap:2c9beed9b87b48d5fd24df784bcac3c18b112afa"
+OL_IMG="gitea.asyla.org/theorg/identity-platform-openldap:e2f1711931876a0d6c9176319a07adfbdfa4ddfc"
 DH_PRE="docker run --rm --network none --user 0 -v $ROOT/openldap-tls:/certs --entrypoint"
 DH_CHECK="$DH_PRE openssl $OL_IMG dhparam -in /certs/dhparam.pem -noout"
 DH_RM="$DH_PRE rm $OL_IMG -f /certs/dhparam.pem.tmp"

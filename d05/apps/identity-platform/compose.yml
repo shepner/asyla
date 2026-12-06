@@ -6,15 +6,17 @@
 # 5dd8de6 (the #88 merge), bb456ee (the #89 merge: keycloak-configure's check-reset-off),
 # d706369c (the #98 merge: the mail switch KEYCLOAK_MAIL and keycloak-configure's check-mail-off;
 # read 2026-11-22), 10b25f39 (identity-platform#112: client gitea without PKCE; asyla #645) and
-# 2c9beed9 (theOrg merged main, below). Run it with identity-platform.sh, which sets
+# 2c9beed9 and e2f17119 (theOrg merged main, below). Run it with identity-platform.sh, which sets
 # IDENTITY_PLATFORM_ROOT and IDENTITY_PLATFORM_TAG, names compose.keycloak-spiffe.yml after this
 # file on every compose call (and compose.keycloak-db-init.yml after both for init-db's one start
 # alone), and keeps M1's rule: only keycloak-db starts.
-# Pinned to theOrg's merged main 2c9beed9b87b48d5fd24df784bcac3c18b112afa (the #115 merge, after
-# #113 and #114: Keycloak through SecretSpec, theOrg #1716), whose images are published; from
-# d706369c to 10b25f39 nothing under deploy/d05/ changed, and from 10b25f39 to 2c9beed9 only
+# Pinned to theOrg's merged main e2f1711931876a0d6c9176319a07adfbdfa4ddfc (the #116 merge, theOrg
+# #1891), whose images are published; from d706369c to 10b25f39 nothing under deploy/d05/ changed,
+# from 10b25f39 to 2c9beed9 (the #115 merge: Keycloak through SecretSpec, theOrg #1716) only
 # deploy/d05/compose.keycloak-spiffe.yml was added (asyla's copy is compose.keycloak-spiffe.yml
-# here); compose.example.yml did not change. From bb456ee to d706369c the example's only change adds `- KEYCLOAK_MAIL` by name to
+# here), and from 2c9beed9 to e2f17119 compose.example.yml took the form this file already had
+# (theOrg #1891: no POSTGRES_PASSWORD or KC_BOOTSTRAP_ADMIN_*, openldap KEEP_EXISTING_CONFIG=true,
+# keycloak-backup over the keycloak-db-socket volume with network none). From bb456ee to d706369c the example's only change adds `- KEYCLOAK_MAIL` by name to
 # keycloak-configure; this file sets it, `- KEYCLOAK_MAIL=on`, by the operator's decision ("yes",
 # turning on Keycloak's mail once asyla #657, the d06 relay, landed; this replaces R3's mail off), so
 # configure turns on mail, the SMTP server and "Forgot password?" when the relay record is complete
@@ -27,7 +29,7 @@
 # compose.keycloak-db-init.yml adds it by name, for init-db's one start on an empty data dir. keycloak names KC_DB_PASSWORD but
 # is never passed it (below).
 # theOrg's own images are pinned by IDENTITY_PLATFORM_TAG (identity-platform.sh); keycloak's and
-# keycloak-db's digests are the example's at 2c9beed9, unchanged since 701e893. keycloak's image
+# keycloak-db's digests are the example's at e2f17119, unchanged since 701e893. keycloak's image
 # here is never run by identity-platform.sh: compose.keycloak-spiffe.yml replaces it with keycloak-spiffe's.
 # Changes from the example, each asyla's choice:
 # - both networks are external: identity-platform.sh creates them (edge with --internal), so
@@ -40,7 +42,7 @@
 #   #1891; the example's `${LDAP_ADMIN_PASSWORD:?}` made every compose call need the value);
 # - KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out: asyla has no read of
 #   them, and the M5 cutover restores a sealed database that already has its admin;
-# - keycloak and openldap are in profile `restored`, as in the example since 47f65add (still at 2c9beed9), so no
+# - keycloak and openldap are in profile `restored`, as in the example since 47f65add (still at e2f17119), so no
 #   compose call without it (a bare `docker compose up -d` here included) can start them before the
 #   M5 cutover. After the cutover every compose command (pull, up, down, a recreate) needs
 #   COMPOSE_PROFILES=restored, or compose leaves both out with no error (DEPLOY.md, measured with

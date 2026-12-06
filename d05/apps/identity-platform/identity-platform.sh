@@ -13,7 +13,10 @@
 # (#110: publish-images pushes from main or a tag only; #113, #114, #115: the keycloak-spiffe image
 # and deploy/d05/compose.keycloak-spiffe.yml added; theOrg #1716). From 10b25f39 to 2c9beed9 no
 # source input of the other images changed: they were rebuilt with equal content (equal image
-# config; only .pyc bytecode and apt logs differ).
+# config; only .pyc bytecode and apt logs differ). Then e2f17119 (#116, theOrg #1891): keycloak-backup's
+# keycloak_backup.sh takes a socket PGHOST (a directory) with no password; keycloak-configure
+# differs only in comments; openldap and openldap-backup are equal (registry read 2026-12-06).
+# keycloak-spiffe stays pinned at 2c9beed9 (compose.keycloak-spiffe.yml): equal content at both.
 # Keycloak through SecretSpec (theOrg #1716): every compose call names compose.yml, then
 # compose.keycloak-spiffe.yml (COMPOSE_F), so keycloak runs theOrg's keycloak-spiffe image, which
 # reads KC_DB_PASSWORD from OpenBao by its SPIFFE identity (d05/identity-platform/keycloak); no
@@ -301,10 +304,11 @@ APP_ROOT="$DOCKER_DL/IdentityPlatform"
 IDENTITY_PLATFORM_ROOT="$APP_ROOT"
 # theOrg's four images are pinned to the commit this folder is written from; the two upstream
 # images (keycloak, postgres) are pinned by digest in compose.yml, and keycloak-spiffe, which
-# replaces upstream keycloak, by this tag and its digest in compose.keycloak-spiffe.yml (a test
-# holds that tag equal to this default). A pin by hand:
+# replaces upstream keycloak, by its own tag and digest in compose.keycloak-spiffe.yml, which this
+# tag does not move (2c9beed9 there since e2f17119 here: equal image content, and a new digest would
+# need keycloak_holder.py; a test holds that tag in Gitea's keep pattern). A pin by hand:
 # IDENTITY_PLATFORM_TAG_OVERRIDE=<a theOrg main sha whose images are published>.
-IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-2c9beed9b87b48d5fd24df784bcac3c18b112afa}"
+IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-e2f1711931876a0d6c9176319a07adfbdfa4ddfc}"
 REGISTRY="gitea.asyla.org"
 export IDENTITY_PLATFORM_ROOT IDENTITY_PLATFORM_TAG
 
@@ -319,10 +323,11 @@ LEAF_SCRIPT="$SCRIPT_DIR/openldap-leaf.sh"
 
 # The M5 cutover bundle. The image is pinned to theOrg identity-platform's merged main 2c9beed9
 # (#87, #88, #89, #98, #112 and #113-#115 merged; its image published there, publish-images.yml
-# tagging every image with the main sha), the same commit as IDENTITY_PLATFORM_TAG. cutover_bundle.sh
+# tagging every image with the main sha). cutover_bundle.sh
 # is unchanged from bb456ee, and Dockerfile.cutover-bundle too but for one comment changed from
 # d706369c to 10b25f39; at 2c9beed9 the image is rebuilt from the same inputs (its files equal but
-# for apt logs).
+# for apt logs). It stays at 2c9beed9 when IDENTITY_PLATFORM_TAG moves (e2f17119): d05's cutover is
+# done, nothing ties the two, and Gitea's keep pattern keeps 2c9beed9.
 CUTOVER_BUNDLE_COMMIT="2c9beed9b87b48d5fd24df784bcac3c18b112afa"
 CUTOVER_IMAGE="$REGISTRY/theorg/identity-platform-cutover-bundle:$CUTOVER_BUNDLE_COMMIT"
 CUTOVER_PKG_URL="https://$REGISTRY/api/packages/theorg/generic/identity-platform-cutover"

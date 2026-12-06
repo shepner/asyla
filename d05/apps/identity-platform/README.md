@@ -38,6 +38,13 @@ bytecode in keycloak-configure and apt logs in cutover-bundle differ, read 2026-
 theOrg's four images, the cutover-bundle image and keycloak-spiffe are tagged with that sha by
 `publish-images.yml` on a push to main (`docker-compose.yml:438-442` at `d706369c`); at `2c9beed9`
 all six were read present in the registry (2026-12-05); the two upstream digests did not change.
+Then `IDENTITY_PLATFORM_TAG` to merged main `e2f17119` (`e2f1711931876a0d6c9176319a07adfbdfa4ddfc`,
+the #116 merge; theOrg #1891): keycloak-backup's `keycloak_backup.sh` takes a socket `PGHOST` (a
+directory) with no password ("keycloak-db's password (theOrg #1891)"), keycloak-configure differs
+only in comments, and openldap, openldap-backup and keycloak-spiffe are equal (registry read
+2026-12-06, amd64 layers and config); `compose.example.yml` took the no-password form `compose.yml`
+already had. keycloak-spiffe and the cutover bundle stay pinned at `2c9beed9`: keycloak-spiffe's
+content is equal, and a new digest would need `keycloak_holder.py deploy`; d05's cutover is done.
 
 This folder is **M1** (agreed with theOrg): `up` creates the two networks, pulls the six images
 (keycloak-spiffe in place of upstream keycloak, which compose.yml still names),
@@ -156,8 +163,8 @@ one-shots (backups, keycloak-configure) are never started by `up`.
   `POSTGRES_PASSWORD` is gone from `compose.yml`, and only `compose.keycloak-db-init.yml`, used by
   `init-db` alone, names it. Every one-shot that takes a value (keycloak-configure) takes it on
   stdin, as theOrg's merged main since `5dd8de6` (PR #88), and the keycloak-backup runs (backup, the restores, the
-  count checks) take none: they use keycloak-db's socket. The image tag is pinned to `2c9beed9`
-  (`IDENTITY_PLATFORM_TAG` in `identity-platform.sh`). Images are pulled with the theorg-registry token the
+  count checks) take none: they use keycloak-db's socket. The image tag is pinned to `e2f17119`
+  (`IDENTITY_PLATFORM_TAG` in `identity-platform.sh`; keycloak-spiffe's own pin stays `2c9beed9`). Images are pulled with the theorg-registry token the
   workstation hands over at use (`pull_token_env`, as `IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN`)
   through `docker-credential-identity-platform-env`, under a throwaway `DOCKER_CONFIG`.
 - Data: `/mnt/docker/IdentityPlatform/{ca,keycloak-db}` in M1. The system of record stays on the
@@ -248,10 +255,10 @@ reads it (`KC_DB_PASSWORD` through SecretSpec, "Keycloak through SecretSpec (the
   has today (inference: before this change it could read the value with `docker inspect`).
 - The dependency: keycloak-backup needs theOrg identity-platform's `scripts/keycloak_backup.sh`
   change in which `require_password` accepts a socket `PGHOST` with no password, in the published
-  keycloak-backup image. Until `IDENTITY_PLATFORM_TAG` moves to that change's merge, keycloak-backup
-  fails closed with "no password": `backup` exits 1 at its step 2, so the nightly backup fails, and
-  (inference, the same check) so do `count-check`, `restore-keycloak`, `restore-mirror` and
-  `mirror-check`.
+  keycloak-backup image. That change is #116, merged as `e2f17119`, the `IDENTITY_PLATFORM_TAG`
+  here. On an older tag keycloak-backup fails closed with "no password": `backup` exits 1 at its
+  step 2, so the nightly backup fails, and (inference, the same check) so do `count-check`,
+  `restore-keycloak`, `restore-mirror` and `mirror-check`.
 - `init-db` is the one place the value is passed, once, into an empty data dir. It reads
   `IDP_KEYCLOAK_DB_PASSWORD`'s value as one line on stdin, starts keycloak-db with
   `compose.keycloak-db-init.yml` (which names `POSTGRES_PASSWORD`, exported to that one compose
@@ -497,9 +504,10 @@ runs the cutover image's `unpack` into the two dirs the restores read (`backup/`
 
 - Pin: `CUTOVER_BUNDLE_COMMIT` in `identity-platform.sh` (one line) is theOrg identity-platform
   merged main `2c9beed9` (`2c9beed9b87b48d5fd24df784bcac3c18b112afa`, the #115 merge; #87
-  merged as `8ff2201a`, #89 as `bb456ee`, #98 as `d706369c`, #112 in `10b25f39`), the same commit
-  as `IDENTITY_PLATFORM_TAG`. From `10b25f39` the cutover image's inputs did not change: it was
-  rebuilt, differing only in apt logs (above). The image is
+  merged as `8ff2201a`, #89 as `bb456ee`, #98 as `d706369c`, #112 in `10b25f39`). From `10b25f39`
+  the cutover image's inputs did not change: it was rebuilt, differing only in apt logs (above). It
+  stayed at `2c9beed9` when `IDENTITY_PLATFORM_TAG` moved to `e2f17119`: d05's cutover is done,
+  nothing ties the two, and Gitea's keep pattern keeps `2c9beed9`. The image is
   `gitea.asyla.org/theorg/identity-platform-cutover-bundle:<that commit>`.
 - The relay: the operator copies pack's output on the Mini into the commands below: its `version`
   line (`m5-<12 hex>`, fetch-bundle's ARG) and its three sha256 lines, `manifests-sha256`,
@@ -800,7 +808,7 @@ backup. So it exits 0 only when every step passed, in this order (theOrg `DEPLOY
    password (theOrg #1891): keycloak-backup reaches keycloak-db over its socket (the
    `keycloak-db-socket` volume, `PGHOST=/var/run/postgresql`, `network_mode: none`), and theOrg's
    verify needs no password. The nightly run takes no value, and keycloak-db's environment holds
-   none. Until `IDENTITY_PLATFORM_TAG` moves to theOrg's socket change, this step fails closed
+   none. On a tag before theOrg's socket change (`e2f17119`, the pin here) this step fails closed
    ("keycloak-db's password (theOrg #1891)", the dependency).
 3. Each copy (`openldap-backup/`, `backup/`) mirrored to
    `/mnt/nas/data1/docker/IdentityPlatform/mirror/{openldap,keycloak}` once

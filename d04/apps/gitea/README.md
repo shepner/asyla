@@ -65,7 +65,7 @@ Three package cleanup rules, turned on 2026-11-04 with the operator's approval, 
 theOrg's keep pattern, the whole field:
 
 ```text
-(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|hostid-[0-9]{8}(\.[0-9]+)?)
+(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|e2f1711931876a0d6c9176319a07adfbdfa4ddfc|hostid-[0-9]{8}(\.[0-9]+)?)
 ```
 
 - **Keep pattern:** `aa1af97a` and `beff7c55...-20261126` (d06) and `d706369c` (d05) are the tags
@@ -82,10 +82,12 @@ theOrg's keep pattern, the whole field:
   that d06 pins by digest, PR 57's merge (asyla #1861); `aa1af97a`, the relay's tag before it, stays
   for the back-out (communications `README.md`, Mail relay). `2c9beed9` is d05's pin since
   asyla-hosts' MR for theOrg #1716 (Keycloak through SecretSpec): theOrg identity-platform's
-  merged main, the tag of the keycloak-spiffe image d05 pins by digest and of the other
-  identity-platform images d05 pins by `IDENTITY_PLATFORM_TAG` and the cutover bundle's;
+  merged main, the tag of the keycloak-spiffe image d05 pins by digest, of the cutover bundle's
+  and, until #116 below, of the other identity-platform images d05 pins by `IDENTITY_PLATFORM_TAG`;
   `10b25f39`, d05's pin before it, stays for the back-out (identity-platform `README.md`, Keycloak
-  through SecretSpec).
+  through SecretSpec). `e2f17119` is d05's `IDENTITY_PLATFORM_TAG` since theOrg identity-platform
+  #116 (theOrg #1891); `2c9beed9` stays, as keycloak-spiffe's and the cutover bundle's pin and the
+  other images' back-out.
   The pattern sees the tag only, so it keeps those commits' other images too. Until the operator
   sets the whole field above, `gitea.sh verify` warns for theOrg and still passes.
   - Gitea matches it, ignoring case, against the whole version (tag) and not the image's name,

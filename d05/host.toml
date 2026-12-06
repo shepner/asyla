@@ -12,8 +12,8 @@
 # 701e893 (main, the #82 merge), carried to 47f65add, fcbed3fe, 5dd8de6 (main, the #88 merge) and
 # bb456ee (main, the #89 merge: check-reset-off), d706369c (main, the #98 merge: check-mail-off;
 # KEYCLOAK_MAIL left unset, so mail stays off), 10b25f39 (identity-platform#112: client gitea
-# without PKCE; asyla #645) and 2c9beed9 (#113-#115: Keycloak through SecretSpec, theOrg #1716),
-# M1 only: keycloak-db alone
+# without PKCE; asyla #645), 2c9beed9 (#113-#115: Keycloak through SecretSpec, theOrg #1716) and
+# e2f17119 (#116: no long-running password, theOrg #1891), M1 only: keycloak-db alone
 # (d05/apps/identity-platform/README.md).
 # The workload-identity and workload-identity-agent [[app]]s are theOrg's SPIRE (asyla #1745): the
 # server's side, for every host, and this host's agent, from theOrg workload-identity DEPLOY.md at
@@ -61,7 +61,7 @@ textfile_sources = [
 # [[external]] env value, resolved from OpenBao on the workstation and sent over SSH stdin at use.
 # workload-identity has none to send: its keys are made on d05, in the TPM and in memory.
 
-# theOrg's identity-platform (d05/apps/identity-platform; DEPLOY.md "Production on d05" at d706369c; pinned to 2c9beed9),
+# theOrg's identity-platform (d05/apps/identity-platform; DEPLOY.md "Production on d05" at d706369c; pinned to e2f17119, keycloak-spiffe to 2c9beed9),
 # M1: its networks, images and root CA, and keycloak-db alone; openldap and keycloak start only at
 # the M5 cutover, after a restore. Keycloak gets its database password from OpenBao by its SPIFFE
 # identity, through SecretSpec (compose.keycloak-spiffe.yml; theOrg #1716): no value here reaches it,
