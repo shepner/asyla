@@ -40,7 +40,7 @@ services:
     volumes:
       - ${DOCKER_DL:-/mnt/docker}/sonarr/config:/config
       - ${DATA1:-/mnt/nas/data1}/media/Videos:/tv
-      - ${DOCKER_DL:-/mnt/docker}/transmission/downloads/complete:/downloads
+      - ${DOCKER_D1:-/mnt/nas/data1/docker}/transmission/downloads/complete:/downloads
     networks:
       - media_net
 
@@ -68,7 +68,7 @@ services:
     volumes:
       - ${DOCKER_DL:-/mnt/docker}/radarr/config:/config
       - ${DATA1:-/mnt/nas/data1}/media/Videos:/movies
-      - ${DOCKER_DL:-/mnt/docker}/transmission/downloads/complete:/downloads
+      - ${DOCKER_D1:-/mnt/nas/data1/docker}/transmission/downloads/complete:/downloads
     networks:
       - media_net
 
@@ -152,7 +152,7 @@ services:
     volumes:
       - ${DOCKER_DL:-/mnt/docker}/transmission/config:/config
       - ${DOCKER_DL:-/mnt/docker}/transmission/watch:/watch
-      - ${DOCKER_DL:-/mnt/docker}/transmission/downloads:/downloads
+      - ${DOCKER_D1:-/mnt/nas/data1/docker}/transmission/downloads:/downloads
     networks:
       - media_net
     # Peer port for incoming torrents (port-forward on router); WebUI via proxy

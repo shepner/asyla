@@ -42,9 +42,15 @@ MEDIA_SERVICES=(sonarr radarr seerr jackett transmission)
 # read-only mount of Seerr's database dir; made here so docker does not create it as root.
 MEDIA_UP_DIRS=(
   sonarr/config radarr/config seerr/config jackett/config jackett/downloads
-  transmission/config transmission/watch transmission/downloads
-  transmission/downloads/complete transmission/downloads/incomplete
+  transmission/config transmission/watch
   seerr/config/db where-to-stream/src where-to-stream/data
+)
+
+# Transmission's downloads live on the NAS (DOCKER_D1), not the local SSD: a large batch of torrents
+# filled /mnt/docker (63G, shared by every app on d01) on 2026-12-05. Sonarr and Radarr mount the same
+# complete/ dir. Transient data: do_backup copies config dirs only.
+MEDIA_NAS_DIRS=(
+  transmission/downloads transmission/downloads/complete transmission/downloads/incomplete
 )
 
 # Overseerr's config dir (kept as it was at the move, for rollback) and Seerr's, which starts as a copy.
@@ -59,6 +65,13 @@ ensure_dirs() {
   local dir
   for dir in "${MEDIA_UP_DIRS[@]}"; do
     mkdir -p "${DOCKER_DL}/${dir}"
+  done
+  if ! mountpoint -q "$DOCKER_D1"; then
+    echo "[ERROR] $DOCKER_D1 is not mounted; Transmission's downloads would land on the root disk" >&2
+    return 1
+  fi
+  for dir in "${MEDIA_NAS_DIRS[@]}"; do
+    mkdir -p "${DOCKER_D1}/${dir}"
   done
   # where-to-stream runs as the docker user with no root entrypoint to fix ownership (unlike the
   # linuxserver images), so its writable /data must belong to that user when root made the dir.

@@ -5,7 +5,7 @@ Combined Sonarr, Radarr, Seerr, Jackett, Transmission, where-to-stream and radar
 ## Prerequisites
 
 - `~/scripts/docker/common.env` (DOCKER_DL, DOCKER_UID, DOCKER_GID, LOCAL_TZ, DATA1)
-- `/mnt/docker` (local SSD, ext4) and `/mnt/nas/data1/media` (SMB/NFS) mounted
+- `/mnt/docker` (local SSD, ext4), `/mnt/nas/data1/media` (SMB) and `/mnt/nas/data1/docker` (NFS) mounted
 - d01 cloudflared and internal-access running and attached to `media_net`
 
 ## Layout
@@ -16,7 +16,10 @@ Combined Sonarr, Radarr, Seerr, Jackett, Transmission, where-to-stream and radar
 - **where-to-stream:** `/mnt/docker/where-to-stream/src` (the source, shipped by `push-where-to-stream.sh`, mounted
   read-only at `/app`) and `/mnt/docker/where-to-stream/data` (JustWatch cache and the page; owned by the docker user)
 - **Library:** `/mnt/nas/data1/media` (map TV/Movies inside each app)
-- **Downloads:** Transmission writes to `/mnt/docker/transmission/downloads`; Sonarr/Radarr use `.../downloads/complete`
+- **Downloads:** Transmission writes to `/mnt/nas/data1/docker/transmission/downloads` (NAS, `DOCKER_D1`); Sonarr/Radarr
+  use `.../downloads/complete`. Not the local SSD: `/mnt/docker` is 63G and shared by every d01 app, and a large
+  batch of torrents filled it on 2026-12-05. `media.sh up` refuses to start if the NFS share is not mounted.
+  Container paths (`/downloads`) are unchanged, so no app settings depend on where it lives.
 
 ## Run
 
