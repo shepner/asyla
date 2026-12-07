@@ -25,7 +25,7 @@
 # `image-id SERVICE` prints the id of the image that service's container runs from here: d05 lists it,
 # and SPIRE gives the identity to no other (deploy_role.py). No token, no pull.
 # Every `up` (and restart's, before its down) first makes the external networks
-# observability-loki-edge, observability-ingest, observability-push, observability-loki and docker-ro, each internal, with or without a wrapped token
+# observability-loki-edge, observability-ingest and observability-push, each internal, with or without a wrapped token
 # and on a replica too, and refuses one that is not internal (ensure_networks); `down` never
 # removes them, so d06's proxy can always start.
 # compose.yml's header says what is on and off, README.md what turns each on.
@@ -514,23 +514,20 @@ own_dirs() {
 # `up -d --wait --remove-orphans <one service>` and another running service kept, while a service
 # kept in the file under an inactive `profiles:` was not removed (so the gateway is dropped, not
 # profiled out).
-# The external networks of compose.yml (its networks: loki-edge, ingest, push, loki-net, docker-ro), so compose never
+# The external networks of compose.yml (its networks: loki-edge, ingest, push), so compose never
 # makes or removes them: observability-loki-edge, where Caddy reaches the three gateways and
 # forwards callers' passwords in plain text (the name is historical: it was loki-gateway's alone,
 # and now carries all three gateways' hops); observability-ingest, where anything can write to prometheus-ingest's
-# receiver; observability-push, where anything can push to or wipe the pushgateway; observability-loki
-# (asyla #1937), where anything can push to Loki with no account, joined only by loki-gateway and Loki's
-# readers (the operations Prometheus, alert-relay, Alertmanager for the ruler). Each is here
+# receiver; observability-push, where anything can push to or wipe the pushgateway. Each is here
 # whether or not a gateway starts (its image may be absent), so d06's proxy, which joins
 # observability-loki-edge as external, can always start, and so is each on a replica (compose needs
-# every external network a started service joins: prometheus joins ingest, push and loki-net, and
-# loki joins loki-net alone). Each is made
+# every external network a started service joins: prometheus joins ingest and push). Each is made
 # internal (no egress); one that exists but is not internal is refused, as compose would use it as
 # it is. internal-access hosts/d06/networks.txt makes observability-loki-edge the same way.
 # docker-ro (asyla #1844), where docker-ro-proxy serves the Docker API to the readers whose labels
 # allow it: this stack's docker-state-exporter and Vector, and communications' Vector, which joins
 # it as external, so it is made here before communications' deploy needs it.
-NETWORKS="observability-loki-edge observability-ingest observability-push observability-loki docker-ro"
+NETWORKS="observability-loki-edge observability-ingest observability-push docker-ro"
 ensure_networks() {
   local net got
   for net in $NETWORKS; do
@@ -1201,15 +1198,15 @@ check_delivery() {
 
 # The lines Vector's container-log pipeline put in Loki in the last $1 seconds (theOrg
 # vector-docker-logs.toml labels every one forwarder="vector-observability"), asked from inside
-# loki-1: its own wget (busybox) to 127.0.0.1:3100, the Loki the gateway Vector pushes through
-# forwards to (a query needs no account there), as alert-test pushes its line. Not from vector-1:
-# Loki is on observability-loki alone since asyla #1937, so loki does not resolve on
-# observability-net. Prints the count, 0 for none.
+# observability-net: vector-1's own wget (Dockerfile.vector installs it; the spiffe target at
+# 14476a2c is built FROM that stage, asyla #1935) to loki:3100, the Loki the gateway Vector pushes
+# through forwards to (a query needs no account there). So it, and gateway_status, need a vector-1
+# that has signed in. Prints the count, 0 for none.
 vector_lines() {
   local q
   [[ "${1:-}" =~ ^[1-9][0-9]*$ ]] || return 1
   q="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote("sum(count_over_time({forwarder=\"vector-observability\"}[%ss]))" % sys.argv[1], safe=""))' "$1")" || return
-  docker exec loki-1 wget -q -O- "http://127.0.0.1:3100/loki/api/v1/query?query=$q" < /dev/null \
+  docker exec vector-1 wget -q -O- "http://loki:3100/loki/api/v1/query?query=$q" < /dev/null \
     | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(int(float(r[0]["value"][1])) if r else 0)'
 }
 
@@ -1243,7 +1240,7 @@ check_vector_logs() {
     fi
     got="$(vector_lines "$range" 2>/dev/null)" || got=""
     if [[ "$got" =~ ^[1-9][0-9]*$ ]]; then
-      info "vector: $got lines in Loki from this stack's containers $window with forwarder=\"vector-observability\" (read inside loki-1 at 127.0.0.1:3100)"
+      info "vector: $got lines in Loki from this stack's containers $window with forwarder=\"vector-observability\" (read from vector-1 at loki:3100)"
       return 0
     fi
     if { is_heal && is_holder vector; } || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
