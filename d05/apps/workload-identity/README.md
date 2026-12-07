@@ -15,7 +15,7 @@ accepts in place of a stored secret. asyla ticket #1745. Every host's side, d05'
 | File | From |
 | --- | --- |
 | `compose.yml`, `reenrol.sh`, `smoke/smoke.sh`, `spire/server.conf`, `spire/oidc.conf` | theOrg/workload-identity `main` `08d7fb6e`, unchanged |
-| `hostid/spiffe-roles.json` | theOrg/secrets-vault `main` `63407a10`, `policies/hubs/spiffe-roles.json`, unchanged: the holder table |
+| `hostid/spiffe-roles.json` | theOrg/secrets-vault `main` `9e401e41` (#97), `policies/hubs/spiffe-roles.json`, unchanged: the holder table |
 | `hostid/image-digests.json` | asyla: the empty table a new d05 starts with ([Holders](#holders)) |
 | `ca/ek-ca.crt` | The hypervisors' TPM authorities: `/var/lib/swtpm-localca/issuercert.pem` of vmh01 and of vmh02, certificates only. `up` places it as `ca/ek-ca.pem`, the name that theOrg's files read |
 | `workload-identity.sh` | asyla |

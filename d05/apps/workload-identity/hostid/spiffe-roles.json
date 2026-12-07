@@ -147,6 +147,21 @@
         "token_max_ttl": "24h",
         "token_explicit_max_ttl": "24h",
         "token_type": "service"
+      },
+      "spiffe-observability-vector": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d06/observability/vector",
+        "token_policies": [
+          "observability-d06-vector"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
       }
     }
   },
@@ -222,6 +237,14 @@
       "spiffe_id": "spiffe://theorg.asyla.org/d06/observability/scrape-proxy",
       "role": "spiffe-observability-scrape-proxy",
       "policy": "observability-d06-scrape-proxy"
+    },
+    {
+      "host": "d06",
+      "stack": "observability",
+      "service": "vector",
+      "spiffe_id": "spiffe://theorg.asyla.org/d06/observability/vector",
+      "role": "spiffe-observability-vector",
+      "policy": "observability-d06-vector"
     }
   ]
 }
