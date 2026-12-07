@@ -74,6 +74,23 @@ local files only: it mints nothing and contacts nothing (no SSH, no vault, no fe
 origin/main and the TOOL_REV check), prints R and exits 0 (1 on any stop): no hub token, nothing
 minted, nothing started, d05 not contacted.
 
+--vector-precheck (asyla #1935; README, vector-1 by SPIFFE identity), before vector-1 moves to its
+SPIFFE image, from the change that pins it and with the pull token as above, contacts d06 only (no
+hub token, nothing minted, nothing of the stack started or stopped, d05 not contacted):
+- the pinned vector image onto d06 when it is missing (the pull token over SSH stdin, a throwaway
+  DOCKER_CONFIG naming the installed credential helper, as observability.sh pull_image);
+- (3) master's vector image (theorg/observability-vector at the tag) is on d06, its id printed,
+  and vector-1 runs it;
+- (1) and (2) in one throwaway container, PRECHECK_NAME (--rm, a stale one removed first, never
+  started by compose): the pinned image with vector's three compose labels (what SPIRE's entry
+  selects on), the SPIRE socket read-only, observability-net and compose's OPENBAO_*, LOKI_* and
+  VECTOR_SECRETSPEC_PROFILE. Its own entrypoint (spiffe-entrypoint.sh: the JWT-SVID, SecretSpec's
+  OpenBao login as spiffe-observability-vector and the read of the vector-observability record)
+  starts PRECHECK_SCRIPT in place of vector-entrypoint.sh: one line labelled
+  forwarder="vector-observability-precheck" to the gateway as vector-observability, which must
+  answer 204. The password stays in that container (its environment, a tmpfs); never printed.
+One line per check, `precheck (N) ...: ok|204|present ...` or `FAIL ...`; exit 1 when any fails.
+
 --installed (with a run or --revision-only) replaces step 1's pull with the images d06 already has:
 `observability.sh digests` alone, each theOrg image of the tag this repo's script names and each with
 a registry digest (one never pulled has none: stop, nothing minted). The order is 1, 2, 3, 5, 6, 7,
@@ -137,6 +154,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1020,6 +1038,284 @@ def take_given_token() -> str | None:
     return tok
 
 
+# --vector-precheck (asyla #1935): before vector-1 moves to its SPIFFE image, show on d06 that a container
+# with its identity signs in and reads its record, that loki-gateway takes a push as its account, and
+# that the image to roll back to is there (the docstring).
+PRECHECK_NAME = "observability-vector-precheck"   # never vector-1: `docker rm -f` takes it by this name
+PRECHECK_SERVICE = "vector"
+PRECHECK_PROJECT = "observability"   # observability.sh COMPOSE_PROJECT_NAME: SPIRE's entry selects on it
+# The labels SPIRE's entry for d06/observability/vector selects on (secrets-vault 9e401e41, d05's holder table).
+PRECHECK_LABELS = (("com.docker.compose.project", PRECHECK_PROJECT),
+                   ("com.docker.compose.service", PRECHECK_SERVICE),
+                   ("com.docker.compose.oneoff", "False"))
+PRECHECK_NETWORK = f"{PRECHECK_PROJECT}_observability-net"   # compose.yml: a plain bridge, with egress
+PRECHECK_SOCKET = "workload-identity-agent-socket:/run/spire/agent/public:ro"   # as compose.yml's vector
+PRECHECK_TMPFS = "/run/precheck"   # the container's own tmpfs: the only place the password is written
+# theOrg observability at 14476a2c: Dockerfile.vector's spiffe target makes ENTRYPOINT; its
+# vector-secretspec/spiffe-entrypoint.sh signs in and runs `secretspec run -- env -u BAO_JWT
+# REPLACES`, and REPLACES (vector-entrypoint.sh) ends in `exec /usr/bin/vector`. In the precheck's
+# container alone, REPLACES is PRECHECK_SCRIPT: the sign-in is the image's own, then one push, no Vector.
+PRECHECK_ENTRYPOINT = "/usr/local/bin/vector-spiffe-entrypoint.sh"
+PRECHECK_REPLACES = "/usr/local/bin/vector-entrypoint.sh"
+PRECHECK_RECORD = "hubs/asyla/own/loki-clients/vector-observability"   # its secretspec.toml, profile d06
+PRECHECK_USER = "vector-observability"   # vector-docker-logs-gateway.toml's [sinks.loki.auth] user
+PRECHECK_FORWARDER = "vector-observability-precheck"   # never vector-1's own: verify counts that one
+PRECHECK_JOB = "precheck"
+PRECHECK_ENV_KEYS = ("VECTOR_SECRETSPEC_PROFILE",)   # and every OPENBAO_* and LOKI_* of compose's vector
+PRECHECK_ENV_NEEDED = ("LOKI_ADDRESS", "OPENBAO_ADDR", "OPENBAO_SPIFFE_ROLE", "VECTOR_SECRETSPEC_PROFILE")
+PRECHECK_VALUE = re.compile(r"[A-Za-z0-9._:/-]+")   # none of them is a secret; all go on docker's argv
+PRECHECK_ROLLBACK_REPO = "theorg/observability-vector"   # master's vector, at OBSERVABILITY_TAG
+PRECHECK_RUN_LIMIT = 150   # s: the container, on d06 (`timeout`): SPIRE, OpenBao and one push
+PRECHECK_SSH_TIMEOUT = 240   # s: each of the three SSH calls
+PRECHECK_PULL_TIMEOUT = 900   # s: the pull of the pinned image, when d06 does not have it
+
+# In place of vector-entrypoint.sh, in the precheck's container only (POSIX sh, Debian's dash). The
+# password reaches it from SecretSpec in its environment; it goes only into the wget config in the
+# tmpfs (an Authorization header, base64 of user:password, made by printf, a builtin, and base64 from
+# stdin), never onto a command line, never printed. wget's log (-S: the answer's headers only, never
+# the request's) is read for the status alone.
+PRECHECK_SCRIPT = r"""#!/bin/sh
+# deploy_role.py --vector-precheck (asyla #1935): replaces vector-entrypoint.sh in one throwaway container.
+set -u
+if [ -z "${LOKI_PUSH_PASSWORD:-}" ]; then
+  echo "precheck-login: FAIL: SecretSpec started this without LOKI_PUSH_PASSWORD"
+  exit 3
+fi
+echo "precheck-login: ok"
+d=@TMPFS@
+umask 077
+ts="$(date +%s%N)"
+printf '{"streams":[{"stream":{"forwarder":"%s","job":"%s"},"values":[["%s","%s"]]}]}\n' \
+  "@FORWARDER@" "@JOB@" "$ts" "asyla 1935: test push before vector-1 moves to its SPIFFE image" > "$d/body.json" \
+  || { echo "precheck-push: FAIL none (cannot write $d)"; exit 4; }
+auth="$(printf '%s:%s' "@USER@" "$LOKI_PUSH_PASSWORD" | base64 -w0)" \
+  || { echo "precheck-push: FAIL none (base64)"; exit 4; }
+unset LOKI_PUSH_PASSWORD
+printf 'header = Authorization: Basic %s\n' "$auth" > "$d/wgetrc" || { echo "precheck-push: FAIL none (cannot write $d)"; exit 4; }
+unset auth
+wget --config="$d/wgetrc" -S -o "$d/log" -O /dev/null --tries=1 --timeout=20 --max-redirect=0 \
+  --header='Content-Type: application/json' --post-file="$d/body.json" "https://${LOKI_ADDRESS}/loki/api/v1/push"
+rc=$?
+rm -f "$d/wgetrc"
+status="$(sed -n 's/^ *HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' "$d/log" | tail -n 1)"
+if [ "$status" = 204 ]; then
+  echo "precheck-push: 204"
+  exit 0
+fi
+echo "precheck-push: FAIL ${status:-none} (wget exit $rc)"
+exit 5
+"""
+
+
+def precheck_script(tmpfs: str = PRECHECK_TMPFS) -> str:
+    """PRECHECK_SCRIPT with its constants in place (TMPFS: the tests' stand-in directory)."""
+    return (PRECHECK_SCRIPT.replace("@TMPFS@", tmpfs).replace("@FORWARDER@", PRECHECK_FORWARDER)
+            .replace("@JOB@", PRECHECK_JOB).replace("@USER@", PRECHECK_USER))
+
+
+def script_value(script: Path, name: str) -> str:
+    """NAME="value" as this repo's observability.sh sets it (one line, no expansion)."""
+    m = re.search(rf'^{re.escape(name)}="([^"$`\\]*)"$', script.read_text(), re.M)
+    if not m:
+        raise Stop(f"{script}: no {name}=\"...\" line")
+    return m[1]
+
+
+def service_env(compose: Path, service: str) -> dict[str, str]:
+    """{KEY: value} of SERVICE's `environment:` map in this repo's compose.yml, as written."""
+    env, here, in_env = {}, False, False
+    for line in compose.read_text().splitlines():
+        if line and not line.startswith(" ") and not line.startswith("#"):
+            here = in_env = False
+        if m := SERVICE_LINE.match(line):
+            here, in_env = m[1] == service, False
+            continue
+        if not here:
+            continue
+        if re.match(r"^    [a-z_]", line):
+            in_env = line.strip() == "environment:"
+            continue
+        if in_env and (m := re.match(r"^      ([A-Z][A-Z0-9_]*):\s*(.*?)\s*$", line)):
+            env[m[1]] = m[2].strip("\"'")
+    return env
+
+
+def precheck_env(compose: Path, script: Path) -> dict[str, str]:
+    """The environment of compose.yml's vector that the sign-in and the push read (every OPENBAO_* and
+    LOKI_*, and VECTOR_SECRETSPEC_PROFILE), a ${NAME:?} resolved from observability.sh. Each needed,
+    each of PRECHECK_VALUE (none is a secret: they go on docker's command line), and never
+    LOKI_PUSH_PASSWORD, else Stop."""
+    out = {}
+    for k, v in service_env(compose, PRECHECK_SERVICE).items():
+        if not (k.startswith(("OPENBAO_", "LOKI_")) or k in PRECHECK_ENV_KEYS):
+            continue
+        if k == "LOKI_PUSH_PASSWORD":
+            raise Stop(f"{compose}: {PRECHECK_SERVICE} sets LOKI_PUSH_PASSWORD: it must come from OpenBao only")
+        if m := re.fullmatch(r"\$\{([A-Z_][A-Z0-9_]*)(?::?[?-][^}]*)?\}", v):
+            v = script_value(script, m[1])
+        if not PRECHECK_VALUE.fullmatch(v):
+            raise Stop(f"{compose}: {PRECHECK_SERVICE}'s {k} is not of [A-Za-z0-9._:/-]: {v[:80]!r}")
+        out[k] = v
+    missing = [k for k in PRECHECK_ENV_NEEDED if k not in out]
+    if missing:
+        raise Stop(f"{compose}: {PRECHECK_SERVICE} has no {', '.join(missing)}")
+    return out
+
+
+def precheck_image(compose: Path, registry: str) -> str:
+    """compose.yml's vector image: a pin on REGISTRY (REPO:<commit>@sha256:<digest>), else Stop."""
+    image = compose_images(compose).get(PRECHECK_SERVICE, "")
+    if not PIN_REF.fullmatch(image) or split_ref(image)[0] != registry:
+        raise Stop(f"{compose}: {PRECHECK_SERVICE}'s image {image[:200]!r} is not a pin on {registry}: "
+                   "--vector-precheck is for the change that pins its SPIFFE image")
+    return image
+
+
+def precheck_pull_command(spec: dict, image: str, registry: str) -> str:
+    """The pinned IMAGE onto the host when it is missing, as observability.sh pull_image does: a throwaway
+    DOCKER_CONFIG naming the credential helper beside the installed script, which answers with the pull
+    token from the environment (env_command puts it there from stdin). Prints `present` or `pulled`."""
+    helper_dir = f"$HOME/scripts/{spec['apps_tree']}/apps/{APP}"
+    q = shlex.quote
+    body = (
+        f"img={q(image)}\n"
+        'if docker image inspect "$img" >/dev/null 2>&1; then echo present; exit 0; fi\n'
+        f'h="{helper_dir}"\n'
+        '[ -x "$h/docker-credential-observability-env" ] || { echo "no $h/docker-credential-observability-env" >&2; exit 1; }\n'
+        'c="$(mktemp -d)" || exit 1\n'
+        "trap 'rm -rf \"$c\"' EXIT\n"
+        f"printf '{{\"credHelpers\":{{\"%s\":\"observability-env\"}}}}\\n' {q(registry)} > \"$c/config.json\" || exit 1\n"
+        'DOCKER_CONFIG="$c" PATH="$h:$PATH" docker pull --quiet "$img" >/dev/null || exit 1\n'
+        "echo pulled\n")
+    return f"bash -c {q(body)}"
+
+
+def precheck_run_command(image: str, env: dict[str, str]) -> str:
+    """The throwaway container on the host: IMAGE (never pulled here), vector's three compose labels, the
+    SPIRE socket read-only, observability-net, a tmpfs, ENV; its own entrypoint after PRECHECK_REPLACES
+    is replaced by stdin (PRECHECK_SCRIPT). A stale one of PRECHECK_NAME first goes; --rm, and removed on
+    any exit. The image's ENTRYPOINT must be PRECHECK_ENTRYPOINT: else nothing runs."""
+    q = shlex.quote
+    run = ["timeout", str(PRECHECK_RUN_LIMIT), "docker", "run", "-i", "--rm", "--pull", "never", "--init",
+           "--name", PRECHECK_NAME, "--user", "root"]
+    for k, v in PRECHECK_LABELS:
+        run += ["--label", f"{k}={v}"]
+    run += ["--network", PRECHECK_NETWORK, "-v", PRECHECK_SOCKET,
+            "--tmpfs", f"{PRECHECK_TMPFS}:rw,noexec,nosuid,size=1m,mode=0700"]
+    for k, v in sorted(env.items()):
+        run += ["-e", f"{k}={v}"]
+    inner = f"cat > {PRECHECK_REPLACES} && chmod 0755 {PRECHECK_REPLACES} && exec {PRECHECK_ENTRYPOINT}"
+    run += ["--entrypoint", "/bin/sh", image, "-c", inner]
+    want = json.dumps([PRECHECK_ENTRYPOINT], separators=(",", ":"))
+    body = (
+        "set -u\n"
+        f"img={q(image)}\nname={q(PRECHECK_NAME)}\n"
+        "ep=\"$(docker image inspect -f '{{json .Config.Entrypoint}}' \"$img\" 2>/dev/null)\" "
+        "|| { echo \"precheck-image: FAIL not on this host\"; exit 1; }\n"
+        f"[ \"$ep\" = {q(want)} ] || {{ echo \"precheck-image: FAIL its entrypoint is $ep\"; exit 1; }}\n"
+        'docker rm -f "$name" >/dev/null 2>&1 || true\n'
+        "trap 'docker rm -f \"$name\" >/dev/null 2>&1 || true' EXIT\n"
+        f"{' '.join(q(a) for a in run)}\n"
+        "exit $?\n")
+    return f"bash -c {q(body)}"
+
+
+ROLLBACK_COMMAND = (
+    "bash -c " + shlex.quote(
+        "r=\"$(docker inspect -f '{{.Image}} {{.Config.Image}}' vector-1 2>/dev/null)\" || r=none\n"
+        "i=\"$(docker image inspect -f '{{.Id}}' \"$1\" 2>/dev/null)\" || i=missing\n"
+        "echo \"running: $r\"\necho \"ref: $i\"\n") + " _ ")
+
+
+def precheck_ssh(host: str, cmd: str, what: str, timeout: int, stdin: str | None = None):
+    try:
+        return build_host.ssh(host, cmd, stdin=stdin, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Stop(f"{what} on {host}: no end in {timeout} s")
+    except (build_host.Fail, OSError) as e:
+        raise Stop(f"{what} on {host}: {e}")
+
+
+def precheck_pull(spec: dict, image: str, registry: str) -> None:
+    """The pinned image on the host (pulled only when missing; the pull token over stdin), else Stop."""
+    a, host = app_of(spec), spec["host"]
+    pairs = build_host.app_env(spec, a, start=False)
+    cmd, stdin = build_host.env_command(pairs, precheck_pull_command(spec, image, registry))
+    r = precheck_ssh(host, cmd, "the pull of the vector image", PRECHECK_PULL_TIMEOUT, stdin)
+    said = (r.stdout or "").strip()
+    if r.returncode != 0 or said not in ("present", "pulled"):
+        tail = redact(r.stderr or "", [v for _, v in pairs])[-1000:]
+        raise Stop(f"the pull of {image_name(image)} on {host}: exit {r.returncode}: {tail.strip()}")
+    print(f"  {image_name(image)}: {'already on' if said == 'present' else 'pulled onto'} {host}")
+
+
+def precheck_rollback(spec: dict, ref: str) -> tuple[bool, str]:
+    """(3): REF (master's vector image) on the host, and what vector-1 runs. (ok, its line's text)."""
+    host = spec["host"]
+    r = precheck_ssh(host, f"{ROLLBACK_COMMAND}{shlex.quote(ref)}", "the read of vector-1's image", PRECHECK_SSH_TIMEOUT)
+    got = dict(ln.split(": ", 1) for ln in (r.stdout or "").splitlines() if ": " in ln)
+    running, ref_id = got.get("running", "none").split(" "), got.get("ref", "missing")
+    if r.returncode != 0 or not DIGEST.fullmatch(ref_id):
+        return False, f"FAIL {ref} is not on {host} (a rollback would need a pull)"
+    if len(running) != 2 or not DIGEST.fullmatch(running[0]):
+        return False, f"FAIL no container vector-1 on {host} ({ref} is there: {ref_id})"
+    if running[1] != ref:
+        return False, (f"FAIL vector-1 runs {running[1]}, not {ref}: this precheck is for before the switch "
+                       f"({ref} is there: {ref_id})")
+    note = "" if running[0] == ref_id else (f"; vector-1 started from {running[0]}, before {ref} moved: "
+                                            "a rollback starts the newer one, as any deploy would")
+    return True, f"present {ref_id} ({ref}, the image vector-1 runs{note})"
+
+
+def precheck_signin_push(spec: dict, image: str, env: dict[str, str]) -> tuple[str, str]:
+    """(1) and (2): the throwaway container. Returns their lines' texts."""
+    host = spec["host"]
+    r = precheck_ssh(host, precheck_run_command(image, env), "the precheck container", PRECHECK_SSH_TIMEOUT,
+                     precheck_script())
+    lines = (r.stdout or "").splitlines()
+    said = {k: v for k, _, v in (ln.partition(": ") for ln in lines) if k.startswith("precheck-")}
+    role = env["OPENBAO_SPIFFE_ROLE"]
+    if "precheck-image" in said:
+        return f"FAIL {said['precheck-image']}", "FAIL not run"
+    if said.get("precheck-login") != "ok":
+        why = said.get("precheck-login") or ("no end in {} s".format(PRECHECK_RUN_LIMIT) if r.returncode == 124
+                                             else f"exit {r.returncode}")
+        # The image's own lines (vector-spiffe:, SecretSpec's): never the JWT, which starts eyJ.
+        tail = [ln[:300] for ln in (r.stderr or "").splitlines() if ln.strip() and "eyJ" not in ln][-5:]
+        return (f"FAIL OpenBao login as {role} or the read of {PRECHECK_RECORD}: {why}"
+                + "".join(f"\n    {ln}" for ln in tail)), "FAIL not run (no sign-in)"
+    login = f"ok (OpenBao login as {role}: ok; record {PRECHECK_RECORD}: read, password set)"
+    push = said.get("precheck-push", "")
+    if push == "204":
+        return login, (f"204 (forwarder=\"{PRECHECK_FORWARDER}\", as {PRECHECK_USER}, to "
+                       f"https://{env['LOKI_ADDRESS']}/loki/api/v1/push)")
+    return login, (push if push.startswith("FAIL ") else f"FAIL none (exit {r.returncode})")
+
+
+def vector_precheck(spec: dict, registry: str, tag: str) -> int:
+    """--vector-precheck: the three checks, one line each; 0 only when all pass."""
+    compose, script = HERE / "compose.yml", HERE / f"{APP}.sh"
+    if script_value(script, "COMPOSE_PROJECT_NAME") != PRECHECK_PROJECT:
+        raise Stop(f"{script}: COMPOSE_PROJECT_NAME is not {PRECHECK_PROJECT}: SPIRE's entry selects on it")
+    image, env = precheck_image(compose, registry), precheck_env(compose, script)
+    ref = f"{registry}/{PRECHECK_ROLLBACK_REPO}:{tag}"
+    a = app_of(spec)
+    build_host.from_env(a["pull_token_env"], f"[[app]] {APP} pull_token_env")   # unset: stop here
+    build_host.step(f"vector precheck: {image_name(image)} on {spec['host']}")
+    precheck_pull(spec, image, registry)
+    build_host.step("vector precheck: the rollback image (3)")
+    ok3, three = precheck_rollback(spec, ref)
+    build_host.step(f"vector precheck: sign-in and a test push in {PRECHECK_NAME} (1, 2)")
+    one, two = precheck_signin_push(spec, image, env)
+    print(f"precheck (1) login+read: {one}")
+    print(f"precheck (2) push: {two}")
+    print(f"precheck (3) rollback image: {three}")
+    good = one.startswith("ok") and two.startswith("204") and ok3
+    print("precheck: pass: vector-1 may move to its SPIFFE image" if good
+          else "precheck: FAIL: vector-1 must not move to its SPIFFE image yet")
+    return 0 if good else 1
+
+
 def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: list, given_token: bool = False,
               installed: bool = False) -> None:
     a = app_of(spec)
@@ -1096,15 +1392,23 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--revision-only", action="store_true",
                       help="steps 1-3 (pull, digests, provenance, origin/main, TOOL_REV check), print R; "
                            "no hub token, mint nothing, start nothing")
+    mode.add_argument("--vector-precheck", action="store_true",
+                      help="before vector-1 moves to its SPIFFE image (asyla #1935): its sign-in and record in a "
+                           "throwaway container, a test push to loki-gateway, the rollback image; starts nothing "
+                           "else, mints nothing")
     p.add_argument("--installed", action="store_true",
                    help="no pull: mint and start on the images the host already has (new tokens, no update)")
     args = p.parse_args(argv)
+    if args.vector_precheck and args.installed:
+        p.error("--vector-precheck takes no --installed")
     try:
         given = take_given_token()   # first: out of os.environ before any child (git, ssh) runs
         spec = build_host.load_spec(HOST)
         check_spec(spec, IDENTITIES)
         tag = stack_tag(HERE / f"{APP}.sh")
         registry = stack_registry(HERE / f"{APP}.sh")
+        if args.vector_precheck:
+            return vector_precheck(spec, registry, tag)
         pins = compose_pins(HERE / "compose.yml", registry)
         images_of = compose_images(HERE / "compose.yml")
         wanted = wanted_images(images_of, tag)

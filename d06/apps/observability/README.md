@@ -470,7 +470,13 @@ by digest in `compose.yml` like the other holders. Order, each step done before 
    ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy), step 2) and run `deploy_role.py`.
 2. MR !29 merged, then `build_host.py d05 build --apply --only apps --app workload-identity` (the role and holder on d05).
 3. The operator saves Gitea's theOrg keep pattern with 14476a2c ([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4).
-4. Merge this, install the scripts on d05 and d06, and [deploy](#deploy) with `deploy_role.py`; its `verify` has to pass.
+4. Before merging this, never during a deploy, from a checkout of this change (d06 only; nothing of the stack started, nothing minted):
+   `cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/d06/apps/observability/deploy_role.py --vector-precheck`.
+   It must pass all three: (1) a throwaway container with vector's labels signs in as `spiffe-observability-vector` and reads
+   its record, (2) loki-gateway answers 204 to one push as `vector-observability`, (3) master's `observability-vector` is on
+   d06 and vector-1 runs it. Its line is labelled `forwarder="vector-observability-precheck"`: never counted as vector-1's.
+5. Merge this; at once push a revert branch of the merge and open its MR, unmerged. Then install the scripts on d05 and
+   d06, and [deploy](#deploy) with `deploy_role.py`; its `verify` has to pass.
 
 `verify` checks, in order: `check_vector_signin` (vector-1 running and healthy within 90 s, one reading in a heal, so a
 SecretSpec that failed to read the password fails here; then no `vector-spiffe: ` or `vector-entrypoint: LOKI_TLS` line
@@ -483,7 +489,9 @@ Risks: vector-1 starts Vector only after SPIRE and OpenBao answer; until then it
 (and the `vector-1` wgets in other checks) fail. A wrong or missing account loses lines: Vector 0.56's loki sink drops a
 batch answered 401 and does not retry, so `check_vector_sink` is the signal, not a backlog.
 
-Back-out: revert this MR, install the scripts on d06 and run `deploy_role.py`: vector-1 goes back to `observability-vector`
+Back-out: after the deploy, roll back if `check_vector_sink` shows no 204s or any 401, 403 or error, or `check_vector_logs`
+finds no `forwarder="vector-observability"` line from vector-1 since its start within about 5 minutes. Rollback: merge the
+revert MR of step 5, install the scripts on d06 and run `deploy_role.py`: vector-1 goes back to `observability-vector`
 at `OBSERVABILITY_TAG`, pushing to `loki:3100` with no account.
 
 ## Hardware alerts (asyla #610)

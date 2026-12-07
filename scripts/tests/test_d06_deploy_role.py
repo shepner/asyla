@@ -18,6 +18,7 @@ import functools
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -3325,6 +3326,199 @@ def placeholder_cases() -> list[bool]:
     return out
 
 
+PRECHECK_PW = "stand-in-loki-push"   # the password SecretSpec would give the precheck's script
+
+
+def precheck_docker_run(cmd: str) -> list[str]:
+    """The `docker run` words of precheck_run_command's remote script (`bash -c BODY`)."""
+    words = shlex.split(cmd)
+    assert words[:2] == ["bash", "-c"], words[:2]
+    line = next(ln for ln in words[2].splitlines() if " docker run " in ln)
+    return shlex.split(line)
+
+
+def precheck_local(status: str, with_pw: bool = True, log: str | None = None) -> tuple[int, str, dict]:
+    """PRECHECK_SCRIPT run here under dash (as Debian's /bin/sh), with wget, base64 and date stubbed on
+    PATH: wget records its argv, the body it posts and its config, and answers STATUS in its log (as
+    Debian's wget -S writes it: the answer's status line indented), or writes LOG as its whole log."""
+    if log is None:
+        log = f"--  https://x/\nHTTP request sent, awaiting response... \n  HTTP/1.1 {status} X\n  Content-Length: 0\n"
+    with tempfile.TemporaryDirectory() as d:
+        dd = Path(d)
+        tmpfs, stubs, rec = dd / "tmpfs", dd / "bin", dd / "rec"
+        for p in (tmpfs, stubs, rec):
+            p.mkdir()
+        py = sys.executable
+        (stubs / "wget").write_text(f"""#!{py}
+import shutil, sys
+from pathlib import Path
+rec = Path({str(rec)!r})
+args = sys.argv[1:]
+(rec / "argv").write_text("\\n".join(args))
+opt = lambda name: next(a.split("=", 1)[1] for a in args if a.startswith(name + "="))
+shutil.copy(opt("--config"), rec / "wgetrc")
+shutil.copy(opt("--post-file"), rec / "body")
+log = args[args.index("-o") + 1]
+status = {status!r}
+Path(log).write_text({log!r})
+sys.exit(0 if status.startswith("2") else 8)
+""")
+        (stubs / "base64").write_text(f"#!{py}\nimport base64, sys\nassert sys.argv[1:] == ['-w0']\n"
+                                      "sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode())\n")
+        (stubs / "date").write_text("#!/bin/sh\necho 1700000000000000000\n")
+        for s in ("wget", "base64", "date"):
+            (stubs / s).chmod(0o755)
+        env = {"PATH": f"{stubs}:/usr/bin:/bin", "LOKI_ADDRESS": "loki.example:443"}
+        if with_pw:
+            env["LOKI_PUSH_PASSWORD"] = PRECHECK_PW
+        r = REAL_RUN(["/bin/dash", "-c", dr.precheck_script(str(tmpfs))], env=env, capture_output=True, text=True,
+                     stdin=subprocess.DEVNULL, timeout=60)
+        got = {n: (rec / n).read_text() for n in ("argv", "wgetrc", "body") if (rec / n).exists()}
+        got["left"] = sorted(p.name for p in tmpfs.iterdir())
+        return r.returncode, r.stdout + r.stderr, got
+
+
+def vector_precheck_cases() -> list[bool]:
+    """--vector-precheck (asyla #1935): what it sends to d06, the container's script run here, and its
+    verdicts. Every SSH call is a stand-in."""
+    out, real_reg = [], "gitea.asyla.org"
+    compose, script = dr.HERE / "compose.yml", dr.HERE / "observability.sh"
+    env = dr.precheck_env(compose, script)
+    out.append(check("precheck: compose.yml's vector environment for the sign-in and the push, resolved",
+                     env == {"LOKI_TLS": "system", "LOKI_ADDRESS": "loki.asyla.org:443",
+                             "OPENBAO_ADDR": "https://vault.asyla.org",
+                             "OPENBAO_SPIFFE_ROLE": "spiffe-observability-vector", "VECTOR_SECRETSPEC_PROFILE": "d06"},
+                     repr(env)))
+    image = dr.precheck_image(compose, real_reg)
+    out.append(check("precheck: the image is compose.yml's vector pin (observability-vector-spiffe)",
+                     "/theorg/observability-vector-spiffe:" in image and "@sha256:" in image, image))
+    cmd = dr.precheck_run_command(image, env)
+    run = precheck_docker_run(cmd)
+    labels = [run[i + 1] for i, w in enumerate(run) if w == "--label"]
+    out.append(check("precheck: exactly vector's three compose labels (SPIRE's selectors)",
+                     labels == ["com.docker.compose.project=observability", "com.docker.compose.service=vector",
+                                "com.docker.compose.oneoff=False"], repr(labels)))
+    out.append(check("precheck: --rm, --pull never, its own name (never vector-1), the socket read-only, observability-net",
+                     "--rm" in run and run[run.index("--pull") + 1] == "never"
+                     and run[run.index("--name") + 1] == "observability-vector-precheck"
+                     and run[run.index("-v") + 1] == "workload-identity-agent-socket:/run/spire/agent/public:ro"
+                     and run[run.index("--network") + 1] == "observability_observability-net"
+                     and run.count("-v") == 1 and "vector-1" not in run, repr(run)))
+    out.append(check("precheck: the image's own entrypoint runs, vector-entrypoint.sh replaced from stdin",
+                     run[run.index("--entrypoint") + 1] == "/bin/sh" and run[-3] == image and run[-2] == "-c"
+                     and run[-1] == "cat > /usr/local/bin/vector-entrypoint.sh && chmod 0755 "
+                                   "/usr/local/bin/vector-entrypoint.sh && exec /usr/local/bin/vector-spiffe-entrypoint.sh"
+                     and '["/usr/local/bin/vector-spiffe-entrypoint.sh"]' in cmd, repr(run[-4:])))
+    out.append(check("precheck: no secret on the command line: no password, no token, no LOKI_PUSH_PASSWORD",
+                     "LOKI_PUSH_PASSWORD" not in cmd and PULL not in cmd and PRECHECK_PW not in cmd
+                     and sorted(run[i + 1].split("=")[0] for i, w in enumerate(run) if w == "-e") == sorted(env)))
+    out.append(check("precheck: a stale container of its name goes first, and on any exit",
+                     cmd.count('docker rm -f "$name"') == 2 and "trap " in cmd))
+    for what, body in (("run", cmd), ("pull", dr.precheck_pull_command(SPEC, image, real_reg)),
+                       ("rollback", dr.ROLLBACK_COMMAND + "ref")):
+        r = REAL_RUN(["bash", "-n", "-c", shlex.split(body)[2]], capture_output=True, text=True,
+                     stdin=subprocess.DEVNULL, timeout=30)
+        out.append(check(f"precheck: the {what} command is bash", r.returncode == 0, r.stderr))
+    sc = dr.precheck_script()
+    out.append(check("precheck: the test line's forwarder is the precheck's, never vector-1's own",
+                     '"vector-observability-precheck"' in sc and 'forwarder="vector-observability"' not in sc
+                     and '"forwarder":"vector-observability"' not in sc and "/run/precheck" in sc))
+
+    rc, said, got = precheck_local("204")
+    body = json.loads(got.get("body", "{}"))
+    header = got.get("wgetrc", "").removeprefix("header = Authorization: Basic ").strip()
+    out.append(check("precheck script: 204 passes, one line with the precheck's labels",
+                     rc == 0 and said == "precheck-login: ok\nprecheck-push: 204\n"
+                     and body["streams"][0]["stream"] == {"forwarder": "vector-observability-precheck", "job": "precheck"}
+                     and len(body["streams"][0]["values"]) == 1, f"{rc} {said!r} {body!r}"))
+    out.append(check("precheck script: basic auth as vector-observability from a config file, never on argv; "
+                     "that file is gone after",
+                     base64.b64decode(header).decode() == f"vector-observability:{PRECHECK_PW}"
+                     and PRECHECK_PW not in got.get("argv", "") and header not in got.get("argv", "")
+                     and "https://loki.example:443/loki/api/v1/push" in got.get("argv", "")
+                     and "--max-redirect=0" in got.get("argv", "") and PRECHECK_PW not in said
+                     and "wgetrc" not in got["left"], repr(got.get("argv"))))
+    rc, said, _ = precheck_local("401")
+    out.append(check("precheck script: 401 fails with the status", rc != 0 and said.endswith(
+        "precheck-push: FAIL 401 (wget exit 8)\n"), f"{rc} {said!r}"))
+    rc, said, _ = precheck_local("204", log="  HTTP/2 204 \n  date: x\n")
+    out.append(check("precheck script: an indented HTTP/2 204 passes", rc == 0 and said.endswith(
+        "precheck-push: 204\n"), f"{rc} {said!r}"))
+    rc, said, _ = precheck_local("204", log="HTTP/1.1 100 Continue\n  HTTP/1.1 204 No Content\n")
+    out.append(check("precheck script: the last status line counts (100, then 204: passes)",
+                     rc == 0 and said.endswith("precheck-push: 204\n"), f"{rc} {said!r}"))
+    rc, said, _ = precheck_local("204", log="  HTTP/1.1 204 No Content\n  HTTP/1.1 401 Unauthorized\n")
+    out.append(check("precheck script: the last status line counts (204, then 401: fails)",
+                     rc != 0 and said.endswith("precheck-push: FAIL 401 (wget exit 0)\n"), f"{rc} {said!r}"))
+    for what, log in (("an empty log", ""), ("no status line", "HTTP request sent, awaiting response... Read error\n"),
+                      ("a status not at a line's start", "x HTTP/1.1 204 No Content\n"),
+                      ("a status of two digits", "  HTTP/1.1 20 X\n")):
+        rc, said, _ = precheck_local("204", log=log)
+        out.append(check(f"precheck script: {what} fails closed, even with wget's exit 0",
+                         rc != 0 and said.endswith("precheck-push: FAIL none (wget exit 0)\n"), f"{rc} {said!r}"))
+    rc, said, got = precheck_local("204", with_pw=False)
+    out.append(check("precheck script: no password from SecretSpec fails before any push",
+                     rc != 0 and said.startswith("precheck-login: FAIL") and "argv" not in got, f"{rc} {said!r}"))
+
+    ref = f"{real_reg}/theorg/observability-vector:latest"
+    old_id = "sha256:" + "4" * 64
+    seen = {}
+
+    def fake(target, cmd, **kw):
+        seen.setdefault("calls", []).append((target, cmd, kw.get("stdin")))
+        if "docker pull" in cmd:
+            return Done(0, "present\n")
+        if "docker inspect" in cmd and "vector-1" in cmd:
+            return seen.get("rollback", Done(0, f"running: {old_id} {ref}\nref: {old_id}\n"))
+        if "docker run" in cmd:
+            return seen.get("run", Done(0, "precheck-login: ok\nprecheck-push: 204\n"))
+        raise AssertionError(cmd[:80])
+
+    def go(**answers) -> tuple[int, str]:
+        seen.clear()
+        seen.update(answers)
+        bh.ssh = fake
+        try:
+            return quiet(lambda: with_pull_env(lambda: dr.main(["--vector-precheck"])))
+        finally:
+            bh.ssh = _no_contact
+
+    rc, printed = go()
+    calls = seen["calls"]
+    out.append(check("precheck: all pass: exit 0, one line per check",
+                     rc == 0 and "precheck (1) login+read: ok (OpenBao login as spiffe-observability-vector: ok; record "
+                                 "hubs/asyla/own/loki-clients/vector-observability: read, password set)" in printed
+                     and "precheck (2) push: 204 " in printed
+                     and f"precheck (3) rollback image: present {old_id} ({ref}" in printed, printed))
+    out.append(check("precheck: d06 only, three calls; the pull token over the pull's stdin alone; the script over the run's",
+                     [c[0] for c in calls] == ["d06"] * 3 and calls[0][2] == PULL + "\n"
+                     and "OBSERVABILITY_REGISTRY_PULL_TOKEN" in calls[0][1]
+                     and all(PULL not in c[1] for c in calls) and calls[1][2] is None
+                     and calls[2][2] == dr.precheck_script() and PULL not in printed, repr([c[1][:60] for c in calls])))
+    rc, printed = go(run=Done(5, "precheck-login: ok\nprecheck-push: FAIL 401 (wget exit 8)\n"))
+    out.append(check("precheck: a 401 fails (2), exit 1",
+                     rc == 1 and "precheck (1) login+read: ok" in printed
+                     and "precheck (2) push: FAIL 401 (wget exit 8)" in printed, printed))
+    rc, printed = go(run=Done(1, "", "vector-spiffe: no JWT-SVID from the SPIRE agent\nBAO_JWT=eyJx.y.z\n"))
+    out.append(check("precheck: a failed sign-in fails (1), and (2) is not run; no JWT shown",
+                     rc == 1 and "precheck (1) login+read: FAIL OpenBao login as spiffe-observability-vector" in printed
+                     and "vector-spiffe: no JWT-SVID" in printed and "eyJ" not in printed
+                     and "precheck (2) push: FAIL not run" in printed, printed))
+    rc, printed = go(rollback=Done(0, f"running: {old_id} {ref}\nref: missing\n"))
+    out.append(check("precheck: the rollback image missing fails (3)",
+                     rc == 1 and f"precheck (3) rollback image: FAIL {ref} is not on d06" in printed, printed))
+    rc, printed = go(rollback=Done(0, f"running: {old_id} {image}\nref: {old_id}\n"))
+    out.append(check("precheck: vector-1 already on another image fails (3)",
+                     rc == 1 and "precheck (3) rollback image: FAIL vector-1 runs" in printed, printed))
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            dr.main(["--vector-precheck", "--installed"])
+        out.append(check("precheck: --installed is refused", False, "no exit"))
+    except SystemExit as e:
+        out.append(check("precheck: --installed is refused", e.code == 2))
+    return out
+
+
 with tempfile.TemporaryDirectory() as d:
     sh = Path(d) / "observability.sh"
     sh.write_text(f'x=1\nOBSERVABILITY_TAG="${{OBSERVABILITY_TAG_OVERRIDE:-{TAG}}}"\n')
@@ -3396,6 +3590,7 @@ results = [
     *tool_cases(),
     *redirect_cases(),
     *registry_cases(),
+    *vector_precheck_cases(),
 ]
 print("all cases passed" if all(results) else f"{results.count(False)} case(s) failed")
 sys.exit(0 if all(results) else 1)
