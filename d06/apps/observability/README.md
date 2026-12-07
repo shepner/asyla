@@ -119,9 +119,10 @@ environment variables that the workstation sends at use over SSH stdin (build_ho
 
 A holder is a service that signs in to OpenBao by its SPIFFE identity. It has no token from us. The holders are in `SPIFFE_HOLDERS`
 (`observability.sh`) and `HOLDERS` (`deploy_role.py`): alert-relay, loki-gateway, prometheus-write-gateway,
-pushgateway-gateway, emporia-collector and scrape-proxy, in that order (asyla #1811, #1835, #1848, #1849). alert-relay is
-first because it is how alerts leave the host; it moved last (asyla #1849,
-[The move of alert-relay](#the-move-of-alert-relay-asyla-1849)).
+pushgateway-gateway, emporia-collector, scrape-proxy and vector, in that order (asyla #1811, #1835, #1848, #1849, #1935).
+alert-relay is first because it is how alerts leave the host; it moved last of the first six (asyla #1849,
+[The move of alert-relay](#the-move-of-alert-relay-asyla-1849)). vector came after
+([vector-1 by SPIFFE identity](#vector-1-by-spiffe-identity-asyla-1935)).
 
 A holder gets its identity, `spiffe://theorg.asyla.org/d06/observability/<service>`, from SPIRE's agent on d06 (the app
 `workload-identity-agent`), over the socket in the volume `workload-identity-agent-socket`. It signs in with it as the role
@@ -407,8 +408,9 @@ What stops meanwhile:
 - loki-gateway: while it runs, nothing. It goes on with the accounts that it has read. Its `/healthz` answers 503 from 15 minutes after
   the lease of its last login ended, and then it turns unhealthy. After a restart it does not listen until it has its login and has read
   all its accounts. Until then every push and query through `loki.asyla.org` fails, and it is unhealthy after about 2 minutes.
-  alert-relay and observability's own Vector are not affected, as they use `loki:3100` directly. communications' Vector
-  (communications-vector-1) is: it pushes through `loki.asyla.org` since theOrg #1892.
+  alert-relay is not affected, as it uses `loki:3100` directly. Both Vectors are: communications-vector-1 pushes through
+  `loki.asyla.org` since theOrg #1892, and observability's own vector-1 since asyla #1935. A push the gateway does not
+  accept is lost, not held (Vector 0.56 drops a batch answered 401; `check_vector_sink`).
 
 **When the policy of scrape-proxy's role refuses the read**, its login still works. So it stays healthy, and no alert fires: the
 trends Prometheus has no rules. While it holds Home Assistant's token, nothing is missing either, until it restarts or Home Assistant
@@ -456,6 +458,30 @@ Gitea's web page ([A new version of a pinned image](#a-new-version-of-a-pinned-i
 5. Merge host-maintenance MR 5, which empties `TOKENED` (step 4 of [A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy)).
 
 Open, not decided: the plan recommends the read-only Docker proxy first (asyla #1824). Nothing here changes for it.
+
+### vector-1 by SPIFFE identity (asyla #1935)
+
+Why: vector-1 pushed to `loki:3100` with no account. It now pushes through loki-gateway (`https://loki.asyla.org`) as the
+Loki account `vector-observability`, whose password it reads from OpenBao after signing in as `spiffe-observability-vector`
+(secrets-vault 9e401e41, #97). Its image is theOrg observability 14476a2c (PR 407), `observability-vector-spiffe`, pinned
+by digest in `compose.yml` like the other holders. Order, each step done before the next:
+
+1. Asyla-hosts MR !28: record the account (`loki_accounts.py --registry loki`), merge, install the scripts on d06
+   ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy), step 2) and run `deploy_role.py`.
+2. MR !29 merged, then `build_host.py d05 build --apply --only apps --app workload-identity` (the role and holder on d05).
+3. The operator saves Gitea's theOrg keep pattern with 14476a2c ([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4).
+4. Merge this, install the scripts on d05 and d06, and [deploy](#deploy) with `deploy_role.py`; its `verify` has to pass.
+
+`verify` checks, in order: `check_vector_signin` (no `vector-spiffe: ` or `vector-entrypoint: LOKI_TLS` line in vector-1's
+log since it started), then `check_vector_logs` (lines labelled `forwarder="vector-observability"` in Loki) and
+`check_vector_sink` (the loki sink's answers on `:9598`: no 401, 403 or error, 204s present).
+
+Risks: vector-1 starts Vector only after SPIRE and OpenBao answer; until then it ships nothing and verify's vector probes
+(and the `vector-1` wgets in other checks) fail. A wrong or missing account loses lines: Vector 0.56's loki sink drops a
+batch answered 401 and does not retry, so `check_vector_sink` is the signal, not a backlog.
+
+Back-out: revert this MR, install the scripts on d06 and run `deploy_role.py`: vector-1 goes back to `observability-vector`
+at `OBSERVABILITY_TAG`, pushing to `loki:3100` with no account.
 
 ## Hardware alerts (asyla #610)
 
@@ -657,7 +683,8 @@ healthchecks.io check with `observability-watchdog-ping-url`; `""` turns it off)
 Assistant job (through scrape-proxy), emporia-collector, and Vector's container-log pipeline
 (`VECTOR_DOCKER_LOGS`, reading the Docker API through docker-ro-proxy as theOrg's
 `compose.docker-ro-proxy.yml` does, in place of its `compose.docker-socket.yml`):
-this stack's own container logs to Loki over plain HTTP inside `observability-net`, and their
+this stack's own container logs to Loki through loki-gateway (`https://loki.asyla.org`, account `vector-observability`,
+since asyla #1935; before it over plain HTTP inside `observability-net`), and their
 `CHRONICLE_EPISODE` lines to memory-system's Vector on the Mini. At 7572365 it was off, because its
 Loki sink named `/etc/loki-ca/root_ca.crt`; at f757911 no Vector file names a CA or has a tls block.
 
@@ -665,7 +692,7 @@ alert-relay's log lines are on too: for an alert with a `logql` annotation the r
 against `LOKI_QUERY_URL`, here Loki itself at `http://loki:3100` inside `observability-net`, from
 `LOGQL_LOOKBACK_SECONDS` (900) before the alert's start to now, and puts the newest lines in the task it
 opens (theOrg `alert-relay/relay.py` `log_section` at b5bd228). Loki has `auth_enabled: false`
-(theOrg `loki-config-http.yaml` at b5bd228) and plain HTTP, as vector-1 and Prometheus reach it.
+(theOrg `loki-config-http.yaml` at b5bd228) and plain HTTP, as Prometheus reaches it (and `verify`'s queries, with vector-1's wget; vector-1 pushes through loki-gateway since asyla #1935).
 The relay fetches only with its query password as well (`loki_password`, `ALERT_RELAY_LOKI_KV`),
 which it sends as Basic auth `alert-relay:<password>`: Loki ignores it, and loki-gateway would
 check it were the relay to query through the gateway. At b5bd228 the only theOrg rule with a `logql` annotation is
@@ -707,8 +734,9 @@ service (`compose.yml`) with d06's settings: `LOKI_GATEWAY_TLS` off, so it serve
 needs no step-ca, provisioner or `loki-ca` volume (theOrg `loki-gateway/main.go`, `loadConfig`
 returns before them); no published port; the accounts of `loki-clients.toml`, read from
 `secret/hubs/asyla/own/loki-clients/<name>` (Secrets, above). TLS ends
-at d06's Caddy, which reaches the gateway on `loki-edge` only (Names, above). alert-relay and
-Vector stay on `loki:3100` inside the stack. A replica runs no gateway: it would read production's OpenBao. The volumes `loki-tls` and
+at d06's Caddy, which reaches the gateway on `loki-edge` only (Names, above). alert-relay stays
+on `loki:3100` inside the stack; Vector pushes through `loki.asyla.org` as `vector-observability` since asyla #1935
+([vector-1 by SPIFFE identity](#vector-1-by-spiffe-identity-asyla-1935)). A replica runs no gateway: it would read production's OpenBao. The volumes `loki-tls` and
 `loki-gateway-auth` on d06, from the first deploy, are unused; deleting them is the operator's
 decision.
 
@@ -793,7 +821,9 @@ the trends retention is a size, the three blackbox self-probes, every target of 
 Prometheus (below), and (not on a replica) that Vector's container logs reach Loki: lines labelled
 `forwarder="vector-observability"` since `vector-1` started, 10 minutes at most (so a recreated Vector
 must ship its own; the last 10 minutes when its start time cannot be read), read from inside the network
-(`vector-1`'s wget to `loki:3100`). Each waits up to `VERIFY_WAIT_S`, the targets up to
+(`vector-1`'s wget to `loki:3100`), after its sign-in (`check_vector_signin`: no `vector-spiffe: ` or
+`vector-entrypoint: LOKI_TLS` line in its log since it started) and before its loki sink's answers (`check_vector_sink`:
+no 401, 403 or error since Vector started, 204s present; none yet only warns). Each waits up to `VERIFY_WAIT_S`, the targets up to
 `SCRAPE_GRACE_S` after the self-probes. For alert-relay and the gateways, each
 when its container exists, it then checks that the service read its secrets. alert-relay has one more wait of
 up to `VERIFY_WAIT_S`:

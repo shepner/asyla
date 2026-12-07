@@ -12,7 +12,7 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    version, only when missing). The installed script must list theOrg images of the tag this
    repo's observability.sh names (`latest`, or a theOrg sha a commit pins), each on its REGISTRY.
    Exempt is an image this repo's compose.yml pins (REPO:<theOrg commit>@sha256:<digest>: those of
-   HOLDERS, asyla #1811, #1835, #1848): d06 must list exactly that reference, and `images` pulls it
+   HOLDERS, asyla #1811, #1835, #1848, #1935): d06 must list exactly that reference, and `images` pulls it
    only when it is missing. Any other pin, or none, is another scripts tree: exit 1, nothing minted.
 2. revision: the theOrg observability commit R the pulled images were built from. `observability.sh
    digests` on d06 (no token) gives the registry digest each theOrg image was pulled by (the same
@@ -206,7 +206,7 @@ VERIFY_TIMEOUT = 1800   # s: verify waits up to VERIFY_WAIT_S (300 s) per wait, 
 # line), each with the SPIFFE id secrets-vault gives it: the same as in hostid/spiffe-roles.json on
 # HOLDER_HOST, whose SPIRE gives the identity only to the images listed there (steps 4 and 8).
 # alert-relay first, then loki-gateway: in a heal they share HEAL_BUDGET, and the relay is how alerts
-# leave the host (asyla #1849).
+# leave the host (asyla #1849). vector last (asyla #1935): nothing waits for its logs.
 HOLDERS = [
     ("alert-relay", "spiffe://theorg.asyla.org/d06/observability/alert-relay"),
     ("loki-gateway", "spiffe://theorg.asyla.org/d06/observability/loki-gateway"),
@@ -214,6 +214,7 @@ HOLDERS = [
     ("pushgateway-gateway", "spiffe://theorg.asyla.org/d06/observability/pushgateway-gateway"),
     ("emporia-collector", "spiffe://theorg.asyla.org/d06/observability/emporia-collector"),
     ("scrape-proxy", "spiffe://theorg.asyla.org/d06/observability/scrape-proxy"),
+    ("vector", "spiffe://theorg.asyla.org/d06/observability/vector"),
 ]
 HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # d05's `holder-image` first waits for the app's lock (a run of the host certificate's timer holds it

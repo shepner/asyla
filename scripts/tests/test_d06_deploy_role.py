@@ -95,13 +95,16 @@ SPEC = {"host": "d06", "apps_tree": "d06",
 SCRIPT = "~/scripts/d06/apps/observability/observability.sh"
 HOLDERS = {s: f"spiffe://theorg.asyla.org/d06/observability/{s}"
            for s in ("alert-relay", "loki-gateway", "prometheus-write-gateway", "pushgateway-gateway",
-                     "emporia-collector", "scrape-proxy")}   # HOLDERS' order
+                     "emporia-collector", "scrape-proxy", "vector")}   # HOLDERS' order
 IMAGE_ID = "sha256:" + "5" * 64   # the stand-in d06's `image-id` answers with, for each holder
 
 
 def holder_repo(svc: str) -> str:
     """The theOrg repository of a holder's image: the gateways all run loki-gateway's program, each in its
-    own mode (GATEWAYS), and every other holder has an image named after it."""
+    own mode (GATEWAYS), vector its spiffe target (asyla #1935), and every other holder has an image named
+    after it."""
+    if svc == "vector":
+        return "observability-vector-spiffe"
     return "observability-loki-gateway" if svc in {c for c, *_ in GATEWAYS} else f"observability-{svc}"
 
 
@@ -595,16 +598,19 @@ def budget_cases() -> list[bool]:
 
 def holder_cases() -> list[bool]:
     """HOLDERS against the files it repeats: the holder table d05 gets, compose.yml and IDENTITIES."""
-    table = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())["holders"]
-    here = [(h["service"], h["spiffe_id"]) for h in table if (h["host"], h["stack"]) == ("d06", "observability")]
+    table = spiffe_table()
+    here = [(h["service"], h["spiffe_id"]) for h in table["holders"]
+            if (h["host"], h["stack"]) == ("d06", "observability")] if table else []
     compose = STAND_IN_COMPOSE.read_text()   # compose.yml, a placeholder pin made a test-only one
     images = dr.compose_images(dr.HERE / "compose.yml")
     return [
-        check("holders: each with its SPIFFE id as d05's spiffe-roles.json has it",
-              dr.HOLDERS == list(HOLDERS.items()) and set(dr.HOLDERS) <= set(here), repr((dr.HOLDERS, here))),
+        *([check("holders: each with its SPIFFE id as d05's spiffe-roles.json has it",
+                 dr.HOLDERS == list(HOLDERS.items()) and set(dr.HOLDERS) <= set(here), repr((dr.HOLDERS, here)))]
+          if table else []),
         check("holders: every service that signs in by spiffe in compose.yml, no other, and none has an IDENTITIES line",
-              len(dr.HOLDERS) == compose.count("\n      OPENBAO_IDENTITY: spiffe\n")
-              and all("OPENBAO_IDENTITY: spiffe" in service_block(compose, s) for s, _ in dr.HOLDERS)
+              dr.HOLDERS == list(HOLDERS.items())
+              and len(dr.HOLDERS) - len(SECRETSPEC_HOLDERS) == compose.count("\n      OPENBAO_IDENTITY: spiffe\n")
+              and all(signs_in_by_spiffe(s, service_block(compose, s)) for s, _ in dr.HOLDERS)
               and not {s for s, _ in dr.HOLDERS} & {c for c, _, _ in dr.IDENTITIES}),
         check("holders: the services whose theOrg image compose.yml pins by digest are exactly these (a heal goes on "
               "without a pinned image, so nothing else may have one)",
@@ -1063,7 +1069,7 @@ BASIC = "Basic " + base64.b64encode(f"{dr.REGISTRY_USER}:{PULL}".encode()).decod
 BEARER = "stand-in-bearer"
 SOURCE = f"https://{REG}/theOrg/observability"
 NAMES = ("alert-relay", "alertmanager", "blackbox-exporter", "loki", "prometheus",
-         "prometheus-trends", "pushgateway", "docker-state-exporter", "vector")   # those that follow the tag
+         "prometheus-trends", "pushgateway", "docker-state-exporter")   # those that follow the tag
 COLLECTOR = "emporia-collector"   # pinned in compose.yml, for each of HOLDERS here
 PIN_REV = "c" * 40                # a stand-in: the pin's commit, another than REV
 PIN = f"{REG}/theorg/observability-{COLLECTOR}:{PIN_REV}@sha256:{'6' * 64}"   # for what reads no registry
@@ -1167,8 +1173,8 @@ def registry_cases() -> list[bool]:
     rev, printed = read(reg)
     basic_to = [u for u, h in reg.calls if h.get("Authorization", "").startswith("Basic ")]
     bearer_to = {u.split("/v2/")[0] for u, h in reg.calls if h.get("Authorization", "").startswith("Bearer ")}
-    out.append(check("registry: 9 theOrg images, one provenance revision each, all R: R (no config label read)",
-                     rev == REV and f"revision {REV}" in printed and "the 9 pulled theOrg images" in printed,
+    out.append(check("registry: 8 theOrg images, one provenance revision each, all R: R (no config label read)",
+                     rev == REV and f"revision {REV}" in printed and "the 8 pulled theOrg images" in printed,
                      repr((rev, printed))))
     shared = reg.pulled() + reg.pulled()[:1] * 2
     rev2, _ = read(StandInRegistry(good), pulled=shared)
@@ -1223,9 +1229,9 @@ def registry_cases() -> list[bool]:
             ("an image whose two digests name different commits stops", "loki:latest: revisions",
              StandInRegistry(good, more={"loki": [(SOURCE, "b" * 40)]}), {}),
             ("images built from different commits stop", "different commits",
-             StandInRegistry({**good, "vector": [(SOURCE, "b" * 40)]}), {}),
-            ("one image whose attestations disagree stops", "vector:latest: revisions",
-             StandInRegistry({**good, "vector": [(SOURCE, REV), (SOURCE, "b" * 40)]}), {}),
+             StandInRegistry({**good, "alertmanager": [(SOURCE, "b" * 40)]}), {}),
+            ("one image whose attestations disagree stops", "alertmanager:latest: revisions",
+             StandInRegistry({**good, "alertmanager": [(SOURCE, REV), (SOURCE, "b" * 40)]}), {}),
             ("a source that is not theOrg's observability stops", "loki:latest: no theOrg revision",
              StandInRegistry({**good, "loki": [(f"https://{REG}/grafana/loki", REV)]}), {}),
             ("a source with theOrg's path on another host stops", "loki:latest: no theOrg revision",
@@ -1236,8 +1242,8 @@ def registry_cases() -> list[bool]:
              StandInRegistry({**good, "loki": [(SOURCE, "f599ebc5")]}), {}),
             ("a pin the provenance does not name stops", "as their build revision", StandInRegistry(good),
              {"tag": "b" * 40}),
-            ("an image with no registry digest on d06 stops", "vector:latest: no registry digest", StandInRegistry(good),
-             {"missing": "vector"}),
+            ("an image with no registry digest on d06 stops", "alertmanager:latest: no registry digest", StandInRegistry(good),
+             {"missing": "alertmanager"}),
             ("an index whose bytes do not hash to its digest stops", "does not hash to its digest",
              StandInRegistry(good, tamper="loki"), {}),
             ("an answer that is not understood stops", "not understood",
@@ -1269,7 +1275,7 @@ def registry_cases() -> list[bool]:
     r, kw = with_pin(built)
     rev, printed = read(r, **kw)
     out.append(check("pin: built from another commit than the others: R is the others', the pin's commit is printed beside it",
-                     rev == REV and "the 9 pulled theOrg images" in printed
+                     rev == REV and "the 8 pulled theOrg images" in printed
                      and f"observability-{COLLECTOR} is pinned in compose.yml at theOrg observability {PIN_REV}" in printed
                      and "another commit than the others" in printed, repr((rev, printed))))
     out.append(check("pin: its provenance is read, by its own digest",
@@ -1295,7 +1301,7 @@ def registry_cases() -> list[bool]:
             ("a provenance of another repository", f"{named}no theOrg revision",
              with_pin([(f"https://{REG}/grafana/loki", PIN_REV)])),
             ("the others from two commits, the pin not among them", "different commits",
-             with_pin(built, names={**good, "vector": [(SOURCE, "b" * 40)]}))):
+             with_pin(built, names={**good, "alertmanager": [(SOURCE, "b" * 40)]}))):
         out.append(stopped(f"pin: {name} stops, nothing minted", needle, r, **kw))
         out.append(stopped(f"pin: {name}: and says so", "nothing minted", r, **kw))
         out.append(stopped(f"pin: {name}: stops with --installed too", needle, r, **kw, installed=True))
@@ -1508,8 +1514,8 @@ def heal_cases() -> list[bool]:
         out.append(check(f"heal: the collector {name}: the add is skipped and says so; the last line too",
                          g["printed"].count(f"  {COLLECTOR}: skipped, because ") == 1
                          and f"observability-{COLLECTOR} not at its pin: the WARNING above" in g["last"], g["printed"]))
-        out.append(check(f"heal: the collector {name}: R is the others' (9 images), the pin's commit is not asked for",
-                         f"theOrg observability revision {REV} (the provenance of the 9 pulled" in g["printed"]
+        out.append(check(f"heal: the collector {name}: R is the others' (8 images), the pin's commit is not asked for",
+                         f"theOrg observability revision {REV} (the provenance of the 8 pulled" in g["printed"]
                          and not any(PIN_REV in a for a in g["git"]), repr((g["git"], g["printed"]))))
         g = run("--installed", "--revision-only", listed=listed)
         out.append(check(f"heal: the collector {name}: --revision-only --installed prints R, exit 0; the pin's commit, which "
@@ -1548,7 +1554,7 @@ def heal_cases() -> list[bool]:
                      "and d05's add is not skipped",
                      g["rc"] == 0 and not g["warnings"] and g["read"] == {"pin", "sibling"}
                      and g["order"] == ["digests", "digests", "mint", "verify", *holder * n]
-                     and "the provenance of the 10 pulled" in g["printed"]
+                     and "the provenance of the 9 pulled" in g["printed"]
                      and ("merge-base", "--is-ancestor", PIN_REV, dr.MAIN) in g["git"], repr(g)))
     cases = {
         "an older tree, which has only the sibling": (lambda pin, own: [], "d06 does not list it, and"),
@@ -1566,7 +1572,7 @@ def heal_cases() -> list[bool]:
                          and ":latest" not in g["warnings"][0] and g["read"] == {"sibling"}
                          and g["order"] == ["digests", "digests", "mint", "verify", *holder * (n - 1)]
                          and f"  {COLLECTOR}: skipped, " in g["printed"]
-                         and "the provenance of the 10 pulled" in g["printed"]
+                         and "the provenance of the 9 pulled" in g["printed"]
                          and not any(PIN_REV in a for a in g["git"]), repr(g)))
     for name, listed in (("the pin held", None), *((n, c[0]) for n, c in cases.items())):
         for what, needle, kw in (
@@ -2092,20 +2098,22 @@ def vector_logs_cases() -> list[bool]:
     import time
     import urllib.parse
     sh = (dr.HERE / "observability.sh").read_text()
-    funcs = "\n".join(shell_function(sh, n) for n in ("vector_lines", "check_vector_logs"))
+    funcs = "\n".join([*re.findall(r"^SPIFFE_HOLDERS=.*$", sh, re.M), *(shell_function(sh, n) for n in (
+        "vector_lines", "check_vector_logs", "is_heal", "is_holder", "service_failed"))])
     stubs = r'''
-VERIFY_WAIT_S=0
+VERIFY_WAIT_S="${WAIT:-0}"
 info() { echo "[INFO] $*"; }
-sleep() { :; }
+warn() { echo "[WARN] $*" >&2; }
+sleep() { echo sleep >> "$STUB/sleeps"; command sleep 0.2; }
 started_at() { [ "$1" = vector-1 ] && [ -n "${SINCE:-}" ] && echo "$SINCE"; }
-docker() { printf '%s\n' "$*" >> "$STUB/docker"; echo '{"data":{"result":[{"value":[0,"3"]}]}}'; }
+docker() { printf '%s\n' "$*" >> "$STUB/docker"; echo "{\"data\":{\"result\":[{\"value\":[0,\"${STUB_LINES:-3}\"]}]}}"; }
 '''
 
-    def run(since: str) -> tuple[int, str, list[str]]:
+    def run(since: str, **env: str) -> tuple[int, str, list[str]]:
         with tempfile.TemporaryDirectory() as stub:
             p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{funcs}\n{stubs}\ncheck_vector_logs"],
-                         env={"PATH": os.environ["PATH"], "STUB": stub, "SINCE": since},
-                         capture_output=True, text=True, timeout=60)
+                         env={"PATH": os.environ["PATH"], "STUB": stub, "SINCE": since, **env},
+                         capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
             calls = Path(stub, "docker").read_text().splitlines() if Path(stub, "docker").exists() else []
         return p.returncode, p.stdout + p.stderr, [urllib.parse.unquote(c) for c in calls]
 
@@ -2124,6 +2132,114 @@ docker() { printf '%s\n' "$*" >> "$STUB/docker"; echo '{"data":{"result":[{"valu
     out.append(check("vector check: with no start time for vector-1 the window is the last 10 minutes, and it says so",
                      rc == 0 and any("[600s]" in c for c in calls)
                      and "in the last 10 minutes (no start time for vector-1" in so, repr((rc, so, calls))))
+    # No line: verify waits VERIFY_WAIT_S and fails; a heal reads once and only warns (vector is a holder, asyla #1935).
+    since = "%.3f" % (time.time() - 42.5)
+    # WAIT=2 (whole seconds): a second reading always comes before the deadline, whatever the start's fraction.
+    rc, so, calls = run(since, STUB_LINES="0", WAIT="2")
+    out.append(check("vector check: no line from vector-1 fails after waiting, an [ERROR] for vector",
+                     rc == 1 and len(calls) > 1 and "[ERROR] vector: Loki holds '0' lines" in so, repr((rc, so, calls))))
+    rc, so, calls = run(since, STUB_LINES="0", WAIT="1", OBSERVABILITY_HEAL="1")
+    out.append(check("vector check: no line in a heal is one reading and a [WARN], exit 0",
+                     rc == 0 and len(calls) == 1 and "[WARN] vector: Loki holds '0' lines" in so
+                     and "(a heal does not fail for it)" in so, repr((rc, so, calls))))
+    return out
+
+
+def vector_sink_cases() -> list[bool]:
+    """verify's checks of vector-1's sign-in and loki sink (asyla #1935), run offline: observability.sh's own
+    check_vector_signin, vector_sink_state and check_vector_sink in a local bash, docker a stand-in that
+    answers vector-1's start time, its log and its metrics on :9598 (a sample as Vector 0.56 prints it)."""
+    import re
+    sh = (dr.HERE / "observability.sh").read_text()
+    funcs = "\n".join([*re.findall(r"^(?:SPIFFE_HOLDERS|VECTOR_SPIFFE_DIE|VECTOR_REFUSAL|VECTOR_NEEDS)=.*$", sh, re.M),
+                       *(shell_function(sh, n) for n in ("check_vector_signin", "vector_sink_state", "check_vector_sink",
+                                                         "is_heal", "is_holder", "service_failed"))])
+    stubs = r'''
+VECTOR_SINK_WAIT_S="${WAIT:-0}"
+info() { echo "[INFO] $*"; }
+warn() { echo "[WARN] $*" >&2; }
+sleep() { echo sleep >> "$STUB/sleeps"; command sleep 0.2; }
+docker() {
+  printf '%s\n' "$*" >> "$STUB/docker"
+  case "$1" in
+    inspect) [ -n "${STARTED:-}" ] || return 1; echo "$STARTED" ;;
+    logs) printf '%s\n' "${LOGS:-}" ;;
+    exec) [ -n "${METRICS+x}" ] || return 1; printf '%s\n' "$METRICS" ;;
+    *) return 1 ;;
+  esac
+}
+'''
+    started = "2026-12-06T10:00:00.123456789Z"
+
+    def run(fn: str, **env: str) -> tuple[int, str, list[str], int]:
+        with tempfile.TemporaryDirectory() as stub:
+            p = REAL_RUN(["bash", "-c", f"set -euo pipefail\n{funcs}\n{stubs}\n{fn}"],
+                         env={"PATH": os.environ["PATH"], "STUB": stub, **env},
+                         capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            calls = Path(stub, "docker").read_text().splitlines() if Path(stub, "docker").exists() else []
+            sleeps = len(Path(stub, "sleeps").read_text().splitlines()) if Path(stub, "sleeps").exists() else 0
+        return p.returncode, p.stdout + p.stderr, calls, sleeps
+
+    out = []
+    # The sign-in: the die and refusal lines of the log since vector-1's start.
+    ok_log = "vector-entrypoint: the Docker API at tcp://docker-ro-proxy-1:2375/v1.43/containers/json answers, starting Vector"
+    die = "vector-spiffe: no JWT-SVID from the SPIRE agent at /run/spire/agent/public/api.sock (agent down, or no entry)"
+    refusal = "vector-entrypoint: LOKI_TLS=system needs LOKI_ADDRESS (the gateway's host:port)"
+    rc, so, calls, _ = run("check_vector_signin", STARTED=started, LOGS=ok_log)
+    out.append(check("vector sign-in: a log with no die or refusal line since the start passes; only the start time and "
+                     "the log since it are read",
+                     rc == 0 and "[INFO] vector: no sign-in failure" in so
+                     and calls == ["inspect -f {{.State.StartedAt}} vector-1", f"logs --since {started} vector-1"],
+                     repr((rc, so, calls))))
+    for name, line in (("SecretSpec's die line (vector-spiffe: )", die), ("vector-entrypoint's LOKI_TLS refusal", refusal)):
+        rc, so, calls, _ = run("check_vector_signin", STARTED=started, LOGS=f"{ok_log}\n{line}")
+        out.append(check(f"vector sign-in: {name} fails, the line shown", rc == 1
+                         and f"[ERROR] vector: its log since this start has: {line}" in so, repr((rc, so))))
+        rc, so, calls, _ = run("check_vector_signin", STARTED=started, LOGS=line, OBSERVABILITY_HEAL="1")
+        out.append(check(f"vector sign-in: {name} in a heal is a [WARN], exit 0",
+                         rc == 0 and "[WARN] vector: its log since this start has" in so
+                         and "(a heal does not fail for it)" in so, repr((rc, so))))
+    rc, so, calls, _ = run("check_vector_signin", LOGS=die)
+    out.append(check("vector sign-in: no start time for vector-1 fails, and its log is not read",
+                     rc == 1 and "[ERROR] vector: no start time for vector-1" in so and not any(c.startswith("logs ") for c in calls),
+                     repr((rc, so, calls))))
+
+    # The loki sink: Vector's own counters, read from inside vector-1.
+    def sample(name: str, cid: str, value: int, status: str = "") -> str:
+        labels = f'component_id="{cid}",component_kind="sink",component_type="loki",host="d06"'
+        if status:
+            labels += f',status="{status}"'
+        return f"{name}{{{labels}}} {value} 1765015200000"
+    resp, errs = "vector_http_client_responses_total", "vector_component_errors_total"
+    ok = sample(resp, "loki", 12, "204")
+    other = "vector_buffer_events{component_id=\"loki\"} 0\n" + sample(errs, "chronicle", 3)
+    for name, metrics, want in (
+            ("204s alone pass", f"{other}\n{ok}", (0, "[INFO] vector: loki sink has 12 answers 204")),
+            ("an errors series of 0 for loki passes", f"{ok}\n{sample(errs, 'loki', 0)}", (0, "has 12 answers 204")),
+            ("a 401 fails, 204s or not", f"{ok}\n{sample(resp, 'loki', 1, '401')}",
+             (1, "[ERROR] vector: loki sink has 0 errors (vector_component_errors_total) and 1 answers 401 or 403")),
+            ("a 403 fails", sample(resp, "loki", 2, "403"), (1, "and 2 answers 401 or 403 since Vector started")),
+            ("an error of the loki sink fails", f"{ok}\n{sample(errs, 'loki', 4)}",
+             (1, "[ERROR] vector: loki sink has 4 errors (vector_component_errors_total)"))):
+        rc, so, calls, sleeps = run("check_vector_sink", METRICS=metrics)
+        out.append(check(f"vector sink: {name}", (rc, want[1] in so) == (want[0], True) and sleeps == 0
+                         and calls == ["exec vector-1 wget -q -O- -T 10 -t 1 http://127.0.0.1:9598/metrics"],
+                         repr((rc, so, calls))))
+    rc, so, calls, _ = run("check_vector_sink", METRICS=f"{ok}\n{sample(resp, 'loki', 1, '401')}", OBSERVABILITY_HEAL="1")
+    out.append(check("vector sink: a 401 in a heal is a [WARN], exit 0",
+                     rc == 0 and "[WARN] vector: loki sink has" in so and "(a heal does not fail for it)" in so, repr((rc, so))))
+    rc, so, calls, sleeps = run("check_vector_sink", METRICS=other, WAIT="1")
+    out.append(check("vector sink: no answer yet waits VECTOR_SINK_WAIT_S, then only warns",
+                     rc == 0 and sleeps >= 2 and "[WARN] vector: its loki sink has no answer yet" in so, repr((rc, so, sleeps))))
+    rc, so, calls, sleeps = run("check_vector_sink", METRICS=other, WAIT="1", OBSERVABILITY_HEAL="1")
+    out.append(check("vector sink: no answer yet in a heal is one reading, a [WARN]",
+                     rc == 0 and sleeps == 0 and len(calls) == 1 and "[WARN]" in so, repr((rc, so, sleeps))))
+    rc, so, calls, _ = run("check_vector_sink")
+    out.append(check("vector sink: metrics that cannot be read fail",
+                     rc == 1 and "[ERROR] vector: its metrics on 127.0.0.1:9598 could not be read" in so, repr((rc, so))))
+    rc, so, calls, _ = run("check_vector_sink", OBSERVABILITY_HEAL="1")
+    out.append(check("vector sink: metrics that cannot be read in a heal are a [WARN], exit 0",
+                     rc == 0 and "[WARN] vector: its metrics" in so, repr((rc, so))))
     return out
 
 
@@ -2624,14 +2740,45 @@ HOLDER_READS = {
     "alert-relay": (),    # read from its own 127.0.0.1:9111, not Prometheus (check_relay_login, relay_login_cases)
     "prometheus-write-gateway": (),   # as loki-gateway
     "pushgateway-gateway": (),   # as loki-gateway
+    "vector": (),   # read from its own log and :9598 (check_vector_signin, check_vector_sink; vector_sink_cases)
 }
 # Each holder's health check, which asks its /healthz. loki-gateway's is the program's own, which asks it when it
-# signs in by SPIFFE (theOrg loki-gateway/main.go at 40afd21, healthcheck).
+# signs in by SPIFFE (theOrg loki-gateway/main.go at 40afd21, healthcheck). vector has no /healthz: its check is
+# Vector's own metrics, which serve only once SecretSpec has signed in and started Vector (asyla #1935).
 HOLDER_HEALTH = {"emporia-collector": "http://127.0.0.1:9108/healthz'", "scrape-proxy": "http://127.0.0.1:9119/healthz'",
                  "loki-gateway": '["CMD", "/loki-gateway", "healthcheck"]',
                  "alert-relay": "http://127.0.0.1:9101/healthz >/dev/null",
                  "prometheus-write-gateway": '["CMD", "/loki-gateway", "healthcheck"]',
-                 "pushgateway-gateway": '["CMD", "/loki-gateway", "healthcheck"]'}
+                 "pushgateway-gateway": '["CMD", "/loki-gateway", "healthcheck"]',
+                 "vector": "wget -q -O- http://127.0.0.1:9598/metrics >/dev/null"}
+# The holders that sign in through theOrg's SecretSpec entrypoint (vector-secretspec/spiffe-entrypoint.sh at
+# 14476a2c), not by the program's own OPENBAO_IDENTITY: an init reaps for SecretSpec, the profile names the
+# record, and the push password is never in the container's environment (the entrypoint refuses to start then).
+SECRETSPEC_HOLDERS = {"vector": ("init: true", "VECTOR_SECRETSPEC_PROFILE: d06", "LOKI_TLS: system")}
+
+
+def signs_in_by_spiffe(svc: str, block: list[str]) -> bool:
+    """Whether compose service SVC's block signs in by its SPIFFE identity the way that holder does."""
+    if svc in SECRETSPEC_HOLDERS:
+        return (all(ln in block for ln in SECRETSPEC_HOLDERS[svc]) and "OPENBAO_IDENTITY: spiffe" not in block
+                and not any("LOKI_PUSH_PASSWORD" in ln or "TOKEN" in ln for ln in block))
+    return "OPENBAO_IDENTITY: spiffe" in block
+
+
+def spiffe_table() -> dict | None:
+    """d05's holder table (hostid/spiffe-roles.json), or the file D05_SPIFFE_ROLES names (secrets-vault's
+    policies/hubs/spiffe-roles.json, say, before d05's copy has a new holder). None when it lacks a holder of
+    HOLDERS: d05's table and this app change in separate merge requests (asyla #1935), so the caller skips."""
+    import json
+    table = json.loads(Path(os.environ.get("D05_SPIFFE_ROLES")
+                            or REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())
+    have = {(h["host"], h["stack"], h["service"]) for h in table["holders"]}
+    missing = [s for s in HOLDERS if ("d06", "observability", s) not in have]
+    if missing:
+        print(f"skip  d05's spiffe-roles.json has no holder d06/observability/{', '.join(missing)} yet: the cases "
+              "that read it are skipped (merge d05's table first, or set D05_SPIFFE_ROLES to a table that has it)")
+        return None
+    return table
 PROMETHEUS_AT = {9090: "prometheus-1", 9107: "prometheus-trends-1"}   # the container whose start counts too
 
 # do_verify's contacts, stubbed: $EXPECTED are the services, all healthy but those in $BAD, which are in
@@ -2665,7 +2812,8 @@ service_state() {
   elif [[ " $EXPECTED " == *" $1 "* ]]; then echo "running healthy"; else echo missing; fi
 }
 sleep() { echo sleep >> "$STUB/queries"; command sleep 0.2; }
-for f in check_self_probes check_stack_targets check_theorg_rules check_vector_logs check_gateway check_watchdog check_delivery; do
+for f in check_self_probes check_stack_targets check_theorg_rules check_vector_signin check_vector_logs check_vector_sink \
+    check_gateway check_watchdog check_delivery; do
   eval "$f() { echo $f >> \"\$STUB/queries\"; }"
 done
 relay_held() { echo "$RELAY"; }
@@ -2715,13 +2863,14 @@ def spiffe_cases() -> list[bool]:
     blocks = {s: service_block(compose, s) for s in names}
     ref = {s: next(ln.removeprefix("image: ") for ln in b if ln.startswith("image: ")) for s, b in blocks.items()}
     pin = {s: ref[s] for s in holders}
-    spiffe = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())
+    spiffe = spiffe_table()
     readers, replica = shell_words(sh, "VAULT_READERS"), shell_words(sh, "REPLICA_SERVICES")
     out = [
         check("spiffe: SPIFFE_HOLDERS are deploy_role.py's HOLDERS, the services that sign in by spiffe, and each has "
               "its readings here",
               holders == list(HOLDERS) and len(set(holders)) == len(holders)
-              and set(holders) == {s for s, b in blocks.items() if "OPENBAO_IDENTITY: spiffe" in b} == set(HOLDER_READS),
+              and set(holders) == {s for s, b in blocks.items() if signs_in_by_spiffe(s, b)} == set(HOLDER_READS)
+              == {s for s, b in blocks.items() if any(ln.startswith("OPENBAO_SPIFFE_ROLE: ") for ln in b)},
               repr(holders)),
         check("spiffe: no service depends on a holder",
               [(s, h) for s, b in blocks.items() for h in holders if s != h and any(ln in (f"{h}:", f"- {h}") for ln in b)] == []),
@@ -2740,7 +2889,10 @@ def spiffe_cases() -> list[bool]:
     files = {p.name: p.read_text() for p in dr.HERE.iterdir() if p.is_file()}
     for svc, block in ((s, blocks[s]) for s in holders):
         m = re.fullmatch(re.escape(f"{registry}/theorg/{holder_repo(svc)}") + r":([0-9a-f]{40})@(sha256:[0-9a-f]{64})", pin[svc])
-        rows = [h for h in spiffe["holders"] if (h["host"], h["stack"], h["service"]) == ("d06", "observability", svc)]
+        rows = [h for h in spiffe["holders"] if (h["host"], h["stack"], h["service"]) == ("d06", "observability", svc)
+                ] if spiffe else []
+        role = [ln.removeprefix("OPENBAO_SPIFFE_ROLE: ") for ln in block if ln.startswith("OPENBAO_SPIFFE_ROLE: ")]
+        health = [ln for ln in block if ln.startswith("test: ")]
         out += [
             check(f"spiffe: {svc}'s image is pinned, repo:<40-hex commit>@sha256:<64 hex>", bool(m), pin[svc]),
             # Holders may be pinned at one commit, each with a digest of its own; holders of one repository (the
@@ -2750,16 +2902,20 @@ def spiffe_cases() -> list[bool]:
                   == {"compose.yml": sum(r == pin[svc] for r in pin.values())}
                   and {n: c for n, t in files.items() if (c := hex_count(t, m[1]))}
                   == {"compose.yml": sum(f":{m[1]}@" in r for r in pin.values())}),
-            check(f"spiffe: {svc} signs in by spiffe with its own role in spiffe-roles.json, and has no wrapped token",
-                  "OPENBAO_IDENTITY: spiffe" in block and len(rows) == 1
-                  and f"OPENBAO_SPIFFE_ROLE: {rows[0]['role']}" in block and rows[0]["role"] in spiffe["roles"]["spiffe"]
-                  and not any("WRAPPED_TOKEN" in ln for ln in block), repr((block, rows))),
+            check(f"spiffe: {svc} signs in by spiffe with one role, and has no wrapped token",
+                  signs_in_by_spiffe(svc, block) and len(role) == 1
+                  and not any("WRAPPED_TOKEN" in ln for ln in block), repr(block)),
             check(f"spiffe: {svc} mounts the socket directory read-only", f"- {vol}:/run/spire/agent/public:ro" in block,
                   repr(block)),
-            check(f"spiffe: {svc}'s health check asks /healthz",
-                  [HOLDER_HEALTH[svc] in ln for ln in block if ln.startswith("test: ")] == [True]
-                  and not any("/metrics" in ln for ln in block), repr(block)),
+            # vector's /metrics is its health check (HOLDER_HEALTH); every other holder's asks its /healthz.
+            check(f"spiffe: {svc}'s health check is its own ({'Vector metrics' if svc in SECRETSPEC_HOLDERS else '/healthz'})",
+                  [HOLDER_HEALTH[svc] in ln for ln in health] == [True]
+                  and (svc in SECRETSPEC_HOLDERS or not any("/metrics" in ln for ln in block)), repr(block)),
         ]
+        if spiffe:
+            out.append(check(f"spiffe: {svc}'s role is its own in spiffe-roles.json",
+                             len(rows) == 1 and role == [rows[0]["role"]] and rows[0]["role"] in spiffe["roles"]["spiffe"],
+                             repr((role, rows))))
     apps = [a["name"] for a in bh.load_spec("d06")["app"]]
     out.append(check("spiffe: d06/host.toml has workload-identity-agent before observability",
                      apps.index("workload-identity-agent") < apps.index("observability"), repr(apps)))
@@ -2838,7 +2994,7 @@ def spiffe_cases() -> list[bool]:
     out.append(check("spiffe digests: each repo:tag@sha256 gives its repository's digest, not another repository's; a "
                      "latest one its own; an absent one -; no pull",
                      rc == 0 and all(f"{r} {r.split('@')[1]}" in lines for r in pin.values())
-                     and f"{loki} {lokis}" in lines and f"{real['vector']} -" in lines
+                     and f"{loki} {lokis}" in lines and f"{real['alertmanager']} -" in lines
                      and len(lines) == len(set(real.values())) and not any("pull" in c for c in calls), repr((rc, so, se))))
 
     # image-id: one line, or exit 1 (never 2, an older script's answer) with a line on stderr.
@@ -3000,7 +3156,8 @@ def spiffe_cases() -> list[bool]:
                          and all(f"[INFO] {s}: runs the image compose.yml names, {pin[s]}\n" in so for s in holders)
                          and f"services running and healthy: {' '.join(holders)} loki\n" in so
                          and queries == ["check_self_probes", "check_stack_targets", "check_theorg_rules",
-                                         "check_vector_logs", "check_gateway", "check_watchdog", "check_delivery",
+                                         "check_vector_signin", "check_vector_logs", "check_vector_sink",
+                                         "check_gateway", "check_watchdog", "check_delivery",
                                          *queried.values()], repr((rc, so, se, queries))))
     for svc, label, bad in ((s, label, b) for s in holders for label, _, bads, *_ in HOLDER_READS[s] for b in bads):
         name, got = f"{svc}'s {label} {bad or '(no series)'}", reading(svc, **{label: bad})
@@ -3179,6 +3336,7 @@ results = [
     *relay_records_cases(),
     *alert_test_cases(),
     *vector_logs_cases(),
+    *vector_sink_cases(),
     *data_dirs_cases(),
     *gateway_check_cases(),
     *service_state_cases(),
