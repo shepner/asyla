@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import io
 import json
 import os
@@ -598,15 +599,15 @@ def budget_cases() -> list[bool]:
 
 def holder_cases() -> list[bool]:
     """HOLDERS against the files it repeats: the holder table d05 gets, compose.yml and IDENTITIES."""
-    table = spiffe_table()
-    here = [(h["service"], h["spiffe_id"]) for h in table["holders"]
-            if (h["host"], h["stack"]) == ("d06", "observability")] if table else []
+    table, skipped = spiffe_table()
+    here = [(h["service"], h["spiffe_id"]) for h in table["holders"] if (h["host"], h["stack"]) == ("d06", "observability")]
     compose = STAND_IN_COMPOSE.read_text()   # compose.yml, a placeholder pin made a test-only one
     images = dr.compose_images(dr.HERE / "compose.yml")
     return [
-        *([check("holders: each with its SPIFFE id as d05's spiffe-roles.json has it",
-                 dr.HOLDERS == list(HOLDERS.items()) and set(dr.HOLDERS) <= set(here), repr((dr.HOLDERS, here)))]
-          if table else []),
+        check("holders: each with its SPIFFE id as d05's spiffe-roles.json has it"
+              + (f" (but {', '.join(sorted(skipped))}, skipped)" if skipped else ""),
+              dr.HOLDERS == list(HOLDERS.items())
+              and {(s, i) for s, i in dr.HOLDERS if s not in skipped} <= set(here), repr((dr.HOLDERS, here))),
         check("holders: every service that signs in by spiffe in compose.yml, no other, and none has an IDENTITIES line",
               dr.HOLDERS == list(HOLDERS.items())
               and len(dr.HOLDERS) - len(SECRETSPEC_HOLDERS) == compose.count("\n      OPENBAO_IDENTITY: spiffe\n")
@@ -2152,17 +2153,23 @@ def vector_sink_cases() -> list[bool]:
     import re
     sh = (dr.HERE / "observability.sh").read_text()
     funcs = "\n".join([*re.findall(r"^(?:SPIFFE_HOLDERS|VECTOR_SPIFFE_DIE|VECTOR_REFUSAL|VECTOR_NEEDS)=.*$", sh, re.M),
-                       *(shell_function(sh, n) for n in ("check_vector_signin", "vector_sink_state", "check_vector_sink",
-                                                         "is_heal", "is_holder", "service_failed"))])
+                       *(shell_function(sh, n) for n in ("check_vector_signin", "vector_bad_line", "vector_sink_state",
+                                                         "check_vector_sink", "service_state", "is_heal", "is_holder",
+                                                         "service_failed"))])
     stubs = r'''
 VECTOR_SINK_WAIT_S="${WAIT:-0}"
+VECTOR_SIGNIN_WAIT_S="${SIGNIN_WAIT:-0}"
 info() { echo "[INFO] $*"; }
 warn() { echo "[WARN] $*" >&2; }
 sleep() { echo sleep >> "$STUB/sleeps"; command sleep 0.2; }
 docker() {
   printf '%s\n' "$*" >> "$STUB/docker"
   case "$1" in
-    inspect) [ -n "${STARTED:-}" ] || return 1; echo "$STARTED" ;;
+    inspect)
+      case "$*" in
+        *State.Status*) [ "${STATE-running healthy}" != missing ] || return 1; echo "${STATE-running healthy}" ;;
+        *) [ -n "${STARTED:-}" ] || return 1; echo "$STARTED" ;;
+      esac ;;
     logs) printf '%s\n' "${LOGS:-}" ;;
     exec) [ -n "${METRICS+x}" ] || return 1; printf '%s\n' "$METRICS" ;;
     *) return 1 ;;
@@ -2186,11 +2193,32 @@ docker() {
     die = "vector-spiffe: no JWT-SVID from the SPIRE agent at /run/spire/agent/public/api.sock (agent down, or no entry)"
     refusal = "vector-entrypoint: LOKI_TLS=system needs LOKI_ADDRESS (the gateway's host:port)"
     rc, so, calls, _ = run("check_vector_signin", STARTED=started, LOGS=ok_log)
-    out.append(check("vector sign-in: a log with no die or refusal line since the start passes; only the start time and "
-                     "the log since it are read",
-                     rc == 0 and "[INFO] vector: no sign-in failure" in so
-                     and calls == ["inspect -f {{.State.StartedAt}} vector-1", f"logs --since {started} vector-1"],
+    out.append(check("vector sign-in: running and healthy with no die or refusal line since the start passes; only its "
+                     "state, the start time and the log since it are read",
+                     rc == 0 and "[INFO] vector: running and healthy; no sign-in failure" in so
+                     and len(calls) == 3 and calls[0].startswith("inspect -f {{.State.Status}} ") and calls[0].endswith(" vector-1")
+                     and calls[1:] == ["inspect -f {{.State.StartedAt}} vector-1", f"logs --since {started} vector-1"],
                      repr((rc, so, calls))))
+    # SecretSpec failing after the entrypoint ran it prints neither line: vector-1 restarts and is never healthy.
+    for state in ("restarting none", "running starting", "running unhealthy", "exited none"):
+        rc, so, calls, sleeps = run("check_vector_signin", STARTED=started, LOGS=ok_log, STATE=state, SIGNIN_WAIT="1")
+        out.append(check(f"vector sign-in: '{state}' with no die line fails within VECTOR_SIGNIN_WAIT_S (not after "
+                         "check_vector_logs' wait), the state named and docker logs vector-1 pointed at",
+                         rc == 1 and f"[ERROR] vector: vector-1 is '{state}', not running and healthy; it needs" in so
+                         and "(docker logs vector-1)" in so and ok_log not in so and 1 <= sleeps <= 15, repr((rc, so, sleeps))))
+    rc, so, calls, sleeps = run("check_vector_signin", STARTED=started, LOGS=f"{ok_log}\n{die}", STATE="restarting none")
+    out.append(check("vector sign-in: not healthy with a die line shows that line, and only it",
+                     rc == 1 and f"[ERROR] vector: vector-1 is 'restarting none', not running and healthy; its log since "
+                     f"this start has: {die}; it needs" in so and ok_log not in so and sleeps == 0, repr((rc, so))))
+    rc, so, calls, sleeps = run("check_vector_signin", STATE="missing")
+    out.append(check("vector sign-in: no vector-1 fails as 'missing', and no log is read",
+                     rc == 1 and "[ERROR] vector: vector-1 is 'missing', not running and healthy; it needs" in so
+                     and not any(c.startswith("logs ") for c in calls), repr((rc, so, calls))))
+    rc, so, calls, sleeps = run("check_vector_signin", STARTED=started, LOGS=ok_log, STATE="restarting none",
+                                SIGNIN_WAIT="30", OBSERVABILITY_HEAL="1")
+    out.append(check("vector sign-in: not healthy in a heal is one reading, a [WARN], exit 0",
+                     rc == 0 and sleeps == 0 and "[WARN] vector: vector-1 is 'restarting none'" in so
+                     and "(a heal does not fail for it)" in so, repr((rc, so, sleeps))))
     for name, line in (("SecretSpec's die line (vector-spiffe: )", die), ("vector-entrypoint's LOKI_TLS refusal", refusal)):
         rc, so, calls, _ = run("check_vector_signin", STARTED=started, LOGS=f"{ok_log}\n{line}")
         out.append(check(f"vector sign-in: {name} fails, the line shown", rc == 1
@@ -2765,20 +2793,27 @@ def signs_in_by_spiffe(svc: str, block: list[str]) -> bool:
     return "OPENBAO_IDENTITY: spiffe" in block
 
 
-def spiffe_table() -> dict | None:
+# The holders whose row d05's table may still lack, each with the merge request that adds it: d05's table and this
+# app change in separate merge requests (asyla #1935). Only their own table checks are skipped; any other holder
+# missing from the table fails. Remove an entry once that merge request is on master.
+PENDING_ROWS = {"vector": "asyla-hosts !29"}
+
+
+@functools.lru_cache(maxsize=None)
+def spiffe_table() -> tuple[dict, frozenset]:
     """d05's holder table (hostid/spiffe-roles.json), or the file D05_SPIFFE_ROLES names (secrets-vault's
-    policies/hubs/spiffe-roles.json, say, before d05's copy has a new holder). None when it lacks a holder of
-    HOLDERS: d05's table and this app change in separate merge requests (asyla #1935), so the caller skips."""
+    policies/hubs/spiffe-roles.json, say, before d05's copy has a new holder), and the holders of PENDING_ROWS
+    that it lacks, whose table checks the callers skip (one skip line each)."""
     import json
     table = json.loads(Path(os.environ.get("D05_SPIFFE_ROLES")
                             or REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())
     have = {(h["host"], h["stack"], h["service"]) for h in table["holders"]}
-    missing = [s for s in HOLDERS if ("d06", "observability", s) not in have]
-    if missing:
-        print(f"skip  d05's spiffe-roles.json has no holder d06/observability/{', '.join(missing)} yet: the cases "
-              "that read it are skipped (merge d05's table first, or set D05_SPIFFE_ROLES to a table that has it)")
-        return None
-    return table
+    skipped = frozenset(s for s in HOLDERS if s in PENDING_ROWS and ("d06", "observability", s) not in have)
+    for s in sorted(skipped):
+        print(f"skip  d05's spiffe-roles.json has no holder d06/observability/{s} yet ({PENDING_ROWS[s]} adds it): "
+              f"{s}'s cases that read it are skipped (merge {PENDING_ROWS[s]} first, or set D05_SPIFFE_ROLES to a "
+              "table that has it)")
+    return table, skipped
 PROMETHEUS_AT = {9090: "prometheus-1", 9107: "prometheus-trends-1"}   # the container whose start counts too
 
 # do_verify's contacts, stubbed: $EXPECTED are the services, all healthy but those in $BAD, which are in
@@ -2863,7 +2898,7 @@ def spiffe_cases() -> list[bool]:
     blocks = {s: service_block(compose, s) for s in names}
     ref = {s: next(ln.removeprefix("image: ") for ln in b if ln.startswith("image: ")) for s, b in blocks.items()}
     pin = {s: ref[s] for s in holders}
-    spiffe = spiffe_table()
+    spiffe, skipped = spiffe_table()
     readers, replica = shell_words(sh, "VAULT_READERS"), shell_words(sh, "REPLICA_SERVICES")
     out = [
         check("spiffe: SPIFFE_HOLDERS are deploy_role.py's HOLDERS, the services that sign in by spiffe, and each has "
@@ -2889,8 +2924,7 @@ def spiffe_cases() -> list[bool]:
     files = {p.name: p.read_text() for p in dr.HERE.iterdir() if p.is_file()}
     for svc, block in ((s, blocks[s]) for s in holders):
         m = re.fullmatch(re.escape(f"{registry}/theorg/{holder_repo(svc)}") + r":([0-9a-f]{40})@(sha256:[0-9a-f]{64})", pin[svc])
-        rows = [h for h in spiffe["holders"] if (h["host"], h["stack"], h["service"]) == ("d06", "observability", svc)
-                ] if spiffe else []
+        rows = [h for h in spiffe["holders"] if (h["host"], h["stack"], h["service"]) == ("d06", "observability", svc)]
         role = [ln.removeprefix("OPENBAO_SPIFFE_ROLE: ") for ln in block if ln.startswith("OPENBAO_SPIFFE_ROLE: ")]
         health = [ln for ln in block if ln.startswith("test: ")]
         out += [
@@ -2912,7 +2946,7 @@ def spiffe_cases() -> list[bool]:
                   [HOLDER_HEALTH[svc] in ln for ln in health] == [True]
                   and (svc in SECRETSPEC_HOLDERS or not any("/metrics" in ln for ln in block)), repr(block)),
         ]
-        if spiffe:
+        if svc not in skipped:
             out.append(check(f"spiffe: {svc}'s role is its own in spiffe-roles.json",
                              len(rows) == 1 and role == [rows[0]["role"]] and rows[0]["role"] in spiffe["roles"]["spiffe"],
                              repr((role, rows))))

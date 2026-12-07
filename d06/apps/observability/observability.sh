@@ -1240,7 +1240,7 @@ check_vector_logs() {
     fi
     got="$(vector_lines "$range" 2>/dev/null)" || got=""
     if [[ "$got" =~ ^[1-9][0-9]*$ ]]; then
-      info "vector: $got lines in Loki from this stack's containers $window (forwarder vector-observability, pushed through loki-gateway, read from vector-1 at loki:3100)"
+      info "vector: $got lines in Loki from this stack's containers $window with forwarder=\"vector-observability\" (read from vector-1 at loki:3100)"
       return 0
     fi
     if { is_heal && is_holder vector; } || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
@@ -1255,27 +1255,53 @@ VECTOR_SPIFFE_DIE="vector-spiffe: "
 VECTOR_REFUSAL="vector-entrypoint: LOKI_TLS"
 VECTOR_NEEDS="it needs d06's SPIRE agent (d06/apps/workload-identity-agent), d05's SPIRE server and OpenBao, its image id on d05's list (deploy_role.py), and the Loki account vector-observability on loki-gateway; its log has the reason"
 
-# Fails when vector-1's log since its last start has a die or refusal line (asyla #1935, as
-# communications.sh check_vector): its sign-in to OpenBao or its gateway settings failed. Only the
-# last such line is shown, cut to 300 characters. A restart that then worked starts a new log
-# window, so a healed vector-1 passes.
+# The last die or refusal line in vector-1's log since its start $1, cut to 300 characters; empty
+# when there is none. Fails when the log cannot be read.
+vector_bad_line() {
+  local logs
+  logs="$(docker logs --since "$1" vector-1 2>&1 < /dev/null)" || return 1
+  grep -E "^(${VECTOR_SPIFFE_DIE}|${VECTOR_REFUSAL})" <<< "$logs" | tail -n 1 | cut -c 1-300 || true
+}
+
+# Fails unless vector-1 is running and healthy within VECTOR_SIGNIN_WAIT_S (one reading in a heal)
+# and its log since its last start has no die or refusal line (asyla #1935, as communications.sh
+# check_vector). Its health check reads Vector's own metrics, which serve only once SecretSpec has
+# read the password and started Vector: so a SecretSpec that failed after the entrypoint ran it
+# (OpenBao refused the login, the policy denies, no record), which prints neither line, fails here
+# too, and not after check_vector_logs' wait. Of the log only the last die or refusal line is shown
+# (fixed text, no value), cut to 300 characters; SecretSpec's own errors are not matched (its format
+# is the upstream binary's, not theOrg's), so the message points at `docker logs vector-1`. A
+# restart that then worked starts a new log window, so a healed vector-1 passes.
+VECTOR_SIGNIN_WAIT_S="${OBSERVABILITY_VECTOR_SIGNIN_WAIT_S:-90}"
 check_vector_signin() {
-  local started logs bad
+  local deadline state started bad
+  deadline=$(( $(date +%s) + VECTOR_SIGNIN_WAIT_S ))
+  while :; do
+    state="$(service_state vector)"
+    [ "$state" != "running healthy" ] || break
+    if { is_heal && is_holder vector; } || [ "$(date +%s)" -ge "$deadline" ]; then
+      started="$(docker inspect -f '{{.State.StartedAt}}' vector-1 < /dev/null 2>/dev/null)" || started=""
+      bad=""
+      if [ -n "$started" ]; then bad="$(vector_bad_line "$started" 2>/dev/null)" || bad=""; fi
+      service_failed vector "vector-1 is '$state', not running and healthy${bad:+; its log since this start has: $bad}; $VECTOR_NEEDS (docker logs vector-1)"
+      return
+    fi
+    sleep 5
+  done
   started="$(docker inspect -f '{{.State.StartedAt}}' vector-1 < /dev/null 2>/dev/null)" || started=""
   if [ -z "$started" ]; then
     service_failed vector "no start time for vector-1, so its log could not be read"
     return
   fi
-  logs="$(docker logs --since "$started" vector-1 2>&1 < /dev/null)" || {
+  bad="$(vector_bad_line "$started")" || {
     service_failed vector "docker logs of vector-1 failed"
     return
   }
-  bad="$(grep -E "^(${VECTOR_SPIFFE_DIE}|${VECTOR_REFUSAL})" <<< "$logs" | tail -n 1 | cut -c 1-300)" || bad=""
   if [ -n "$bad" ]; then
     service_failed vector "its log since this start has: $bad; $VECTOR_NEEDS"
     return
   fi
-  info "vector: no sign-in failure or refusal in vector-1's log since $started"
+  info "vector: running and healthy; no sign-in failure or refusal in vector-1's log since $started"
 }
 
 # The state of vector-1's loki sink, from Vector's own metrics on :9598 read with vector-1's wget:

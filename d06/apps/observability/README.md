@@ -472,9 +472,12 @@ by digest in `compose.yml` like the other holders. Order, each step done before 
 3. The operator saves Gitea's theOrg keep pattern with 14476a2c ([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4).
 4. Merge this, install the scripts on d05 and d06, and [deploy](#deploy) with `deploy_role.py`; its `verify` has to pass.
 
-`verify` checks, in order: `check_vector_signin` (no `vector-spiffe: ` or `vector-entrypoint: LOKI_TLS` line in vector-1's
-log since it started), then `check_vector_logs` (lines labelled `forwarder="vector-observability"` in Loki) and
-`check_vector_sink` (the loki sink's answers on `:9598`: no 401, 403 or error, 204s present).
+`verify` checks, in order: `check_vector_signin` (vector-1 running and healthy within 90 s, one reading in a heal, so a
+SecretSpec that failed to read the password fails here; then no `vector-spiffe: ` or `vector-entrypoint: LOKI_TLS` line
+in vector-1's log since it started), then `check_vector_logs` (lines labelled `forwarder="vector-observability"` in Loki)
+and `check_vector_sink` (the loki sink's answers on `:9598`: no 401, 403 or error, 204s present). `check_vector_sink` reads
+Vector's counters since vector-1 started, so after one batch that was not retried (an error, a 401 or a 403) verify keeps
+failing until the cause is fixed and `docker restart vector-1` clears the counters.
 
 Risks: vector-1 starts Vector only after SPIRE and OpenBao answer; until then it ships nothing and verify's vector probes
 (and the `vector-1` wgets in other checks) fail. A wrong or missing account loses lines: Vector 0.56's loki sink drops a
@@ -1115,12 +1118,15 @@ was built from the commit in the tag, and prints that commit, so a pin that stay
 | loki-gateway | `theorg/observability-loki-gateway` | `loki-gateway Dockerfile.loki-gateway` |
 | prometheus-write-gateway | `theorg/observability-loki-gateway` | `loki-gateway Dockerfile.loki-gateway` |
 | pushgateway-gateway | `theorg/observability-loki-gateway` | `loki-gateway Dockerfile.loki-gateway` |
+| vector | `theorg/observability-vector-spiffe` | `Dockerfile.vector vector-secretspec vector-entrypoint.sh vector.toml vector-docker-logs.toml vector-docker-logs-loki.toml vector-docker-logs-gateway.toml vector-ollama-log.toml` |
 
 The three gateways run one image at one pin (asyla #1848). So a new pin moves all three together: step 3 puts the reference at each
 of them, and a new `latest` moves none of them. `deploy_role.py` takes one pin that several services name as one, and it compares whole
 references (repository, tag and digest), so a service of the same repository at `latest` (after a back-out) is not mixed up with the
 pin: when a heal goes on without the pin, it still checks the image at `latest`.
 
+vector's `PATHS` are what theOrg's `Dockerfile.vector` copies into its `spiffe` target (at 14476a2c): the Vector stage's
+configs and entrypoint, and `vector-secretspec` (SecretSpec's profile and config, `spiffe-entrypoint.sh`).
 alert-relay's `PATHS` are what theOrg's `Dockerfile.alert-relay` copies (at 3572ad8). Its pin is the merge of observability PR 403;
 that image is an OCI index whose provenance names 3572ad8. `deploy_role.py` refuses a pin whose commit or digest is zeros, the
 placeholder that a change may carry before theOrg has published the image: a deploy and a heal stop then, with nothing minted.
