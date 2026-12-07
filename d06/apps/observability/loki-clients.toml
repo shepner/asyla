@@ -12,8 +12,9 @@
 #
 # The accounts are in name order, the order theOrg's `loki_clients.py gateway-accounts` prints. None
 # has a `container` key: asyla never runs theOrg's check-senders. One sender runs on d06 since theOrg
-# #1892, communications-vector-1 (vector-communications), signed in by its SPIFFE identity; the
-# others are off the host.
+# #1892, communications-vector-1 (vector-communications), signed in by its SPIFFE identity; a
+# second, observability's own vector-1 (vector-observability), is planned (asyla #1935); the others
+# are off the host.
 #
 # Adding one, in this order:
 # 1. its record in the policy `observability-d06-loki-gateway` (secrets-vault policies/hubs.toml),
@@ -76,6 +77,14 @@ scope = ["push"]
 
 # memory-system's Vector on the Mini (T3/T4; theorg #1270, #1271).
 [clients.vector-memory-system]
+scope = ["push"]
+
+# d06 observability's own Vector, container vector-1 (asyla #1935): it will push through
+# https://loki.asyla.org with this account, signed in to OpenBao by its SPIFFE identity
+# (spiffe-observability-vector; secrets-vault 9e401e41 (#97), applied by vault-auth run 34463, policy
+# observability-d06-vector, which reads this record alone). Until the switch (a later MR) vector-1
+# still pushes to loki:3100 with no account.
+[clients.vector-observability]
 scope = ["push"]
 
 # reporting's Vector on the Mini (T3/T4; theorg #1270, #1271).

@@ -1940,8 +1940,8 @@ def gateway_cases() -> list[bool]:
               repr((tvars, app[:1]))),
         check("gateway: compose.yml prometheus has no remote-write receiver flag",
               bool(prom) and not any("remote-write" in ln for ln in prom), repr(prom)),
-        check("gateway: loki-clients.toml has the 15 accounts, in name order",
-              len(names) == 15 and names == sorted(names), repr(names)),
+        check("gateway: loki-clients.toml has the 16 accounts, in name order",
+              len(names) == 16 and names == sorted(names), repr(names)),
         check("gateway: LOKI_GATEWAY_ACCOUNTS is written once, every account of loki-clients.toml with its one scope "
               "(one it lacks is refused; one whose record the vault lacks stops the gateway)",
               accounts == [",".join(f"{n}:{clients[n]['scope'][0]}" for n in names)]
