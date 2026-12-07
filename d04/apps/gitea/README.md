@@ -198,8 +198,9 @@ ssh d04 'docker exec -u git gitea gitea admin user generate-access-token -u shep
 
 It prints an admin token once (`GET /api/v1/admin/users` → 200 with it). Keep it out of files and
 logs; use it for the repair, then revoke it with itself:
-`curl -fsS -X DELETE -H "Authorization: token <token>" https://gitea.asyla.org/api/v1/token/break-glass-<date>`
-(204; the token then gets 401). The CLI has no revoke; the web UI (Settings → Applications) also works.
+`curl -fsS -X DELETE -H "Authorization: token <token>" https://gitea.asyla.org/api/v1/token`
+(204; the token then gets 401). Gitea 1.27.3's route is `DELETE /api/v1/token`: it deletes the token
+that authenticates the call, with no name in the path (`routers/api/v1/api.go`, `token.DeleteCurrentToken`). The CLI has no revoke; the web UI (Settings → Applications) also works.
 
 **3. Web sign-in, while the password form is on** (today's d04 config):
 
@@ -291,6 +292,43 @@ A token without it demotes the account. The way back is break-glass, above.
 `invalid_request` "Missing parameter: code_challenge_method".
 
 Offline test: `scripts/tests/test_gitea_oidc.sh`.
+
+## Retire the local password
+
+Once `shepner` signs in through Keycloak, its local password is only an attack surface. Gitea
+1.27.3 cannot clear it through the admin API: `PATCH /api/v1/admin/users/{name}` ignores an empty
+`password` and a `source_id` of 0 (`routers/api/v1/admin/user.go`, `optional.FromNonDefault`). So
+`local-password-retire` sets it to an unrecoverable random value instead: 48 bytes from d04's
+`/dev/urandom`, held in a shell variable, never stored or shown. It mints a short-lived
+`write:admin` token for the site admin with the gitea CLI, sends the PATCH with
+`must_change_password` false (an omitted field is left as it was; a must-change-password user gets
+403 on every API call), re-reads the user, and deletes the token with itself
+(`DELETE /api/v1/token`), on failure too. The token and the password are never in an argv: curl's
+whole config, header and body, goes on its stdin (`curl -K -`) from bash's builtin `printf`. It
+refuses, changing nothing, when the user has no link (`external_login_user`) to the active OAuth2
+source `keycloak`. The Keycloak link, login source 0 and the admin flag stay as they were.
+
+From `~/local/asyla`:
+
+```bash
+projects/asyla-hosts/scripts/app_switch.sh d04 gitea local-password-plan     # read-only report
+projects/asyla-hosts/scripts/app_switch.sh d04 gitea local-password-retire   # the change
+```
+
+Undo, with a value the operator supplies (stdin's first line; never in an argv):
+
+```bash
+python3 core/tools/credentials.py exec GITEA_LOCAL_PASSWORD -- projects/asyla-hosts/scripts/app_switch.sh d04 gitea local-password-set GITEA_LOCAL_PASSWORD
+```
+
+Afterwards, access tokens used as basic auth and SSH keys keep working; 2FA and WebAuthn stay.
+Remember-me sessions end (Gitea deletes them on a password change).
+
+Break-glass (above) still works. But its CLI reset, `change-password ... --must-change-password`,
+makes every API call by that user, its tokens included, get 403 until the password is changed on the
+web. So the undo uses `local-password-set`, which sends `must_change_password` false.
+
+Offline test: `scripts/tests/test_gitea_local_pw.sh`.
 
 ## Usage
 

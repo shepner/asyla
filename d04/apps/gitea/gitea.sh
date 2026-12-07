@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gitea on d04 (copied from d03/apps/gitea at the move; verify differs). Usage: gitea.sh [switch ...] e.g. backup|restore|update|refresh|up|down|restart|verify|cron-config|oidc-plan|oidc-apply|logs
+# Gitea on d04 (copied from d03/apps/gitea at the move; verify differs). Usage: gitea.sh [switch ...] e.g. backup|restore|update|refresh|up|down|restart|verify|cron-config|oidc-plan|oidc-apply|local-password-plan|local-password-retire|local-password-set|logs
 # Switches can be combined (e.g. down backup up). Run from anywhere; loads ~/scripts/docker/common.env.
 # Data under /mnt/docker/Gitea; backup mirrors it to /mnt/nas/data1/docker/Gitea/mirror (Gitea briefly stopped).
 
@@ -747,6 +747,243 @@ do_oidc() {
   gitea_cli admin auth list | sed 's/^/         /'
 }
 
+# Retire a user's local password (asyla #1988; README "Retire the local password"): sign-in through
+# the Keycloak source only. Gitea 1.27.3 cannot clear a password: the CLI's change-password requires
+# one (cmd/admin_user_change_password.go), the admin API skips an empty one (optional.FromNonDefault,
+# routers/api/v1/admin/user.go:198), and an OAuth2 source still checks the stored one
+# (services/auth/source/oauth2/source_authenticate.go). prohibit_login would block SSO too. So
+# local-password-retire sets an unrecoverable random value, made here and never stored or shown.
+#
+# No value is in any argv, output, file or log, on d04 or elsewhere (d04's /proc has no hidepid):
+# - the admin credential is a short-lived write:admin token for $LPW_ADMIN, minted by the gitea CLI
+#   in the container and read from its stdout into a shell variable (`--raw`); the API calls go to
+#   Gitea's own listener from inside the container, with curl's whole config (token header, JSON
+#   body) on its stdin (`curl -K -`), written by bash's printf builtin;
+# - the API is PATCH /api/v1/admin/users/{name} (EditUserOption: source_id, login_name, password,
+#   must_change_password; modules/structs/admin_user.go:41-55). must_change_password is sent as
+#   false: when omitted it is left as it was (optional.FromPtr, admin/user.go:199;
+#   services/user/update.go:232-234). source_id 0 changes nothing (FromNonDefault, :196);
+# - the token then deletes itself: DELETE /api/v1/token (routers/api/v1/api.go:1040-1042,
+#   token/token.go:55-77; reqToken only, no scope, no basic auth). It is checked gone in
+#   access_token. The CLI has no revoke, and no DB write is used (operator, asyla #645).
+# - the SQL is an argv (sqlite3 -readonly) and holds only names checked against LPW_NAME_RE.
+# After a retire, the user's access tokens still authenticate (services/auth/basic.go:89-107, OAuth2
+# token header likewise), SSH keys are untouched, and only remember-me sessions end
+# (services/user/update.go:243-244). local-password-set is the undo: the new password is stdin's
+# first line (scripts/app_switch.sh d04 gitea local-password-set GITEA_LOCAL_PASSWORD).
+# The user is fixed here, reviewed in git: no switch takes a user ARG.
+LPW_USER="shepner"     # the account whose local password is retired or set
+LPW_ADMIN="shepner"    # the site admin whose short-lived token makes the API calls
+LPW_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$'
+LPW_API="http://127.0.0.1:3000/api/v1"   # Gitea's listener, from inside the container
+LPW_RANDOM_BYTES=48                       # 64 base64 characters
+LPW_TOK=""        # the temporary token: in this shell only, never exported, printed or in an argv
+LPW_TNAME=""
+LPW_ADMIN_ID=""
+
+# lpw_row NAME: "id|is_active|prohibit_login|login_type|login_source|must_change_password|is_admin|login_name"
+# of the individual user NAME, empty when none. NAME matched LPW_NAME_RE: the SQL holds no quote.
+lpw_row() {
+  gitea_sql_ro "select id || '|' || coalesce(is_active, 0) || '|' || coalesce(prohibit_login, 0) || '|' || coalesce(login_type, 0) || '|' || coalesce(login_source, 0) || '|' || coalesce(must_change_password, 0) || '|' || coalesce(is_admin, 0) || '|' || coalesce(login_name, '') from \"user\" where lower_name = lower('$1') and coalesce(type, 0) = 0;"
+}
+
+# lpw_link UID: the user's links to the active OAuth2 (type 6) source named $OIDC_NAME.
+lpw_link() {
+  gitea_sql_ro "select count(*) from external_login_user e join login_source s on s.id = e.login_source_id where e.user_id = $1 and s.name = '$OIDC_NAME' and s.type = 6 and s.is_active = 1;"
+}
+
+# lpw_salt UID: the password salt, compared before and after a set; never printed.
+lpw_salt() {
+  gitea_sql_ro "select coalesce(salt, '') from \"user\" where id = $1;"
+}
+
+# lpw_esc VALUE: VALUE with \ and " backslash-escaped (JSON strings and curl's config quoting both
+# take that form). Bash builtins only: VALUE is in no argv. A loop, not ${s//"\\"/...}: bash 3.2
+# keeps the quotes of a quoted replacement in the result.
+lpw_esc() {
+  local s="$1" out="" c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "$c" in '\' | '"') out+='\' ;; esac
+    out+="$c"
+  done
+  printf '%s' "$out"
+}
+
+# lpw_api METHOD PATH [JSON]: one call to Gitea's API from inside the container, as $LPW_TOK. curl's
+# config, the token header and the body included, is on its stdin (curl -K -); printf is a bash
+# builtin, so no value is in an argv. Prints the response body, then a line with the HTTP status.
+lpw_api() {
+  {
+    printf 'url = "%s%s"\nrequest = "%s"\nheader = "Authorization: token %s"\n' "$LPW_API" "$2" "$1" "$LPW_TOK"
+    if [ -n "${3:-}" ]; then
+      printf 'header = "Content-Type: application/json"\ndata = "%s"\n' "$(lpw_esc "$3")"
+    fi
+    printf 'silent\nshow-error\nmax-time = 30\nwrite-out = "\\n%%{http_code}"\n'
+  } | docker exec -i -u git gitea curl -K -
+}
+
+# lpw_drop_token: deletes the temporary token with itself (DELETE /api/v1/token) and checks that
+# access_token has no row of that name. On failure, says how to delete it on the web; never a DB write.
+lpw_drop_token() {
+  local resp code left
+  [ -n "$LPW_TOK" ] || return 0
+  resp="$(lpw_api DELETE /token 2>&1)" || true
+  LPW_TOK=""
+  code="${resp##*$'\n'}"
+  left="$(gitea_sql_ro "select count(*) from access_token where uid = $LPW_ADMIN_ID and name = '$LPW_TNAME';")" || left="unknown"
+  if [ "$code" = "204" ] && [ "$left" = "0" ]; then
+    echo "[INFO] Temporary token '$LPW_TNAME' deleted (DELETE /api/v1/token: 204; no access_token row of that name)"
+    return 0
+  fi
+  echo "[ERROR] Temporary token '$LPW_TNAME' may remain (DELETE /api/v1/token: '$code'; rows of that name: $left). Delete it on the web: sign in as $LPW_ADMIN, Settings > Applications, token '$LPW_TNAME'" >&2
+  return 1
+}
+
+# lpw_review MODE: the read-only checks for plan|retire|set. Prints what it finds; returns 1 when the
+# user or the admin cannot be used. Sets LPW_ID, LPW_SRC, LPW_LNAME, LPW_ISADMIN, LPW_ADMIN_ID.
+lpw_review() {
+  local mode="$1" row a b c d e f g n link src toks admin_row
+  for n in "$LPW_USER" "$LPW_ADMIN"; do
+    [[ "$n" =~ $LPW_NAME_RE ]] || { echo "[ERROR] '$n' is not a plain user name ($LPW_NAME_RE)" >&2; return 1; }
+  done
+  row="$(lpw_row "$LPW_USER")" || { echo "[ERROR] Could not read user '$LPW_USER'" >&2; return 1; }
+  [ -n "$row" ] || { echo "[ERROR] No user '$LPW_USER'" >&2; return 1; }
+  IFS='|' read -r LPW_ID a b c LPW_SRC d LPW_ISADMIN LPW_LNAME <<< "$row"
+  echo "[INFO] User '$LPW_USER': id $LPW_ID, active $a, prohibit_login $b, login_type $c, login_source $LPW_SRC, must_change_password $d, site admin $LPW_ISADMIN"
+  [ "$a" = "1" ] || { echo "[ERROR] User '$LPW_USER' is not active" >&2; return 1; }
+  [ "$b" = "0" ] || { echo "[ERROR] User '$LPW_USER' is prohibited from signing in" >&2; return 1; }
+  # A local user (login_type 0 or 1, login_source 0): Gitea sets a password only for a local or OAuth2
+  # user (services/user/update.go:212), and this keeps the account's own source as it is.
+  if [ "$LPW_SRC" != "0" ] || { [ "$c" != "0" ] && [ "$c" != "1" ]; }; then
+    echo "[ERROR] User '$LPW_USER' is not a local account (login_source $LPW_SRC, login_type $c); not changed" >&2
+    return 1
+  fi
+  case "$LPW_LNAME" in *[[:cntrl:]]*) echo "[ERROR] User '$LPW_USER' login_name holds a control character" >&2; return 1 ;; esac
+  src="$(gitea_sql_ro "select count(*) from login_source where name = '$OIDC_NAME' and type = 6 and is_active = 1;")" || src=""
+  link="$(lpw_link "$LPW_ID")" || link=""
+  echo "[INFO] Active OAuth2 source '$OIDC_NAME': ${src:-unreadable}; links from '$LPW_USER' to it: ${link:-unreadable}"
+  if [ "$mode" != "set" ] && { [ "$src" != "1" ] || [ -z "$link" ] || [ "$link" = "0" ]; }; then
+    echo "[ERROR] '$LPW_USER' has no link to the active Keycloak source '$OIDC_NAME' (external_login_user): retiring the local password would lock it out. Sign in through Keycloak and link the account first" >&2
+    return 1
+  fi
+  toks="$(gitea_sql_ro "select name from access_token where uid = $LPW_ID order by id;")" || { echo "[ERROR] Could not read access_token" >&2; return 1; }
+  echo "[INFO] Access tokens of '$LPW_USER' (names only; they keep working): ${toks:-none}" | tr '\n' ' '
+  echo
+  e="$(gitea_sql_ro "select count(*) from two_factor where uid = $LPW_ID;")" || e="unreadable"
+  f="$(gitea_sql_ro "select count(*) from webauthn_credential where user_id = $LPW_ID;")" || f="unreadable"
+  echo "[INFO] 2FA (TOTP) enrolled: $e; WebAuthn keys: $f"
+
+  # The admin whose token calls the API: active, allowed, site admin, and not must-change-password
+  # (every API call by such a user gets 403: routers/api/v1/api.go:886-891).
+  if [ "$LPW_ADMIN" = "$LPW_USER" ]; then
+    admin_row="$row"
+  else
+    admin_row="$(lpw_row "$LPW_ADMIN")" || admin_row=""
+  fi
+  IFS='|' read -r LPW_ADMIN_ID a b c e f g n <<< "$admin_row"
+  if [ -z "$admin_row" ] || [ "$a" != "1" ] || [ "$b" != "0" ] || [ "$f" != "0" ] || [ "$g" != "1" ]; then
+    echo "[ERROR] '$LPW_ADMIN' cannot make the API calls: it must exist, be active, not prohibited, a site admin, and not must-change-password (row: ${admin_row%|*})" >&2
+    return 1
+  fi
+  echo "[INFO] API calls as site admin '$LPW_ADMIN' (id $LPW_ADMIN_ID), with a temporary token"
+}
+
+# do_local_password plan|retire|set. set reads the new password from stdin's first line.
+do_local_password() {
+  local mode="$1" pw="" salt0 salt1 body resp code row a b c d e f g n link i=0
+  if [ "$mode" = "set" ]; then
+    IFS= read -r pw || true
+    if [ -z "$pw" ] || [ "${#pw}" -gt 255 ] || [[ "$pw" =~ [[:cntrl:]] ]]; then
+      pw=""
+      echo "[ERROR] local-password-set needs the new password as the first line of stdin (1-255 characters, no control characters): scripts/app_switch.sh d04 gitea local-password-set GITEA_LOCAL_PASSWORD" >&2
+      exit 2
+    fi
+  fi
+  lpw_review "$mode" || { echo "[ERROR] local-password-$mode stops here (see above); nothing changed" >&2; exit 1; }
+  local what="an unrecoverable random value ($LPW_RANDOM_BYTES bytes from d04's /dev/urandom, base64, in a shell variable only)"
+  [ "$mode" = "set" ] && what="the value given on stdin"
+  echo "[PLAN] local-password-$mode: (1) mint a temporary write:admin token for '$LPW_ADMIN' (gitea admin user generate-access-token --raw, read into a shell variable);" \
+    "(2) PATCH $LPW_API/admin/users/$LPW_USER with source_id $LPW_SRC, login_name '$LPW_LNAME', must_change_password false and password = $what, token and body on curl's stdin in the container, want 200;" \
+    "(3) re-read: login_source $LPW_SRC, must_change_password 0, site admin $LPW_ISADMIN, a new salt$([ "$mode" = "set" ] || printf ", the '%s' link" "$OIDC_NAME");" \
+    "(4) delete the token with itself (DELETE $LPW_API/token, want 204) and check it is gone."
+  echo "[PLAN] Unchanged: access tokens and SSH keys keep working, 2FA and WebAuthn stay; remember-me sessions end (Gitea deletes them on a password change)."
+  if [ "$mode" = "plan" ]; then
+    echo "[INFO] Plan only: nothing changed. local-password-retire makes the change above."
+    return 0
+  fi
+
+  if [ "$mode" = "retire" ]; then
+    while [ "$i" -lt 20 ]; do
+      i=$((i + 1))
+      pw="$(head -c "$LPW_RANDOM_BYTES" /dev/urandom | base64)" || pw=""
+      # Gitea's PASSWORD_COMPLEXITY may ask for every class; base64 has + or / for "spec".
+      if [ "${#pw}" -ge 64 ] && [[ "$pw" =~ [a-z] ]] && [[ "$pw" =~ [A-Z] ]] && [[ "$pw" =~ [0-9] ]] && [[ "$pw" =~ [+/] ]]; then
+        break
+      fi
+      pw=""
+    done
+    [ -n "$pw" ] || { echo "[ERROR] Could not make a random value from /dev/urandom; nothing changed" >&2; exit 1; }
+  fi
+  salt0="$(lpw_salt "$LPW_ID")" || { pw=""; echo "[ERROR] Could not read the user row; nothing changed" >&2; exit 1; }
+
+  LPW_TNAME="lpw-$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  trap 'lpw_drop_token || true' EXIT
+  trap 'exit 143' TERM INT HUP
+  LPW_TOK="$(docker exec -u git gitea gitea admin user generate-access-token -u "$LPW_ADMIN" -t "$LPW_TNAME" --scopes write:admin --raw </dev/null)" || LPW_TOK=""
+  if ! [[ "$LPW_TOK" =~ ^[0-9a-f]{40}$ ]]; then
+    LPW_TOK="" pw=""
+    trap - EXIT TERM INT HUP
+    n="$(gitea_sql_ro "select count(*) from access_token where uid = $LPW_ADMIN_ID and name = '$LPW_TNAME';")" || n="unknown"
+    echo "[ERROR] Could not mint the temporary token (rows named '$LPW_TNAME': $n; if 1, delete it on the web: $LPW_ADMIN, Settings > Applications); nothing changed" >&2
+    exit 1
+  fi
+  echo "[INFO] Temporary token '$LPW_TNAME' minted (write:admin; value not shown)"
+
+  body="{\"source_id\":$LPW_SRC,\"login_name\":\"$(lpw_esc "$LPW_LNAME")\",\"password\":\"$(lpw_esc "$pw")\",\"must_change_password\":false}"
+  resp="$(lpw_api PATCH "/admin/users/$LPW_USER" "$body" 2>&1)" || true
+  body=""
+  code="${resp##*$'\n'}"
+  if [ "$code" != "200" ]; then
+    resp="${resp%$'\n'*}"
+    resp="${resp//"$pw"/[value]}"
+    resp="${resp//"$LPW_TOK"/[token]}"
+    pw=""
+    echo "[ERROR] PATCH $LPW_API/admin/users/$LPW_USER: HTTP '$code' (want 200): ${resp:0:300}" >&2
+    lpw_drop_token || true
+    trap - EXIT TERM INT HUP
+    echo "[ERROR] local-password-$mode failed; the password is as it was unless Gitea says otherwise above" >&2
+    exit 1
+  fi
+  pw="" resp=""
+  echo "[INFO] PATCH $LPW_API/admin/users/$LPW_USER: 200"
+
+  # Re-read what Gitea stored.
+  local fail=0
+  row="$(lpw_row "$LPW_USER")" || row=""
+  IFS='|' read -r n a b c d e f g <<< "$row"
+  salt1="$(lpw_salt "$LPW_ID")" || salt1="$salt0"
+  link="$(lpw_link "$LPW_ID")" || link=""
+  [ "$n" = "$LPW_ID" ] && [ "$a" = "1" ] && [ "$b" = "0" ] || { echo "[ERROR] Re-read: user '$LPW_USER' row is '${row%|*}'" >&2; fail=1; }
+  [ "$d" = "$LPW_SRC" ] || { echo "[ERROR] Re-read: login_source is '$d', was $LPW_SRC" >&2; fail=1; }
+  [ "$e" = "0" ] || { echo "[ERROR] Re-read: must_change_password is '$e' (want 0)" >&2; fail=1; }
+  [ "$f" = "$LPW_ISADMIN" ] || { echo "[ERROR] Re-read: site admin is '$f', was $LPW_ISADMIN" >&2; fail=1; }
+  [ "$salt1" != "$salt0" ] || { echo "[ERROR] Re-read: the password salt did not change; the password may not be set" >&2; fail=1; }
+  if [ "$mode" = "retire" ] && { [ -z "$link" ] || [ "$link" = "0" ]; }; then
+    echo "[ERROR] Re-read: no link to '$OIDC_NAME' any more" >&2; fail=1
+  fi
+  salt0="" salt1=""
+  echo "[INFO] Re-read '$LPW_USER': login_source $d, must_change_password $e, site admin $f, links to '$OIDC_NAME': ${link:-unreadable}"
+  lpw_drop_token || fail=1
+  trap - EXIT TERM INT HUP
+  [ "$fail" = "0" ] || { echo "[ERROR] local-password-$mode: the re-read or the token cleanup failed (see above)" >&2; exit 1; }
+  if [ "$mode" = "retire" ]; then
+    echo "[INFO] '$LPW_USER': password set to an unrecoverable random value; not stored or shown. Sign-in is through '$OIDC_NAME' only; undo: local-password-set"
+  else
+    echo "[INFO] '$LPW_USER': password set to the value given on stdin; must_change_password false"
+  fi
+}
+
 run_cmd() {
   local cmd="$1"
   case "$cmd" in
@@ -797,6 +1034,16 @@ run_cmd() {
     oidc-apply)
       do_oidc apply
       ;;
+    # Exit on failure inside do_local_password. set's password is stdin's first line.
+    local-password-plan)
+      do_local_password plan
+      ;;
+    local-password-retire)
+      do_local_password retire
+      ;;
+    local-password-set)
+      do_local_password set
+      ;;
     logs)
       run_compose logs -f
       ;;
@@ -826,7 +1073,11 @@ if [ $# -eq 0 ]; then
   echo "  oidc-apply - add or update login source '$OIDC_NAME' (OpenID Connect, $OIDC_ISSUER, client $OIDC_KEY);" >&2
   echo "             secret from stdin's first line, on no ssh or docker command line (the in-container gitea CLI's argv" >&2
   echo "             holds it while it runs, visible in d04's process list: asyla #645); refuses if registration or auto-registration is on" >&2
-  echo "  logs     - Follow logs (optionally for one service)" >&2
+  echo "  local-password-plan - checks '$LPW_USER' (active, local, linked to '$OIDC_NAME') and prints what retire would do (read-only)" >&2
+  echo "  local-password-retire - set the password of '$LPW_USER' to an unrecoverable random value through the admin API," >&2
+  echo "             with a temporary token that is deleted after; no value in any argv, output or file (asyla #1988)" >&2
+  echo "  local-password-set - the undo: set the password of '$LPW_USER' to stdin's first line, must_change_password false" >&2
+  echo "  logs    - Follow logs (optionally for one service)" >&2
   exit 1
 fi
 
@@ -837,7 +1088,7 @@ fi
 
 for cmd in "$@"; do
   if ! run_cmd "$cmd"; then
-    echo "Usage: $0 backup|restore|update|refresh|up|down|restart|verify|cron-config|oidc-plan|oidc-apply|logs [ ... ]" >&2
+    echo "Usage: $0 backup|restore|update|refresh|up|down|restart|verify|cron-config|oidc-plan|oidc-apply|local-password-plan|local-password-retire|local-password-set|logs [ ... ]" >&2
     exit 1
   fi
 done
