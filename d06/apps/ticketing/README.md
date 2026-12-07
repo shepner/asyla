@@ -55,6 +55,26 @@ theOrg's own `deploy.yml` does not target d06.
   is here with its `org.opencontainers.image.revision`, the live `/api/v1/info` sign-in state, and
   one line saying what an up would change. From `~/local/asyla`:
   `projects/asyla-hosts/scripts/app_switch.sh d06 ticketing sso-plan` (`d06/host.toml` switch_env).
+- The operator's local account `shepner` (user id 27, issuer `local`; the operator signs in through
+  Keycloak as another user), retired by theOrg ticketing DEPLOY.md "Retiring the operator's local
+  account" (main `90170c5`), step 2, each change with the operator's approval of that exact command.
+  From `~/local/asyla`:
+  - `projects/asyla-hosts/scripts/app_switch.sh d06 ticketing operator-status`: read-only. Vikunja's
+    SQLite database read-only (`mode=ro`, or `immutable=1` with no `-wal` file) with python in the
+    running `vikunja` container: the user id, username, issuer and status (never the subject, email
+    or hash), and the counts of its owned projects, `users_projects` shares, `team_members` rows,
+    owned bots and linked identities. Fails unless exactly one account is named `shepner` and it is
+    local. Not Vikunja's `user list`, which DEPLOY.md says is not a pure read (it runs the start-up
+    migrations) and which prints emails and subjects.
+  - `... operator-disable`: refused on a replica and unless `vikunja.asyla.org` resolves to this host;
+    reads the account first and refuses unless it is that one local user with id 27, owning no bot
+    and with no linked identity (DEPLOY.md step 1). Already disabled: nothing to do. Then
+    `docker compose exec -T -w /app/vikunja vikunja /app/vikunja/vikunja user change-status 27 --disable`
+    (the binary of the `ticketing-configure` image d06's `vikunja` runs, with that container's
+    database and environment) and the account read again: fails unless its status is 2 (disabled)
+    and what it holds is unchanged. That its local sign-in is then refused is DEPLOY.md's other
+    check after the step, done by hand.
+  - `... operator-enable`: the reverse (`--enable`), on a disabled account only.
 - Images: pulled with the `theorg-registry` read:package token, which the workstation hands over
   at use (build_host.py `pull_token_env`, as `TICKETING_REGISTRY_PULL_TOKEN`); see `ticketing.sh`.
 - Data: `/mnt/docker/Ticketing/{db,mcp-data,backup,vector}`. `db` is the system of record.
