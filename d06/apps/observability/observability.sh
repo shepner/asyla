@@ -1203,7 +1203,7 @@ check_delivery() {
 # vector-docker-logs.toml labels every one forwarder="vector-observability"), asked from inside
 # loki-1: its own wget (busybox) to 127.0.0.1:3100, the Loki the gateway Vector pushes through
 # forwards to (a query needs no account there), as alert-test pushes its line. Not from vector-1:
-# Loki is on observability-loki alone since asyla #1937, so loki does not resolve on
+# Loki is on observability-loki alone since asyla #1937, so loki:3100 cannot be reached from
 # observability-net. Prints the count, 0 for none.
 vector_lines() {
   local q

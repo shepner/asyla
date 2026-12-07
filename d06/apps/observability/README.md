@@ -512,10 +512,12 @@ Since #1935 every forwarder pushes through loki-gateway with its own account, so
 `observability-loki` (`loki-net`), an internal network made by `ensure_networks` like `observability-push` and
 `observability-ingest`. Only loki-gateway (upstream), the operations Prometheus (scrape), alert-relay (reads, still
 `http://loki:3100`) and Alertmanager (Loki's ruler posts to `alertmanager:9093`) join it. From `observability-net`
-(both Vectors, Caddy, the exporters, emporia-collector, scrape-proxy and the rest) the name `loki` no longer resolves,
-and neither `3100` nor `9096` can be reached. A push through `https://loki.asyla.org` with no account gets 401 from the
-gateway. The verify probes that read Loki (`observability.sh vector_lines`, `docker_ro_check.sh loki_lines`) ask from
-inside `loki-1` (`127.0.0.1:3100`, busybox wget, no account), as `alert-test` already pushed its line.
+(both Vectors, Caddy, the exporters, emporia-collector, scrape-proxy and the rest) Docker's DNS no longer answers `loki`,
+and neither `3100` nor `9096` can be reached. A bare `loki` may still resolve through `search asyla.org` (`ndots:0`)
+to `loki.asyla.org`, d06's Caddy in front of the authenticated gateway, where both ports are closed. A push through
+`https://loki.asyla.org` with no account gets 401 from the gateway. The verify probes that read Loki
+(`observability.sh vector_lines`, `docker_ro_check.sh loki_lines`) ask from inside `loki-1` (`127.0.0.1:3100`, busybox
+wget, no account), as `alert-test` already pushed its line.
 
 Not `auth_enabled: true`: `X-Scope-OrgID` names a tenant, it is not a credential, so any caller could still push with
 a made-up one; every reader and the ruler's tenant directory would change; and gRPC `9096` would stay open.
@@ -542,10 +544,12 @@ In one sitting, after the MR is reviewed and the operator has said yes in the se
 4. Check on d06:
    - `docker network inspect observability-loki`: internal, its members exactly loki-1, loki-gateway-1, prometheus-1,
      alert-relay-1 and alertmanager-1; loki-1 on no other network.
-   - `loki` does not resolve from vector-1 or communications-vector-1, and no address on
-     `observability_observability-net` belongs to loki-1 (`docker network inspect observability_observability-net`); its
-     old address may have been given to another recreated container, so an answer there is checked against that list,
-     not read as Loki.
+   - From vector-1 and communications-vector-1, `wget http://loki:3100/ready` fails. Test the port, not the lookup: a
+     bare `loki` may still resolve through `search asyla.org` to `loki.asyla.org` (d06's Caddy, in front of the
+     authenticated gateway), where `3100` and `9096` are closed.
+   - No address on `observability_observability-net` belongs to loki-1
+     (`docker network inspect observability_observability-net`); its old address may have been given to another
+     recreated container, so an answer there is checked against that list, not read as Loki.
    - With no account, a push to `https://loki.asyla.org/loki/api/v1/push` gets 401.
    - Both forwarders' loki sinks have new 204s and no 401, 403 or error, and their newest lines stay fresh at about the baseline rate.
    - alert-relay's logql queries succeed (`alert-test`), `up{job="loki"}` is 1, and the ruler reaches Alertmanager: one
