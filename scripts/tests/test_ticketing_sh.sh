@@ -9,6 +9,7 @@
 set -uo pipefail
 # A value exported in the caller's shell must not reach a case that does not set it.
 unset TICKETING_MCP_WAIT_S STUB_MCP STUB_MCP_DOWN STUB_MCP_NO_CONTAINER STUB_INFO STUB_VERSION STUB_RUNNING STUB_MISSING
+unset STUB_ACCT STUB_READ_FAIL STUB_CHANGE_FAIL STUB_CHANGE_NOOP STUB_CHANGE_SHARES STUB_CHANGE_ID
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 T="$(mktemp -d)"
@@ -45,6 +46,11 @@ PULL_NAME="TICKETING_REGISTRY_PULL_TOKEN"
 # makes it, its VAULT_DEX_CLIENT_SECRET the environment's TICKETING_SSO_DEX_CLIENT_SECRET (as compose
 # would interpolate it); `inspect -f` prints a running upstream vikunja's image|id|entrypoint|cmd;
 # `image inspect -f` prints an id or a revision (nothing, exit 1, with STUB_MISSING).
+# For the operator-* switches (asyla #1693): `exec -T vikunja python -c` (the account read) prints the
+# file STUB_ACCT, as ACCOUNT_READ would (a count, then one tab-separated line), and fails with
+# STUB_READ_FAIL; `user change-status ID --disable|--enable` sets that line's status to 2 or 0
+# (STUB_CHANGE_NOOP: leaves it; STUB_CHANGE_SHARES: also moves users_projects; STUB_CHANGE_ID: also
+# sets the user id to that value, as if the name now read as another account; STUB_CHANGE_FAIL: exit 1).
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s#-f [^ ]*/compose.vault.yml#-f compose.vault.yml#; s# --project-directory [^ ]*##; s#-c .*#-c PROBE#" >> "$STUB_LOG"
@@ -55,6 +61,16 @@ if [ "$1" = compose ]; then
   echo "TAG $TICKETING_TAG" >> "$STUB_LOG"
 fi
 case "$*" in
+  *"exec -T vikunja python -c"*) [ -z "${STUB_READ_FAIL:-}" ] || exit 1; cat "$STUB_ACCT" ;;
+  *" user change-status "*)
+    [ -z "${STUB_CHANGE_FAIL:-}" ] || exit 1
+    case "$*" in *" --disable") s=2 ;; *" --enable") s=0 ;; *) exit 64 ;; esac
+    if [ -z "${STUB_CHANGE_NOOP:-}" ]; then
+      awk -F'\t' -v OFS='\t' -v s="$s" -v m="${STUB_CHANGE_SHARES:-}" -v id="${STUB_CHANGE_ID:-}" \
+        'NR == 2 {$4 = s; if (m != "") $6 = $6 + 1; if (id != "") $1 = id} {print}' \
+        "$STUB_ACCT" > "$STUB_ACCT.new" && mv "$STUB_ACCT.new" "$STUB_ACCT"
+    fi
+    echo "User status successfully changed" ;;
   *"config --images"*) echo "img:1" ;;
   *"config --format json"*)
     printf '{"name":"ticketing","services":{"vikunja":{"image":"gitea.asyla.org/theorg/ticketing-configure:%s","command":["serve"],"environment":{"OPENBAO_ADDR":"https://vault.asyla.org","VAULT_DEX_CLIENT_ID":"svc-ticketing-sso-a","VAULT_DEX_CLIENT_SECRET":"%s","VAULT_JWT_ROLE":"svc-ticketing-sso","TICKETING_KEYCLOAK_SSO":"on","VIKUNJA_SERVICE_JWTSECRET_FILE":"/secrets/vikunja-jwt-secret"}}}}\n' \
@@ -333,6 +349,238 @@ STUB_IP=10.0.0.65 run d06 sso-plan; rc=$?
 STUB_IP=10.0.0.69 run test01 sso-plan; rc=$?
 [ "$rc" -eq 0 ] && ! grep -q 'compose.vault.yml' "$T/log" && echo "$OUT" | grep -q '^\[PLAN\] replica of d06' \
   && ok "sso-plan on a replica: compose.yml alone" || bad "sso-plan replica" "rc=$rc; $OUT"
+
+# operator-status, operator-disable, operator-enable (asyla #1693; theOrg ticketing DEPLOY.md
+# "Retiring the operator's local account", step 2). The account read is stubbed from STUB_ACCT:
+# acct COUNT [ROW]: ROW is id username issuer status owned users_projects team_members bots identities.
+export STUB_ACCT="$T/acct"
+acct() { { echo "$1"; [ -z "${2:-}" ] || echo "$2" | tr ' ' '\t'; } > "$STUB_ACCT"; }
+ACTIVE="27 shepner local 0 3 5 1 0 0"
+changes() { grep -c ' user change-status ' "$T/log"; }
+writes_re='^docker compose .* (up|run|down|pull|restart|stop)( |$)'
+
+acct 1 "$ACTIVE"
+STUB_IP=10.0.0.65 run d06 operator-status; rc=$?
+[ "$rc" -eq 0 ] && echo "$OUT" | grep -qxF '[ACCOUNT] user id 27, username shepner, issuer local, status 0 (active)' \
+  && echo "$OUT" | grep -qxF '[ACCOUNT] holds: owned projects 3, users_projects 5, team_members 1, owned bots 0, linked identities 0' \
+  && grep -q 'compose.vault.yml exec -T vikunja python -c PROBE' "$T/log" && [ "$(changes)" -eq 0 ] \
+  && ! grep -qE "$writes_re" "$T/log" \
+  && ok "operator-status on d06: id, username, issuer, status and holdings; read only, no CLI" \
+  || bad "operator-status" "rc=$rc; $OUT; $(cat "$T/log")"
+STUB_IP=10.0.0.69 run test01 operator-status; rc=$?
+[ "$rc" -eq 0 ] && echo "$OUT" | grep -q "replica's copy" && ! grep -q compose.vault.yml "$T/log" \
+  && ok "operator-status on a replica: reads the replica's copy, says so" || bad "operator-status replica" "rc=$rc; $OUT"
+
+# disable on d06 (the name resolves here): read, change-status 27 --disable in vikunja, read back.
+acct 1 "$ACTIVE"
+STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-disable; rc=$?
+seq="$(grep -E 'python -c|change-status' "$T/log" | sed -E 's/^docker compose -f compose.yml -f compose.vault.yml //')"
+want="exec -T vikunja python -c PROBE
+exec -T -w /app/vikunja vikunja /app/vikunja/vikunja user change-status 27 --disable
+exec -T vikunja python -c PROBE"
+[ "$rc" -eq 0 ] && [ "$seq" = "$want" ] && ! grep -qE "$writes_re" "$T/log" \
+  && echo "$OUT" | grep -qF 'shepner (user id 27) is now disabled (status 2); what it holds is unchanged' \
+  && echo "$OUT" | grep -qxF '[ACCOUNT] user id 27, username shepner, issuer local, status 2 (disabled)' \
+  && ok "operator-disable on d06: read, change-status 27 --disable in the running vikunja, read back disabled" \
+  || bad "operator-disable" "rc=$rc; [$seq]; $OUT"
+# Again: already disabled, nothing to do, no change-status.
+STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-disable; rc=$?
+[ "$rc" -eq 0 ] && [ "$(changes)" -eq 0 ] && echo "$OUT" | grep -q 'already disabled; nothing to do' \
+  && ok "operator-disable when already disabled: a no-op" || bad "operator-disable no-op" "rc=$rc; $OUT"
+# enable: the reverse, from disabled.
+STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-enable; rc=$?
+[ "$rc" -eq 0 ] && grep -q 'vikunja /app/vikunja/vikunja user change-status 27 --enable$' "$T/log" && [ "$(changes)" -eq 1 ] \
+  && echo "$OUT" | grep -qF 'is now active (status 0)' \
+  && ok "operator-enable on d06: change-status 27 --enable, read back active" || bad "operator-enable" "rc=$rc; $OUT"
+STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-enable; rc=$?
+[ "$rc" -eq 0 ] && [ "$(changes)" -eq 0 ] && echo "$OUT" | grep -q 'already active; nothing to do' \
+  && ok "operator-enable when already active: a no-op" || bad "operator-enable no-op" "rc=$rc; $OUT"
+# enable re-enables a disabled account only: locked (3) or awaiting email confirmation (1) is refused.
+for st in 1 3; do
+  acct 1 "27 shepner local $st 3 5 1 0 0"
+  STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-enable; rc=$?
+  [ "$rc" -ne 0 ] && [ "$(changes)" -eq 0 ] && echo "$OUT" | grep -q 're-enables a disabled account only' \
+    && ok "operator-enable on status $st: refused, nothing changed" || bad "operator-enable status $st" "rc=$rc; $OUT"
+done
+
+# Refusals before any read: a replica, and a host the name does not resolve to.
+for sw in operator-disable operator-enable; do
+  acct 1 "$ACTIVE"
+  STUB_IP=10.0.0.69 STUB_RESOLVES=10.0.0.65 run test01 "$sw"; rc=$?
+  [ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'never on a replica' && [ ! -s "$T/log" ] \
+    && ok "$sw on a replica: refused before any docker call" || bad "$sw replica" "rc=$rc; $OUT; $(cat "$T/log")"
+  STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.62 run d06 "$sw"; rc=$?
+  [ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'not to this host' && echo "$OUT" | grep -q 'not changing the account' \
+    && [ ! -s "$T/log" ] && ok "$sw where vikunja.asyla.org resolves elsewhere: refused before any docker call" \
+    || bad "$sw serving host" "rc=$rc; $OUT; $(cat "$T/log")"
+  STUB_IP=10.0.0.65 run d06 "$sw"; rc=$?
+  [ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'does not resolve' && [ ! -s "$T/log" ] \
+    && ok "$sw where the name does not resolve: refused" || bad "$sw unresolved" "rc=$rc; $OUT"
+done
+
+# Refusals after the read, before any change: not exactly one local shepner, or not id 27.
+refused_case() {   # refused_case LABEL GREP COUNT [ROW]: disable refused, no change-status, GREP in output
+  acct "$3" "${4:-}"
+  STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-disable; rc=$?
+  [ "$rc" -ne 0 ] && [ "$(changes)" -eq 0 ] && echo "$OUT" | grep -qF "$2" \
+    && ok "operator-disable, $1: refused, nothing changed" || bad "operator-disable $1" "rc=$rc; $OUT"
+}
+refused_case "no such account" "no Vikunja account named shepner" 0
+refused_case "two accounts case folded" "2 Vikunja accounts are named shepner (case folded), not one" 2
+refused_case "a Keycloak user" "is not the local user shepner (username shepner, issuer https://id.asyla.org/realms/theorg)" \
+  1 "27 shepner https://id.asyla.org/realms/theorg 0 3 5 1 0 0"
+refused_case "another case of the name" "is not the local user shepner (username Shepner" 1 "27 Shepner local 0 3 5 1 0 0"
+refused_case "user id 28" "shepner is user id 28, not 27" 1 "28 shepner local 0 3 5 1 0 0"
+refused_case "an owned bot" "owned bots 1, linked identities 0: both must be 0" 1 "27 shepner local 0 3 5 1 1 0"
+refused_case "a linked identity" "owned bots 0, linked identities 1: both must be 0" 1 "27 shepner local 0 3 5 1 0 1"
+refused_case "an unreadable database" "reading Vikunja's users failed (OperationalError)" "unreadable OperationalError"
+refused_case "a malformed line" "unexpected line" 1 "27 shepner local x 3 5 1 0 0"
+acct 1 "$ACTIVE"
+STUB_READ_FAIL=1 STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-disable; rc=$?
+[ "$rc" -ne 0 ] && [ "$(changes)" -eq 0 ] && echo "$OUT" | grep -q 'is vikunja running' \
+  && ok "operator-disable when the read fails (vikunja not running): refused" || bad "operator-disable read fails" "rc=$rc; $OUT"
+# operator-status fails too when it is not one local user (it is the verify step).
+acct 1 "27 shepner https://id.asyla.org/realms/theorg 0 3 5 1 0 0"
+STUB_IP=10.0.0.65 run d06 operator-status; rc=$?
+[ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'is not the local user' \
+  && ok "operator-status on a non-local account: fails" || bad "operator-status non-local" "rc=$rc; $OUT"
+
+# The read back: change-status that changes nothing, fails, or moves a share fails the switch.
+acct 1 "$ACTIVE"
+STUB_CHANGE_NOOP=1 STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-disable; rc=$?
+[ "$rc" -ne 0 ] && echo "$OUT" | grep -qF "status is 0 (active) after change-status, not 2 (disabled)" \
+  && ok "operator-disable whose status did not change: fails" || bad "operator-disable no change" "rc=$rc; $OUT"
+acct 1 "$ACTIVE"
+STUB_CHANGE_FAIL=1 STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-disable; rc=$?
+[ "$rc" -ne 0 ] && echo "$OUT" | grep -qF "change-status 27 --disable failed" \
+  && ok "operator-disable whose change-status fails: fails" || bad "operator-disable cli fails" "rc=$rc; $OUT"
+acct 1 "$ACTIVE"
+STUB_CHANGE_SHARES=1 STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-disable; rc=$?
+[ "$rc" -ne 0 ] && echo "$OUT" | grep -qF "what shepner holds changed: before: owned projects 3, users_projects 5" \
+  && echo "$OUT" | grep -qF "after: owned projects 3, users_projects 6" \
+  && ok "operator-disable after which a share moved: fails, naming both" || bad "operator-disable shares" "rc=$rc; $OUT"
+# The read back names another user id (status and holdings as wanted): fails on the id.
+for sw in disable enable; do
+  if [ "$sw" = disable ]; then acct 1 "$ACTIVE"; else acct 1 "27 shepner local 2 3 5 1 0 0"; fi
+  STUB_CHANGE_ID=28 STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 "operator-$sw"; rc=$?
+  [ "$rc" -ne 0 ] && echo "$OUT" | grep -qF "after change-status, shepner reads as user id 28, not 27" \
+    && ! echo "$OUT" | grep -q 'is now ' \
+    && ok "operator-$sw whose read back is another user id: fails on the id" || bad "operator-$sw id" "rc=$rc; $OUT"
+done
+unset STUB_ACCT
+
+# The usage names the three switches.
+STUB_IP=10.0.0.65 run d06 no-such-switch
+for sw in operator-status operator-disable operator-enable; do
+  echo "$OUT" | grep -q "^  $sw " || bad "usage $sw" "$OUT"
+done
+echo "$OUT" | grep -q '^  operator-disable ' && ok "usage lists operator-status, operator-disable and operator-enable"
+
+# d06/host.toml: app_switch.sh may run exactly sso-plan and the three operator switches, none with a VAR.
+got="$(python3 -c "
+import sys, tomllib
+apps = [a for a in tomllib.load(open(sys.argv[1], 'rb'))['app'] if a['name'] == 'ticketing']
+print(sorted(apps[0]['switch_env'].items()), apps[0].get('switch_args'))
+" "$REPO/d06/host.toml")"
+[ "$got" = "[('operator-disable', []), ('operator-enable', []), ('operator-status', []), ('sso-plan', [])] None" ] \
+  && ok "d06/host.toml ticketing switch_env: sso-plan and the three operator switches, no VAR, no ARG" \
+  || bad "host.toml switch_env" "$got"
+
+# ACCOUNT_READ itself, against SQLite databases with Vikunja 2.8.0's columns: the count, one line
+# with no subject, email or hash, the database unchanged, and no -wal or -shm made beside it (with
+# a -wal, only a tmpfs copy is opened, and removed).
+code="$(sed -n "/^ACCOUNT_READ='$/,/^'$/p" "$REPO/d06/apps/ticketing/ticketing.sh" | sed '1d;$d')"
+mkdb() {   # mkdb PATH [wal]
+  python3 - "$1" "${2:-}" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+if sys.argv[2] == "wal":
+    c.execute("PRAGMA journal_mode=wal")
+c.executescript("""
+CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, email TEXT, password TEXT, status INTEGER DEFAULT 0,
+                    issuer TEXT, subject TEXT, bot_owner_id INTEGER);
+CREATE TABLE projects (id INTEGER PRIMARY KEY, owner_id INTEGER);
+CREATE TABLE users_projects (id INTEGER PRIMARY KEY, user_id INTEGER, project_id INTEGER);
+CREATE TABLE team_members (id INTEGER PRIMARY KEY, team_id INTEGER, user_id INTEGER);
+CREATE TABLE user_identities (id INTEGER PRIMARY KEY, user_id INTEGER, issuer TEXT, subject TEXT);
+INSERT INTO users VALUES (27, 'shepner', 'op@example.invalid', 'HASHVALUE', 0, 'local', 'SUBJECTVALUE', NULL);
+INSERT INTO users VALUES (54, 'stephen', 'op@example.invalid', NULL, 0, 'https://id.example.invalid', 'SUB2', NULL);
+INSERT INTO users VALUES (60, 'bot-x', NULL, NULL, 0, 'local', NULL, 54);
+INSERT INTO projects VALUES (1, 27), (2, 27), (3, 54);
+INSERT INTO users_projects VALUES (1, 27, 3), (2, 54, 1);
+INSERT INTO team_members VALUES (1, 9, 27);
+""")
+c.commit()
+c.close()
+PY
+}
+mkdir -p "$T/db1" "$T/db2"
+mkdb "$T/db1/vikunja.db"
+sum1="$(cksum < "$T/db1/vikunja.db")"
+got="$(python3 -c "$code" shepner "$T/db1/vikunja.db")"
+[ "$got" = "$(printf '1\n27\tshepner\tlocal\t0\t2\t1\t1\t0\t0')" ] && [ "$(cksum < "$T/db1/vikunja.db")" = "$sum1" ] \
+  && [ "$(ls "$T/db1")" = vikunja.db ] \
+  && ok "ACCOUNT_READ (no WAL, immutable): count and one line; database unchanged, no -wal or -shm made" \
+  || bad "ACCOUNT_READ immutable" "[$got] $(ls "$T/db1")"
+echo "$got" | grep -qE 'HASHVALUE|SUBJECTVALUE|example.invalid' && bad "ACCOUNT_READ leaks" "$got" \
+  || ok "ACCOUNT_READ prints no subject, email or hash"
+got="$(python3 -c "$code" SHEPNER "$T/db1/vikunja.db" | head -1)"
+[ "$got" = 1 ] && ok "ACCOUNT_READ matches the name case folded (the switch then refuses another case)" || bad "ACCOUNT_READ case" "$got"
+got="$(python3 -c "$code" nobody "$T/db1/vikunja.db")"
+[ "$got" = 0 ] && ok "ACCOUNT_READ: no such account prints 0" || bad "ACCOUNT_READ none" "$got"
+# With a -wal file the live database is never opened: it and its -wal are copied into a fresh
+# directory under the copy directory (argv 3), which must be a tmpfs in the mount table (argv 4),
+# and removed after. Here a fake mount table makes $T/shm a tmpfs; macOS has no /proc/self/mounts.
+mkdir -p "$T/shm" "$T/db3" "$T/db4"
+shm_real="$(cd "$T/shm" && pwd -P)"
+printf '/dev/disk1s1 / apfs rw 0 0\ntmpfs %s tmpfs rw,nosuid,nodev 0 0\n' "$shm_real" > "$T/mounts"
+printf '/dev/disk1s1 / apfs rw 0 0\n' > "$T/mounts.disk"
+# A WAL database whose last write is still in the -wal file, its writer open (Vikunja running): the
+# copy sees the write. Then db3 gets a copy of that database and its -wal with no -shm: a live
+# open, even mode=ro, would make a -shm beside it.
+mkdb "$T/db2/vikunja.db" wal
+python3 - "$T/db2/vikunja.db" "$code" "$T/shm" "$T/mounts" "$T/db3" > "$T/walout" 2>&1 <<'PY'
+import shutil, sqlite3, subprocess, sys
+db, code, shm, mounts, db3 = sys.argv[1:6]
+w = sqlite3.connect(db)
+w.execute("PRAGMA wal_autocheckpoint=0")
+w.execute("UPDATE users SET status = 2 WHERE id = 27")
+w.commit()
+# The writer stays open, as a running Vikunja does, so the change is only in vikunja.db-wal.
+out = subprocess.run([sys.executable, "-c", code, "shepner", db, shm, mounts], capture_output=True, text=True).stdout
+print(out.splitlines()[1].split("\t")[3] if len(out.splitlines()) > 1 else "none:" + out)
+shutil.copyfile(db, db3 + "/vikunja.db")
+shutil.copyfile(db + "-wal", db3 + "/vikunja.db-wal")
+w.close()
+PY
+[ "$(cat "$T/walout")" = 2 ] && [ -z "$(ls -A "$T/shm")" ] \
+  && ok "ACCOUNT_READ (WAL, Vikunja running): the copy reads the uncheckpointed status; the copy is removed" \
+  || bad "ACCOUNT_READ wal" "$(cat "$T/walout") [$(ls -A "$T/shm")]"
+# The live directory: no -shm made, the database and -wal unchanged (a live mode=ro open makes a -shm).
+sum3="$(cat "$T/db3/vikunja.db" "$T/db3/vikunja.db-wal" | cksum)"
+got="$(python3 -c "$code" shepner "$T/db3/vikunja.db" "$T/shm" "$T/mounts")"
+[ "$(echo "$got" | sed -n 2p | cut -f4)" = 2 ] && [ "$(ls -A "$T/db3" | tr '\n' ' ')" = "vikunja.db vikunja.db-wal " ] \
+  && [ "$(cat "$T/db3/vikunja.db" "$T/db3/vikunja.db-wal" | cksum)" = "$sum3" ] && [ -z "$(ls -A "$T/shm")" ] \
+  && ok "ACCOUNT_READ (WAL, no -shm): reads the -wal's write; no -shm beside the live database, nothing changed there" \
+  || bad "ACCOUNT_READ live open" "[$got] [$(ls -A "$T/db3")] [$(ls -A "$T/shm")]"
+# A copy directory that is not a tmpfs (or a mount table that cannot be read): refused, nothing copied.
+got="$(python3 -c "$code" shepner "$T/db3/vikunja.db" "$T/shm" "$T/mounts.disk")"
+[ "$got" = "unreadable $T/shm is not a tmpfs (apfs): the database is not copied to a disk" ] && [ -z "$(ls -A "$T/shm")" ] \
+  && ok "ACCOUNT_READ: a copy directory that is not a tmpfs is refused" || bad "ACCOUNT_READ not tmpfs" "[$got]"
+got="$(python3 -c "$code" shepner "$T/db3/vikunja.db" "$T/shm" "$T/no-such-mounts")"
+case "$got" in "unreadable $T/shm is not a tmpfs (absent)"*) ok "ACCOUNT_READ: an unreadable mount table is refused" ;;
+  *) bad "ACCOUNT_READ no mount table" "[$got]" ;; esac
+# A database error on the copy (a database with no users table, a -wal beside it): unreadable, and
+# the copy still removed.
+python3 -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('CREATE TABLE x (id INTEGER)'); c.commit(); c.close()" \
+  "$T/db4/broken.db"
+: > "$T/db4/broken.db-wal"
+got="$(python3 -c "$code" shepner "$T/db4/broken.db" "$T/shm" "$T/mounts")"
+[ "$got" = "unreadable OperationalError" ] && [ -z "$(ls -A "$T/shm")" ] \
+  && ok "ACCOUNT_READ: a database error on the copy is unreadable; the copy is removed even so" \
+  || bad "ACCOUNT_READ error cleanup" "[$got] [$(ls -A "$T/shm")]"
+got="$(python3 -c "$code" shepner "$T/db1/missing.db")"
+case "$got" in unreadable*) ok "ACCOUNT_READ on a missing database: unreadable" ;; *) bad "ACCOUNT_READ missing" "$got" ;; esac
 
 # Restore: a db with data is refused with the marker build_host.py reads as a skip.
 mkdir -p "$T/dl/Ticketing/db" && touch "$T/dl/Ticketing/db/vikunja.db"

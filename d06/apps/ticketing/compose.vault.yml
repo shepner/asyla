@@ -6,8 +6,8 @@
 # DEPLOY.md "People's sign-in (Keycloak)" (asyla #1693).
 # The three Dex client values are not in any file in this repo: the workstation resolves them from
 # OpenBao at deploy and hands them to ticketing.sh in its process environment (asyla hub, the d06
-# item; d06/host.toml start_env). Empty defaults, so that backup, restore and sso-plan on d06,
-# which use none, still interpolate; ticketing.sh refuses up, restart and configure without all three.
+# item; d06/host.toml start_env). Empty defaults, so that backup, restore, sso-plan and the
+# operator-* switches on d06, which use none, still interpolate; ticketing.sh refuses up, restart and configure without all three.
 # An exception, for the operator to accept, not compliance: compose hands each Dex value to its
 # container as an environment variable, so `docker inspect` shows it and Docker stores it in the
 # container's config on d06's disk. theOrg's other choice, a file in a tmpfs (TICKETING_RUN_DIR), is

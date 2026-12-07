@@ -74,13 +74,20 @@ textfile_sources = [
 # sso-plan: the operator's read-only look at what an up changes for Keycloak sign-in, through
 # scripts/app_switch.sh (no VAR, no secret; build_host.py does not read this key). From ~/local/asyla:
 #   projects/asyla-hosts/scripts/app_switch.sh d06 ticketing sso-plan
+# operator-status, operator-disable, operator-enable: the operator's local Vikunja account `shepner`
+# (asyla #1693; theOrg ticketing DEPLOY.md "Retiring the operator's local account", step 2). status is
+# read-only; disable and enable change a production account, each run with the operator's approval
+# of that exact command. No VAR, no secret (the account is a constant in ticketing.sh). From ~/local/asyla:
+#   projects/asyla-hosts/scripts/app_switch.sh d06 ticketing operator-status
+#   projects/asyla-hosts/scripts/app_switch.sh d06 ticketing operator-disable
+#   projects/asyla-hosts/scripts/app_switch.sh d06 ticketing operator-enable
 [[app]]
 name = "ticketing"
 start = ["pull", "up"]
 verify = ["verify"]
 pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
 start_env = ["TICKETING_DEPLOY_DEX_CLIENT_SECRET", "TICKETING_MCP_DEX_CLIENT_SECRET", "TICKETING_SSO_DEX_CLIENT_SECRET"]
-switch_env = { "sso-plan" = [] }
+switch_env = { "sso-plan" = [], "operator-status" = [], "operator-disable" = [], "operator-enable" = [] }
 
 # SPIRE's agent on this host and the host's own certificate (d06/apps/workload-identity-agent, the same as on
 # d05; asyla #1745; DEPLOY.md of theOrg workload-identity at main 08d7fb6e). No value but the theorg-registry

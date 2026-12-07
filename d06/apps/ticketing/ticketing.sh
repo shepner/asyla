@@ -1,6 +1,7 @@
 #!/bin/bash
 # theOrg's ticketing on d06 (Vikunja, vikunja-mcp). Usage: ticketing.sh [switch ...]
-# e.g. up|down|restart|backup|restore|verify|update|configure|sso-plan|logs. Switches can be combined.
+# e.g. up|down|restart|backup|restore|verify|update|configure|sso-plan|operator-status|logs. Switches
+# can be combined.
 # Loads ~/scripts/docker/common.env. No secret is in any file here: on d06 the workstation resolves
 # the three Dex client values from OpenBao at deploy and hands them to this process's environment
 # (TICKETING_DEPLOY_DEX_CLIENT_SECRET, TICKETING_MCP_DEX_CLIENT_SECRET,
@@ -11,6 +12,9 @@
 # verify fails unless /api/v1/info lists the provider keycloak, and warns when its version differs
 # from compose.yml's vikunja/vikunja pin (on d06 the binary is ticketing-configure's; the pin governs
 # only a replica); sso-plan shows, read-only, both versions and what an up would change.
+# operator-disable and operator-enable retire, or bring back, the operator's local Vikunja account
+# `shepner` (asyla #1693; theOrg ticketing DEPLOY.md "Retiring the operator's local account", step 2);
+# operator-status is their read-only check.
 # Data under /mnt/docker/Ticketing; backup = theOrg's one-shot backup image into
 # /mnt/docker/Ticketing/backup, then a mirror of that to /mnt/nas/data1/docker/Ticketing/mirror.
 # Start order and commands: theOrg ticketing DEPLOY.md (main 041215a, the #19 merge), "Start order".
@@ -162,12 +166,14 @@ do_configure() {
 
 # Only the host that serves vikunja.asyla.org backs up to $BACKUP_DIR: a copy that is not the live
 # ticketing (d06 before the cutover, a replica) would overwrite the live backup with its own data.
-# The rule of d04's gitea.sh.
+# The rule of d04's gitea.sh. operator-disable and operator-enable use it too, with their own words:
+# require_serving_host [WHAT WHY] ("not backing up", "only the host that serves it backs up to ...").
 require_serving_host() {
   local addrs mine a m
+  local what="${1:-not backing up}" why="${2:-only the host that serves it backs up to $BACKUP_DIR}"
   addrs="$(getent ahostsv4 "$SERVED_NAME" 2>/dev/null | awk '{print $1}' | sort -u)" || addrs=""
   if [ -z "$addrs" ]; then
-    echo "[ERROR] $SERVED_NAME does not resolve here; not backing up (only the host that serves it backs up to $BACKUP_DIR)" >&2
+    echo "[ERROR] $SERVED_NAME does not resolve here; $what ($why)" >&2
     exit 1
   fi
   mine="$(hostname -I 2>/dev/null)" || mine=""
@@ -176,7 +182,7 @@ require_serving_host() {
       [ "$a" = "$m" ] && return 0
     done
   done
-  echo "[ERROR] $SERVED_NAME resolves to ${addrs//$'\n'/ }, not to this host (${mine:-no address}); not backing up: $BACKUP_DIR belongs to the host that serves it" >&2
+  echo "[ERROR] $SERVED_NAME resolves to ${addrs//$'\n'/ }, not to this host (${mine:-no address}); $what: $why" >&2
   exit 1
 }
 
@@ -490,6 +496,232 @@ do_sso_plan() {
   echo "[PLAN] an up would: $change"
 }
 
+# The operator's local Vikunja account (asyla #1693): theOrg ticketing DEPLOY.md "Retiring the
+# operator's local account", step 2, at theOrg main 90170c5. The operator signs in through Keycloak
+# as another user; this local account (made by theOrg's alerts step before Keycloak) is unused. One
+# name and one id, never an argument: read on d06 2026-12-07, user id 27, issuer `local`, status 0.
+OPERATOR_LOCAL_USER="shepner"
+OPERATOR_LOCAL_ID="27"
+# The Vikunja binary in ticketing-configure (theOrg Dockerfile.configure: COPY --from the pinned
+# vikunja/vikunja image to /app/vikunja/vikunja), the image d06's vikunja runs. Run as
+# `docker compose exec` in the running container, it has that container's environment, so the same
+# database (VIKUNJA_DATABASE_PATH /db/vikunja.db) and files path. The working directory is the one
+# `serve` gives `vikunja web` (its os.chdir to the binary's directory): Vikunja v2.8.0 takes the
+# working directory as its default service.rootpath (pkg/config/config.go getRootpathLocation).
+VIKUNJA_CLI="/app/vikunja/vikunja"
+VIKUNJA_CLI_DIR="/app/vikunja"
+
+# Runs with the container's python on Vikunja's SQLite database, which it never opens for writing
+# and never opens live beside a WAL (argv: the username; for the tests, a database path, default
+# /db/vikunja.db, a copy directory, default /dev/shm, and a mount table, default /proc/self/mounts).
+# theOrg's _read_db rule (ticketing_configure.py, main): no -wal file beside it, the database is
+# opened immutable=1, which takes no lock and makes no -wal or -shm. A -wal file (Vikunja running):
+# a live open, even mode=ro, would make or map the -shm beside it and take WAL read locks, so the
+# database and its -wal are copied into a fresh private directory (mkdtemp, mode 0700) on a tmpfs,
+# the copy is queried (SQLite rebuilds the WAL index from the -wal, so it reads the rows not yet
+# checkpointed), and the directory is removed whatever happens. The live -shm is not copied, as in
+# theOrg: a copy taken while Vikunja writes could be torn, and SQLite does not need it. Refused
+# ("unreadable ...") unless the copy directory is a tmpfs (nothing of the database lands on a disk)
+# with room for twice the copy plus 1 MiB (theOrg's margin; vikunja has Docker's 64 MB /dev/shm,
+# the database and -wal were 19.1 MB on 2026-12-01, compose.vault.yml). Prints the number of users
+# whose name equals the username case folded, then, for exactly one, one tab-separated line: id,
+# username, issuer ("-" for none), status, and the counts of its owned projects, users_projects
+# shares, team_members rows, owned bots (users.bot_owner_id) and linked identities
+# (user_identities). Never the subject, email or password hash: they are not selected.
+# "unreadable NAME" on a database or file error. Tables and columns of Vikunja v2.8.0
+# (pkg/user/user.go; theOrg ticketing_configure.py left-alone reads the same).
+ACCOUNT_READ='
+import os, shutil, sqlite3, sys, tempfile
+db = sys.argv[2] if len(sys.argv) > 2 else "/db/vikunja.db"
+base = sys.argv[3] if len(sys.argv) > 3 else "/dev/shm"
+mounts = sys.argv[4] if len(sys.argv) > 4 else "/proc/self/mounts"
+
+def fs_type(directory):
+    try:
+        with open(mounts) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return ""
+    resolved = os.path.realpath(directory)
+    best, kind = "", ""
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        point = fields[1].replace("\\040", " ")
+        inside = resolved == point or resolved.startswith(point.rstrip("/") + "/")
+        if inside and len(point) >= len(best):
+            best, kind = point, fields[2]
+    return kind
+
+def read(c):
+    try:
+        rows = c.execute("SELECT id, username, issuer, status FROM users WHERE lower(username) = lower(?)",
+                         (sys.argv[1],)).fetchall()
+        print(len(rows))
+        if len(rows) == 1:
+            uid, name, issuer, status = rows[0]
+            def count(q):
+                return c.execute(q, (uid,)).fetchone()[0]
+            held = [count("SELECT count(*) FROM projects WHERE owner_id = ?"),
+                    count("SELECT count(*) FROM users_projects WHERE user_id = ?"),
+                    count("SELECT count(*) FROM team_members WHERE user_id = ?"),
+                    count("SELECT count(*) FROM users WHERE bot_owner_id = ?"),
+                    count("SELECT count(*) FROM user_identities WHERE user_id = ?")]
+            print("\t".join(str(v) for v in [uid, name, issuer or "-", status or 0] + held))
+    finally:
+        c.close()
+
+def main():
+    wal = db + "-wal"
+    if not os.path.exists(wal):
+        read(sqlite3.connect("file:" + db + "?immutable=1", uri=True))
+        return
+    kind = fs_type(base) if os.path.isdir(base) else ""
+    if kind not in ("tmpfs", "ramfs"):
+        print("unreadable " + base + " is not a tmpfs (" + (kind or "absent") + "): the database is not copied to a disk")
+        return
+    need = os.path.getsize(db) + os.path.getsize(wal)
+    if shutil.disk_usage(base).free < need * 2 + (1 << 20):
+        print("unreadable " + base + " has too little room for a copy of the database (" + str(need >> 20) + " MiB)")
+        return
+    work = tempfile.mkdtemp(prefix="ticketing-db-", dir=base)
+    try:
+        copy = os.path.join(work, os.path.basename(db))
+        shutil.copyfile(db, copy)
+        shutil.copyfile(wal, copy + "-wal")
+        read(sqlite3.connect(copy))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+try:
+    main()
+except (sqlite3.Error, OSError) as e:
+    print("unreadable " + type(e).__name__)
+'
+
+# Vikunja v2.8.0's user statuses (pkg/user/user.go: StatusActive = 0, then iota).
+status_name() {
+  case "$1" in
+    0) echo active ;; 1) echo "email confirmation required" ;; 2) echo disabled ;; 3) echo locked ;;
+    *) echo unknown ;;
+  esac
+}
+
+# Sets ACCT_ID, ACCT_NAME, ACCT_ISSUER, ACCT_STATUS and ACCT_HOLDS (owned projects, users_projects,
+# team_members, owned bots, linked identities) from ACCOUNT_READ in the running vikunja container,
+# and prints them as two [ACCOUNT] lines. Returns 1 with an ERROR unless exactly one account is named
+# OPERATOR_LOCAL_USER (case folded), with that exact name and issuer `local`.
+read_operator_account() {
+  local out first row extra v owned shares teams bots idents
+  ACCT_ID="" ACCT_NAME="" ACCT_ISSUER="" ACCT_STATUS="" ACCT_HOLDS="" ACCT_BOTS="" ACCT_IDENTITIES=""
+  if ! out="$(run_compose exec -T vikunja python -c "$ACCOUNT_READ" "$OPERATOR_LOCAL_USER")"; then
+    echo "[ERROR] could not read Vikunja's users in the vikunja container (is vikunja running? \`ticketing.sh verify\`)" >&2
+    return 1
+  fi
+  first="${out%%$'\n'*}"
+  case "$first" in
+    1) ;;
+    0) echo "[ERROR] no Vikunja account named $OPERATOR_LOCAL_USER" >&2; return 1 ;;
+    unreadable*) echo "[ERROR] reading Vikunja's users failed (${first#unreadable }); nothing changed" >&2; return 1 ;;
+    ''|*[!0-9]*) echo "[ERROR] the users read gave no count; nothing changed" >&2; return 1 ;;
+    *) echo "[ERROR] $first Vikunja accounts are named $OPERATOR_LOCAL_USER (case folded), not one; nothing changed" >&2; return 1 ;;
+  esac
+  row="$(sed -n 2p <<< "$out")"
+  IFS=$'\t' read -r ACCT_ID ACCT_NAME ACCT_ISSUER ACCT_STATUS owned shares teams bots idents extra <<< "$row"
+  for v in "$ACCT_ID" "$ACCT_STATUS" "$owned" "$shares" "$teams" "$bots" "$idents"; do
+    case "$v" in ''|*[!0-9]*) echo "[ERROR] the users read gave an unexpected line; nothing changed" >&2; return 1 ;; esac
+  done
+  [ -z "${extra:-}" ] || { echo "[ERROR] the users read gave an unexpected line; nothing changed" >&2; return 1; }
+  ACCT_BOTS="$bots" ACCT_IDENTITIES="$idents"
+  ACCT_HOLDS="owned projects $owned, users_projects $shares, team_members $teams, owned bots $bots, linked identities $idents"
+  echo "[ACCOUNT] user id $ACCT_ID, username $ACCT_NAME, issuer $ACCT_ISSUER, status $ACCT_STATUS ($(status_name "$ACCT_STATUS"))"
+  echo "[ACCOUNT] holds: $ACCT_HOLDS"
+  if [ "$ACCT_NAME" != "$OPERATOR_LOCAL_USER" ] || [ "$ACCT_ISSUER" != local ]; then
+    echo "[ERROR] the account is not the local user $OPERATOR_LOCAL_USER (username $ACCT_NAME, issuer $ACCT_ISSUER); nothing changed" >&2
+    return 1
+  fi
+}
+
+# operator-status: read-only (no CLI, no API call, no vault): the account's line and what it holds.
+do_operator_status() {
+  if is_replica; then
+    echo "[INFO] replica of $SERVING_HOST ($(hostname -s)): this is the replica's copy of the database"
+  fi
+  read_operator_account
+}
+
+# operator-disable / operator-enable: DEPLOY.md step 2 with its checks. Production only (never a
+# replica; only on the host vikunja.asyla.org resolves to). Reads the account first and refuses
+# unless it is the one local user OPERATOR_LOCAL_USER with id OPERATOR_LOCAL_ID; already in the
+# target state is a no-op. disable also refuses unless owned bots and linked identities are 0: the
+# two step-1 counts (a disabled owner stops its bots, and a linked Keycloak sign-in would land on the
+# disabled account); the rest of DEPLOY.md step 1 is checked before approval, not by this switch.
+# enable only re-enables a disabled account (status 2), never a locked one or one awaiting email
+# confirmation. Then `vikunja user change-status ID --disable|--enable` (v2.8.0
+# pkg/cmd/user.go L382-L419), and the account read again: fails unless it is still user id
+# OPERATOR_LOCAL_ID, the status is the target and what it holds is unchanged (DEPLOY.md: "its shares
+# stay ... check both after the step"). That its sign-in is refused is not checked here: try it, as
+# DEPLOY.md says.
+do_operator_change() {
+  local action="$1" want before
+  if is_replica; then
+    echo "[ERROR] operator-$action changes production's Vikunja account; never on a replica" >&2
+    return 1
+  fi
+  require_serving_host "not changing the account" "only the host that serves it holds the live Vikunja"
+  read_operator_account || return 1
+  if [ "$ACCT_ID" != "$OPERATOR_LOCAL_ID" ]; then
+    echo "[ERROR] $OPERATOR_LOCAL_USER is user id $ACCT_ID, not $OPERATOR_LOCAL_ID (read 2026-12-07); nothing changed" >&2
+    return 1
+  fi
+  case "$action" in
+    disable)
+      want=2
+      if [ "$ACCT_STATUS" = 2 ]; then
+        echo "[INFO] $OPERATOR_LOCAL_USER (user id $ACCT_ID) is already disabled; nothing to do"
+        return 0
+      fi
+      if [ "$ACCT_BOTS" != 0 ] || [ "$ACCT_IDENTITIES" != 0 ]; then
+        echo "[ERROR] owned bots $ACCT_BOTS, linked identities $ACCT_IDENTITIES: both must be 0 before a disable (the two step-1 counts of DEPLOY.md, Retiring the operator's local account; the rest of step 1 is checked before approval, not by this switch); nothing changed" >&2
+        return 1
+      fi
+      ;;
+    enable)
+      want=0
+      if [ "$ACCT_STATUS" = 0 ]; then
+        echo "[INFO] $OPERATOR_LOCAL_USER (user id $ACCT_ID) is already active; nothing to do"
+        return 0
+      fi
+      if [ "$ACCT_STATUS" != 2 ]; then
+        echo "[ERROR] status $ACCT_STATUS ($(status_name "$ACCT_STATUS")): operator-enable re-enables a disabled account only; nothing changed" >&2
+        return 1
+      fi
+      ;;
+    *) return 1 ;;
+  esac
+  before="$ACCT_HOLDS"
+  echo "[INFO] $VIKUNJA_CLI user change-status $ACCT_ID --$action"
+  if ! run_compose exec -T -w "$VIKUNJA_CLI_DIR" vikunja "$VIKUNJA_CLI" user change-status "$ACCT_ID" "--$action"; then
+    echo "[ERROR] vikunja user change-status $ACCT_ID --$action failed; check with operator-status" >&2
+    return 1
+  fi
+  read_operator_account || return 1
+  if [ "$ACCT_ID" != "$OPERATOR_LOCAL_ID" ]; then
+    echo "[ERROR] after change-status, $OPERATOR_LOCAL_USER reads as user id $ACCT_ID, not $OPERATOR_LOCAL_ID; check with operator-status" >&2
+    return 1
+  fi
+  if [ "$ACCT_STATUS" != "$want" ]; then
+    echo "[ERROR] $OPERATOR_LOCAL_USER's status is $ACCT_STATUS ($(status_name "$ACCT_STATUS")) after change-status, not $want ($(status_name "$want"))" >&2
+    return 1
+  fi
+  if [ "$ACCT_HOLDS" != "$before" ]; then
+    echo "[ERROR] what $OPERATOR_LOCAL_USER holds changed: before: $before; after: $ACCT_HOLDS" >&2
+    return 1
+  fi
+  echo "[INFO] $OPERATOR_LOCAL_USER (user id $ACCT_ID) is now $(status_name "$want") (status $want); what it holds is unchanged"
+}
+
 run_cmd() {
   local cmd="$1"
   case "$cmd" in
@@ -538,6 +770,15 @@ run_cmd() {
     sso-plan)
       do_sso_plan
       ;;
+    operator-status)
+      do_operator_status
+      ;;
+    operator-disable)
+      do_operator_change disable
+      ;;
+    operator-enable)
+      do_operator_change enable
+      ;;
     *)
       return 1
       ;;
@@ -568,6 +809,17 @@ usage() {
   echo "  sso-plan  - Read-only, no secret: the running vikunja's image and command, the target's (image, command," >&2
   echo "              Keycloak flag, environment names only), the target image's revision, the live" >&2
   echo "              /api/v1/info sign-in state, the live and pinned Vikunja versions, and what an up would change" >&2
+  echo "  operator-status  - Read-only (Vikunja's database, read-only, in the running vikunja): the local account" >&2
+  echo "              $OPERATOR_LOCAL_USER's user id, username, issuer and status, and the counts of what it holds;" >&2
+  echo "              fails unless it is exactly one local user" >&2
+  echo "  operator-disable - Disable $OPERATOR_LOCAL_USER (vikunja user change-status ID --disable; DEPLOY.md, Retiring" >&2
+  echo "              the operator's local account, step 2). Never on a replica; refused unless $SERVED_NAME resolves" >&2
+  echo "              to this host, the account is the one local user, user id $OPERATOR_LOCAL_ID, with no owned bot" >&2
+  echo "              and no linked identity. Already disabled: nothing to do. Reads it back: fails unless still" >&2
+  echo "              user id $OPERATOR_LOCAL_ID, disabled, and what it holds is unchanged" >&2
+  echo "  operator-enable  - The reverse (--enable): the same host, account and id checks; re-enables a disabled" >&2
+  echo "              account only (already active: nothing to do); reads it back: fails unless still user id" >&2
+  echo "              $OPERATOR_LOCAL_ID, active, and what it holds is unchanged" >&2
   echo "  logs      - Follow logs (optionally for one service)" >&2
 }
 
