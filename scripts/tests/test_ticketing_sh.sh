@@ -9,7 +9,7 @@
 set -uo pipefail
 # A value exported in the caller's shell must not reach a case that does not set it.
 unset TICKETING_MCP_WAIT_S STUB_MCP STUB_MCP_DOWN STUB_MCP_NO_CONTAINER STUB_INFO STUB_VERSION STUB_RUNNING STUB_MISSING
-unset STUB_ACCT STUB_READ_FAIL STUB_CHANGE_FAIL STUB_CHANGE_NOOP STUB_CHANGE_SHARES
+unset STUB_ACCT STUB_READ_FAIL STUB_CHANGE_FAIL STUB_CHANGE_NOOP STUB_CHANGE_SHARES STUB_CHANGE_ID
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 T="$(mktemp -d)"
@@ -49,7 +49,8 @@ PULL_NAME="TICKETING_REGISTRY_PULL_TOKEN"
 # For the operator-* switches (asyla #1693): `exec -T vikunja python -c` (the account read) prints the
 # file STUB_ACCT, as ACCOUNT_READ would (a count, then one tab-separated line), and fails with
 # STUB_READ_FAIL; `user change-status ID --disable|--enable` sets that line's status to 2 or 0
-# (STUB_CHANGE_NOOP: leaves it; STUB_CHANGE_SHARES: also moves users_projects; STUB_CHANGE_FAIL: exit 1).
+# (STUB_CHANGE_NOOP: leaves it; STUB_CHANGE_SHARES: also moves users_projects; STUB_CHANGE_ID: also
+# sets the user id to that value, as if the name now read as another account; STUB_CHANGE_FAIL: exit 1).
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s#-f [^ ]*/compose.vault.yml#-f compose.vault.yml#; s# --project-directory [^ ]*##; s#-c .*#-c PROBE#" >> "$STUB_LOG"
@@ -65,7 +66,8 @@ case "$*" in
     [ -z "${STUB_CHANGE_FAIL:-}" ] || exit 1
     case "$*" in *" --disable") s=2 ;; *" --enable") s=0 ;; *) exit 64 ;; esac
     if [ -z "${STUB_CHANGE_NOOP:-}" ]; then
-      awk -F'\t' -v OFS='\t' -v s="$s" -v m="${STUB_CHANGE_SHARES:-}" 'NR == 2 {$4 = s; if (m != "") $6 = $6 + 1} {print}' \
+      awk -F'\t' -v OFS='\t' -v s="$s" -v m="${STUB_CHANGE_SHARES:-}" -v id="${STUB_CHANGE_ID:-}" \
+        'NR == 2 {$4 = s; if (m != "") $6 = $6 + 1; if (id != "") $1 = id} {print}' \
         "$STUB_ACCT" > "$STUB_ACCT.new" && mv "$STUB_ACCT.new" "$STUB_ACCT"
     fi
     echo "User status successfully changed" ;;
@@ -457,6 +459,14 @@ STUB_CHANGE_SHARES=1 STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 operator-
 [ "$rc" -ne 0 ] && echo "$OUT" | grep -qF "what shepner holds changed: before: owned projects 3, users_projects 5" \
   && echo "$OUT" | grep -qF "after: owned projects 3, users_projects 6" \
   && ok "operator-disable after which a share moved: fails, naming both" || bad "operator-disable shares" "rc=$rc; $OUT"
+# The read back names another user id (status and holdings as wanted): fails on the id.
+for sw in disable enable; do
+  if [ "$sw" = disable ]; then acct 1 "$ACTIVE"; else acct 1 "27 shepner local 2 3 5 1 0 0"; fi
+  STUB_CHANGE_ID=28 STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.65 run d06 "operator-$sw"; rc=$?
+  [ "$rc" -ne 0 ] && echo "$OUT" | grep -qF "after change-status, shepner reads as user id 28, not 27" \
+    && ! echo "$OUT" | grep -q 'is now ' \
+    && ok "operator-$sw whose read back is another user id: fails on the id" || bad "operator-$sw id" "rc=$rc; $OUT"
+done
 unset STUB_ACCT
 
 # The usage names the three switches.
@@ -477,7 +487,8 @@ print(sorted(apps[0]['switch_env'].items()), apps[0].get('switch_args'))
   || bad "host.toml switch_env" "$got"
 
 # ACCOUNT_READ itself, against SQLite databases with Vikunja 2.8.0's columns: the count, one line
-# with no subject, email or hash, the database unchanged, and no -wal or -shm made beside it.
+# with no subject, email or hash, the database unchanged, and no -wal or -shm made beside it (with
+# a -wal, only a tmpfs copy is opened, and removed).
 code="$(sed -n "/^ACCOUNT_READ='$/,/^'$/p" "$REPO/d06/apps/ticketing/ticketing.sh" | sed '1d;$d')"
 mkdb() {   # mkdb PATH [wal]
   python3 - "$1" "${2:-}" <<'PY'
@@ -517,22 +528,57 @@ got="$(python3 -c "$code" SHEPNER "$T/db1/vikunja.db" | head -1)"
 [ "$got" = 1 ] && ok "ACCOUNT_READ matches the name case folded (the switch then refuses another case)" || bad "ACCOUNT_READ case" "$got"
 got="$(python3 -c "$code" nobody "$T/db1/vikunja.db")"
 [ "$got" = 0 ] && ok "ACCOUNT_READ: no such account prints 0" || bad "ACCOUNT_READ none" "$got"
-# A WAL database whose last write is still in the -wal file (Vikunja running): read with mode=ro, sees it.
+# With a -wal file the live database is never opened: it and its -wal are copied into a fresh
+# directory under the copy directory (argv 3), which must be a tmpfs in the mount table (argv 4),
+# and removed after. Here a fake mount table makes $T/shm a tmpfs; macOS has no /proc/self/mounts.
+mkdir -p "$T/shm" "$T/db3" "$T/db4"
+shm_real="$(cd "$T/shm" && pwd -P)"
+printf '/dev/disk1s1 / apfs rw 0 0\ntmpfs %s tmpfs rw,nosuid,nodev 0 0\n' "$shm_real" > "$T/mounts"
+printf '/dev/disk1s1 / apfs rw 0 0\n' > "$T/mounts.disk"
+# A WAL database whose last write is still in the -wal file, its writer open (Vikunja running): the
+# copy sees the write. Then db3 gets a copy of that database and its -wal with no -shm: a live
+# open, even mode=ro, would make a -shm beside it.
 mkdb "$T/db2/vikunja.db" wal
-python3 - "$T/db2/vikunja.db" "$code" > "$T/walout" 2>&1 <<'PY'
-import sqlite3, subprocess, sys
-db, code = sys.argv[1], sys.argv[2]
+python3 - "$T/db2/vikunja.db" "$code" "$T/shm" "$T/mounts" "$T/db3" > "$T/walout" 2>&1 <<'PY'
+import shutil, sqlite3, subprocess, sys
+db, code, shm, mounts, db3 = sys.argv[1:6]
 w = sqlite3.connect(db)
 w.execute("PRAGMA wal_autocheckpoint=0")
 w.execute("UPDATE users SET status = 2 WHERE id = 27")
 w.commit()
 # The writer stays open, as a running Vikunja does, so the change is only in vikunja.db-wal.
-out = subprocess.run([sys.executable, "-c", code, "shepner", db], capture_output=True, text=True).stdout
+out = subprocess.run([sys.executable, "-c", code, "shepner", db, shm, mounts], capture_output=True, text=True).stdout
 print(out.splitlines()[1].split("\t")[3] if len(out.splitlines()) > 1 else "none:" + out)
+shutil.copyfile(db, db3 + "/vikunja.db")
+shutil.copyfile(db + "-wal", db3 + "/vikunja.db-wal")
 w.close()
 PY
-[ "$(cat "$T/walout")" = 2 ] && ok "ACCOUNT_READ (WAL, Vikunja running): mode=ro reads the uncheckpointed status" \
-  || bad "ACCOUNT_READ wal" "$(cat "$T/walout")"
+[ "$(cat "$T/walout")" = 2 ] && [ -z "$(ls -A "$T/shm")" ] \
+  && ok "ACCOUNT_READ (WAL, Vikunja running): the copy reads the uncheckpointed status; the copy is removed" \
+  || bad "ACCOUNT_READ wal" "$(cat "$T/walout") [$(ls -A "$T/shm")]"
+# The live directory: no -shm made, the database and -wal unchanged (a live mode=ro open makes a -shm).
+sum3="$(cat "$T/db3/vikunja.db" "$T/db3/vikunja.db-wal" | cksum)"
+got="$(python3 -c "$code" shepner "$T/db3/vikunja.db" "$T/shm" "$T/mounts")"
+[ "$(echo "$got" | sed -n 2p | cut -f4)" = 2 ] && [ "$(ls -A "$T/db3" | tr '\n' ' ')" = "vikunja.db vikunja.db-wal " ] \
+  && [ "$(cat "$T/db3/vikunja.db" "$T/db3/vikunja.db-wal" | cksum)" = "$sum3" ] && [ -z "$(ls -A "$T/shm")" ] \
+  && ok "ACCOUNT_READ (WAL, no -shm): reads the -wal's write; no -shm beside the live database, nothing changed there" \
+  || bad "ACCOUNT_READ live open" "[$got] [$(ls -A "$T/db3")] [$(ls -A "$T/shm")]"
+# A copy directory that is not a tmpfs (or a mount table that cannot be read): refused, nothing copied.
+got="$(python3 -c "$code" shepner "$T/db3/vikunja.db" "$T/shm" "$T/mounts.disk")"
+[ "$got" = "unreadable $T/shm is not a tmpfs (apfs): the database is not copied to a disk" ] && [ -z "$(ls -A "$T/shm")" ] \
+  && ok "ACCOUNT_READ: a copy directory that is not a tmpfs is refused" || bad "ACCOUNT_READ not tmpfs" "[$got]"
+got="$(python3 -c "$code" shepner "$T/db3/vikunja.db" "$T/shm" "$T/no-such-mounts")"
+case "$got" in "unreadable $T/shm is not a tmpfs (absent)"*) ok "ACCOUNT_READ: an unreadable mount table is refused" ;;
+  *) bad "ACCOUNT_READ no mount table" "[$got]" ;; esac
+# A database error on the copy (a database with no users table, a -wal beside it): unreadable, and
+# the copy still removed.
+python3 -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('CREATE TABLE x (id INTEGER)'); c.commit(); c.close()" \
+  "$T/db4/broken.db"
+: > "$T/db4/broken.db-wal"
+got="$(python3 -c "$code" shepner "$T/db4/broken.db" "$T/shm" "$T/mounts")"
+[ "$got" = "unreadable OperationalError" ] && [ -z "$(ls -A "$T/shm")" ] \
+  && ok "ACCOUNT_READ: a database error on the copy is unreadable; the copy is removed even so" \
+  || bad "ACCOUNT_READ error cleanup" "[$got] [$(ls -A "$T/shm")]"
 got="$(python3 -c "$code" shepner "$T/db1/missing.db")"
 case "$got" in unreadable*) ok "ACCOUNT_READ on a missing database: unreadable" ;; *) bad "ACCOUNT_READ missing" "$got" ;; esac
 

@@ -59,22 +59,28 @@ theOrg's own `deploy.yml` does not target d06.
   Keycloak as another user), retired by theOrg ticketing DEPLOY.md "Retiring the operator's local
   account" (main `90170c5`), step 2, each change with the operator's approval of that exact command.
   From `~/local/asyla`:
-  - `projects/asyla-hosts/scripts/app_switch.sh d06 ticketing operator-status`: read-only. Vikunja's
-    SQLite database read-only (`mode=ro`, or `immutable=1` with no `-wal` file) with python in the
-    running `vikunja` container: the user id, username, issuer and status (never the subject, email
+  - `projects/asyla-hosts/scripts/app_switch.sh d06 ticketing operator-status`: read-only, with
+    python in the running `vikunja` container, by theOrg's `_read_db` rule: with no `-wal` file,
+    Vikunja's SQLite database is opened `immutable=1` (no lock, no `-wal` or `-shm` made); with one
+    (Vikunja running), the live database is never opened: it and its `-wal` are copied into a fresh
+    private directory on the container's `/dev/shm` tmpfs (refused if that is not a tmpfs or lacks
+    room for twice the copy plus 1 MiB), the copy is read, and the directory is removed even on an
+    error. It reads the user id, username, issuer and status (never the subject, email
     or hash), and the counts of its owned projects, `users_projects` shares, `team_members` rows,
     owned bots and linked identities. Fails unless exactly one account is named `shepner` and it is
     local. Not Vikunja's `user list`, which DEPLOY.md says is not a pure read (it runs the start-up
     migrations) and which prints emails and subjects.
   - `... operator-disable`: refused on a replica and unless `vikunja.asyla.org` resolves to this host;
     reads the account first and refuses unless it is that one local user with id 27, owning no bot
-    and with no linked identity (DEPLOY.md step 1). Already disabled: nothing to do. Then
+    and with no linked identity: the two step-1 counts (owned bots, linked identities); the rest of
+    DEPLOY.md step 1 is checked before approval, not by this switch. Already disabled: nothing to do. Then
     `docker compose exec -T -w /app/vikunja vikunja /app/vikunja/vikunja user change-status 27 --disable`
     (the binary of the `ticketing-configure` image d06's `vikunja` runs, with that container's
-    database and environment) and the account read again: fails unless its status is 2 (disabled)
-    and what it holds is unchanged. That its local sign-in is then refused is DEPLOY.md's other
+    database and environment) and the account read again: fails unless it is still user id 27, its
+    status is 2 (disabled) and what it holds is unchanged. That its local sign-in is then refused is DEPLOY.md's other
     check after the step, done by hand.
-  - `... operator-enable`: the reverse (`--enable`), on a disabled account only.
+  - `... operator-enable`: the reverse (`--enable`), on a disabled account only, with the same
+    read-back (user id 27, status 0, holdings unchanged).
 - Images: pulled with the `theorg-registry` read:package token, which the workstation hands over
   at use (build_host.py `pull_token_env`, as `TICKETING_REGISTRY_PULL_TOKEN`); see `ticketing.sh`.
 - Data: `/mnt/docker/Ticketing/{db,mcp-data,backup,vector}`. `db` is the system of record.
