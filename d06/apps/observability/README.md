@@ -55,7 +55,7 @@ the images disagree. It prints that revision and passes it to `verify`. The imag
   `PROMETHEUS_RETENTION_SIZE` and `TRENDS_RETENTION_SIZE` from the environment if one is ever set.
 - Ports: none on every address; each published port is on `127.0.0.1` only: Prometheus `9090`,
   trends `9107` (container `9090`), Alertmanager `9093`, alert-relay `9111`, Vector `9598`,
-  docker-state-exporter `9099`. Loki (`3100`, plain HTTP, reached in the stack as `loki:3100`),
+  docker-state-exporter `9099`. Loki (`3100`, plain HTTP, reached as `loki:3100` only on `observability-loki`),
   the three gateways (each `3100`, plain HTTP, reached by Caddy by its edge alias on `loki-edge`),
   the pushgateway (`9091`, reached only on `push`), prometheus-ingest (`9090`, reached only on
   `ingest`), alert-relay's health port, emporia-collector (`9108`), scrape-proxy (`9119`) and
@@ -79,20 +79,24 @@ the images disagree. It prints that revision and passes it to `verify`. The imag
   resolves to its gateway's `loki-edge` address. `prometheus.asyla.org` refuses the write paths
   (`/api/v1/write`, `/api/v1/otlp`), so the operations Prometheus takes no write through Caddy.
   The proxy entries belong to the asyla `internal-access` repo (`hosts/d06/Caddyfile`).
-- Networks: beside `observability-net`, four external networks, each `internal` (no egress):
+- Networks: beside `observability-net`, five external networks, each `internal` (no egress):
   `observability-loki-edge` (`loki-edge`, above); `observability-ingest` (`ingest`), where
   prometheus-ingest's receiver takes writes, joined only by prometheus-write-gateway, the
   operations Prometheus and prometheus-ingest; `observability-push` (`push`), where anything on it
   can push to or wipe the pushgateway, joined only by pushgateway-gateway, the operations
   Prometheus (which scrapes the pushgateway there) and the pushgateway, which is no longer on
-  `observability-net`; `docker-ro` (asyla #1844), where docker-ro-proxy serves the Docker API,
+  `observability-net`; `observability-loki` (`loki-net`, asyla #1937), where anything on it can push to
+  Loki with no account, joined only by Loki, which is no longer on `observability-net`, loki-gateway
+  (its one way in for a push, with an account) and Loki's readers: the operations Prometheus (its
+  scrape), alert-relay (logql queries) and Alertmanager (Loki's ruler posts there)
+  ([Loki on its own network](#loki-on-its-own-network-asyla-1937)); `docker-ro` (asyla #1844), where docker-ro-proxy serves the Docker API,
   joined only by the proxy, docker-state-exporter, Vector and communications' Vector, which shares
   it as it shares `observability-net`
   ([Docker socket behind a read-only proxy](#docker-socket-behind-a-read-only-proxy-asyla-1844)).
   Being external, compose never makes or removes them: `observability.sh`
-  makes all four before every `up` (`ensure_networks`), with or without alert-relay's token and
+  makes all five before every `up` (`ensure_networks`), with or without alert-relay's token and
   on a replica too (compose needs every external network a started service joins: the operations
-  Prometheus joins `ingest` and `push`), and refuses one that exists and is not internal (compose
+  Prometheus joins `ingest`, `push` and `loki-net`, and Loki `loki-net`), and refuses one that exists and is not internal (compose
   would use it as it is). internal-access makes `observability-loki-edge` the same way from
   `hosts/d06/networks.txt` (`observability-loki-edge internal`). Either stack may start first, and
   `down` leaves the networks, so the proxy's `up` never fails with "declared as external, but
@@ -495,6 +499,54 @@ finds no `forwarder="vector-observability"` line from vector-1 since its start w
 revert MR of step 5, install the scripts on d06 and run `deploy_role.py`: vector-1 goes back to `observability-vector`
 at `OBSERVABILITY_TAG`, pushing to `loki:3100` with no account.
 
+### Loki on its own network (asyla #1937)
+
+Why: Loki takes a push from anything that reaches it, with no account (`auth_enabled: false`, on HTTP `3100` and gRPC `9096`).
+Asked "Once #1935 is done, should Loki refuse unauthenticated pushes?", the operator answered "Yes, after #1935" (2026-12-06).
+Since #1935 every forwarder pushes through loki-gateway with its own account, so Loki left `observability-net` for
+`observability-loki` (`loki-net`), an internal network made by `ensure_networks` like `observability-push` and
+`observability-ingest`. Only loki-gateway (upstream), the operations Prometheus (scrape), alert-relay (reads, still
+`http://loki:3100`) and Alertmanager (Loki's ruler posts to `alertmanager:9093`) join it. From `observability-net`
+(both Vectors, Caddy, the exporters, emporia-collector, scrape-proxy and the rest) the name `loki` no longer resolves,
+and neither `3100` nor `9096` can be reached. A push through `https://loki.asyla.org` with no account gets 401 from the
+gateway. The verify probes that read Loki (`observability.sh vector_lines`, `docker_ro_check.sh loki_lines`) ask from
+inside `loki-1` (`127.0.0.1:3100`, busybox wget, no account), as `alert-test` already pushed its line.
+
+Not `auth_enabled: true`: `X-Scope-OrgID` names a tenant, it is not a credential, so any caller could still push with
+a made-up one; every reader and the ruler's tenant directory would change; and gRPC `9096` would stay open.
+
+Accepted, as for `push` and `ingest`: the four other members of `observability-loki`, and anyone with `docker exec` on
+d06, can still push with no account. Reads are unchanged: alert-relay and the scrape still need no account.
+
+The deploy applies it with a plain `up`, nothing taken down first: `up` recreates Loki, the operations Prometheus and
+Alertmanager on their new networks, then starts each holder by itself (`up --no-deps`), which recreates loki-gateway
+and alert-relay on theirs (measured with Compose v5.8.1, d06's version, on a throwaway project, 2026-12-07). Between
+Loki's recreation and loki-gateway's, the gateway cannot reach Loki and answers 502; Vector retries a 5xx, unlike a
+401 (Vector 0.56.0 `src/sinks/loki/service.rs`, `LokiRetryLogic`: every server error but 501, and 429). vector-1's settings do not change, so it is not recreated.
+
+In one sitting, after the MR is reviewed and the operator has said yes in the session that deploys:
+
+1. Read the baseline: each forwarder's lines in 5 minutes and newest line (`vector-communications`, `vector-observability`),
+   and each Vector's loki sink answers (`check_vector_sink`'s counters on `:9598`).
+2. Merge; at once push a revert branch of the merge and open its MR, unmerged.
+3. Install the scripts on d05 and d06 ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy), step 2), then
+   [deploy](#deploy) with `deploy_role.py`; its `verify` has to pass.
+4. Check on d06:
+   - `docker network inspect observability-loki`: internal, its members exactly loki-1, loki-gateway-1, prometheus-1,
+     alert-relay-1 and alertmanager-1; loki-1 on no other network.
+   - From vector-1 and communications-vector-1 (`observability-net`): `loki` does not resolve, and loki-1's old address
+     answers neither `3100` nor `9096`.
+   - With no account, a push to `https://loki.asyla.org/loki/api/v1/push` gets 401.
+   - Both forwarders' loki sinks have new 204s and no 401, 403 or error, and their newest lines stay fresh at about the baseline rate.
+   - alert-relay's logql queries succeed (`alert-test`), `up{job="loki"}` is 1, and the ruler reaches Alertmanager: one
+     `{job="loki-ruler-selftest"}` line pushed inside loki-1, under a short Alertmanager silence of `LokiRulerSelfTest`,
+     shows that alert in Alertmanager (silenced, so nothing is filed).
+
+Back out: when a forwarder's sink shows a 401, 403 or error, or no new 204 for 5 minutes, or alert-relay, the scrape or
+the ruler cannot reach Loki: merge the revert MR of step 2, install the scripts on d06 and run `deploy_role.py`. Its `up`
+puts Loki back on `observability-net` and the four others off `observability-loki`, which stays, empty and internal
+(`down` never removes a network). Pushes then work again as they did before; no data moves.
+
 ## Hardware alerts (asyla #610)
 
 asyla's hardware checkers write `asyla_hw_problem{host,key,severity} 1` (one series per open
@@ -701,10 +753,11 @@ since asyla #1935; before it over plain HTTP inside `observability-net`), and th
 Loki sink named `/etc/loki-ca/root_ca.crt`; at f757911 no Vector file names a CA or has a tls block.
 
 alert-relay's log lines are on too: for an alert with a `logql` annotation the relay runs it
-against `LOKI_QUERY_URL`, here Loki itself at `http://loki:3100` inside `observability-net`, from
+against `LOKI_QUERY_URL`, here Loki itself at `http://loki:3100` on `observability-loki`, from
 `LOGQL_LOOKBACK_SECONDS` (900) before the alert's start to now, and puts the newest lines in the task it
 opens (theOrg `alert-relay/relay.py` `log_section` at b5bd228). Loki has `auth_enabled: false`
-(theOrg `loki-config-http.yaml` at b5bd228) and plain HTTP, as Prometheus reaches it (and `verify`'s queries, with vector-1's wget; vector-1 pushes through loki-gateway since asyla #1935).
+(theOrg `loki-config-http.yaml` at b5bd228) and plain HTTP, as Prometheus reaches it (and `verify`'s queries, with loki-1's own wget to
+`127.0.0.1:3100` since asyla #1937; vector-1 pushes through loki-gateway since asyla #1935).
 The relay fetches only with its query password as well (`loki_password`, `ALERT_RELAY_LOKI_KV`),
 which it sends as Basic auth `alert-relay:<password>`: Loki ignores it, and loki-gateway would
 check it were the relay to query through the gateway. At b5bd228 the only theOrg rule with a `logql` annotation is
@@ -746,7 +799,8 @@ service (`compose.yml`) with d06's settings: `LOKI_GATEWAY_TLS` off, so it serve
 needs no step-ca, provisioner or `loki-ca` volume (theOrg `loki-gateway/main.go`, `loadConfig`
 returns before them); no published port; the accounts of `loki-clients.toml`, read from
 `secret/hubs/asyla/own/loki-clients/<name>` (Secrets, above). TLS ends
-at d06's Caddy, which reaches the gateway on `loki-edge` only (Names, above). alert-relay stays
+at d06's Caddy, which reaches the gateway on `loki-edge` only (Names, above). The gateway reaches Loki on
+`observability-loki` ([Loki on its own network](#loki-on-its-own-network-asyla-1937)). alert-relay stays
 on `loki:3100` inside the stack; Vector pushes through `loki.asyla.org` as `vector-observability` since asyla #1935
 ([vector-1 by SPIFFE identity](#vector-1-by-spiffe-identity-asyla-1935)). A replica runs no gateway: it would read production's OpenBao. The volumes `loki-tls` and
 `loki-gateway-auth` on d06, from the first deploy, are unused; deleting them is the operator's
@@ -832,8 +886,8 @@ Alertmanager, `docker_container_running` on `9099` (read through the proxy),
 the trends retention is a size, the three blackbox self-probes, every target of the operations
 Prometheus (below), and (not on a replica) that Vector's container logs reach Loki: lines labelled
 `forwarder="vector-observability"` since `vector-1` started, 10 minutes at most (so a recreated Vector
-must ship its own; the last 10 minutes when its start time cannot be read), read from inside the network
-(`vector-1`'s wget to `loki:3100`), after its sign-in (`check_vector_signin`: no `vector-spiffe: ` or
+must ship its own; the last 10 minutes when its start time cannot be read), read from inside Loki
+(`loki-1`'s wget to `127.0.0.1:3100`, since asyla #1937), after its sign-in (`check_vector_signin`: no `vector-spiffe: ` or
 `vector-entrypoint: LOKI_TLS` line in its log since it started) and before its loki sink's answers (`check_vector_sink`:
 no 401, 403 or error since Vector started, 204s present; none yet only warns). Each waits up to `VERIFY_WAIT_S`, the targets up to
 `SCRAPE_GRACE_S` after the self-probes. For alert-relay and the gateways, each

@@ -56,14 +56,14 @@ prom_value() {  # prom_value QUERY: the first result's value, or nothing
     | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else "")' 2>/dev/null
 }
 
-# Lines in Loki with forwarder $1 since Unix time $2, asked from vector-1 (on observability-net,
-# where Loki is loki:3100; its image has wget), as observability.sh vector_lines does.
+# Lines in Loki with forwarder $1 since Unix time $2, asked from inside loki-1 (127.0.0.1:3100, with
+# busybox wget; Loki is on observability-loki alone since asyla #1937), as observability.sh vector_lines does.
 loki_lines() {
   local fwd="$1" since="$2" now range q
   now="$(date +%s)"; range=$(( now - since )); [ "$range" -ge 1 ] || range=1
   q="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' \
         "sum(count_over_time({forwarder=\"$fwd\"}[${range}s]))")" || return 1
-  docker exec vector-1 wget -q -O- "http://loki:3100/loki/api/v1/query?query=$q" </dev/null \
+  docker exec loki-1 wget -q -O- "http://127.0.0.1:3100/loki/api/v1/query?query=$q" </dev/null \
     | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(int(float(r[0]["value"][1])) if r else 0)'
 }
 
