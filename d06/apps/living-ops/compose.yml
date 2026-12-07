@@ -1,0 +1,144 @@
+# asyla's copy of theOrg living-ops docker-compose.yml at 044cc56dd2d39e20f81c085549ca0303ac7998b9
+# (asyla #1948; theOrg living-ops DEPLOY.md at that commit), for d06. asyla's changes:
+#   - no `build:`: d06 runs the published images only;
+#   - the images are pinned here, not by REGISTRY, TAG and LIVING_OPS_COLLECTOR_IMAGE: the collector
+#     and the web by theOrg's commit tag and their registry digest (the collector's SPIFFE identity
+#     is tied to its image: d05 lists its image id, living_ops_holder.py). hub-data stays on
+#     hub-docs-seed:latest, DEPLOY.md's default: the hub's files, which every deploy takes anew;
+#   - hub-data has no `pull_policy: always`. The pull token reaches the host only in the start
+#     command's environment, through a throwaway DOCKER_CONFIG (living-ops.sh pull), so a pull by
+#     compose `up` itself would have no login. The start is `pull up` (d06/host.toml), and `pull`
+#     takes hub-docs-seed:latest anew on every deploy, as `pull_policy: always` did;
+#   - no variables: GRAFANA_URL, GRAFANA_PROMETHEUS_UID and the web's port are written out
+#     (LIVING_OPS_GRAFANA_URL, LIVING_OPS_GRAFANA_PROMETHEUS_UID, LIVING_OPS_PORT, HUB_DOCS_SEED_IMAGE
+#     dropped), so nothing in d06's environment moves them. The web publishes 443 on 127.0.0.1:3042
+#     only, never on the LAN until Keycloak sign-in is in front (operator: "SSO only"; theOrg
+#     #1634/#1635).
+# Everything else is theOrg's: the container names, the fixed volume names, the external
+# workload-identity-agent-socket, the collector's hardening, healthcheck and environment, and the
+# start order (the collector waits for hub-data's service_completed_successfully).
+#
+# Living Ops: the collector writes data.json every 60 s into living-ops-data; the TLS edge serves
+# the page and that file. Production, on d06 (theOrg decisions living-ops-on-d06 and
+# living-ops-production-on-d06, operator 2026-12-07), deployed by asyla at a commit theOrg names.
+# No credential is stored: the collector reads Prometheus through Grafana with the JWT-SVID d06's
+# SPIRE agent answers it (collector/svid.py), and the ticket source is Null until theOrg #1638.
+name: living-ops
+
+services:
+  # One-shot init: copies the hub's /hub-data tree (capability registry, placement decisions, role
+  # catalog, theorg-guide) from the hub's published data image into living-ops-hub, then exits. The
+  # collector reads its structure from there (theOrg #1691). Pulled on every deploy by `pull`; a
+  # failed copy keeps the collector from starting (depends_on below).
+  hub-data:
+    image: gitea.asyla.org/theorg/hub-docs-seed:latest
+    container_name: living-ops-hub-data-1
+    environment:
+      SEED_ROOT: /hub-data
+      SEED_REPLACE: "true"
+    volumes:
+      - living-ops-hub:/target
+    security_opt:
+      - no-new-privileges:true
+    cpus: 0.25
+    mem_limit: 64m
+    pids_limit: 32
+    restart: "no"
+    network_mode: none
+
+  collector:
+    # theOrg living-ops 044cc56, publish-images; d05 lists this image's id for the collector's
+    # SPIFFE ID (living_ops_holder.py). A new pin: README.md, A new theOrg commit.
+    image: gitea.asyla.org/theorg/living-ops-collector:044cc56dd2d39e20f81c085549ca0303ac7998b9@sha256:e3a02b4e69205b3292568b949a1b6ca15027f7890666a4ded1108860b9a8c4f5
+    container_name: living-ops-collector-1
+    # An init as PID 1 (tini) forwards SIGTERM to the collector, which stops between cycles
+    # (collect.py's handler) instead of being killed after the stop timeout.
+    init: true
+    environment:
+      # reporting's backend through Grafana's datasource proxy (verified TLS, system roots), with the
+      # collector's JWT-SVID (audience grafana only) as Authorization: Bearer; Grafana maps its SPIFFE ID to
+      # Viewer (theOrg #1946). Never PROMETHEUS_URL here: with both set the collector refuses.
+      GRAFANA_URL: https://grafana.asyla.org
+      GRAFANA_PROMETHEUS_UID: prom-reporting
+      # The SPIRE agent's Workload API socket, in the directory mounted below.
+      SPIFFE_ENDPOINT_SOCKET: unix:/run/spire/agent/public/api.sock
+      # The hub files hub-data copied (structure: systems, placement, checks, roles)
+      LIVING_OPS_HUB: /hub
+    volumes:
+      - living-ops-data:/data
+      - living-ops-hub:/hub:ro
+      # workload-identity's SPIRE agent socket: the directory, not the socket (the agent replaces
+      # api.sock when it starts). The volume belongs to that stack (external).
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cpus: 0.25
+    mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os,sys,time; sys.exit(0 if time.time()-os.stat('/data/data.json').st_mtime < 180 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    depends_on:
+      hub-data:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - living-ops-net
+
+  web:
+    # theOrg living-ops 044cc56, publish-images. living-ops.sh up starts it only once the TLS leaf
+    # is in living-ops-tls-certs (theOrg #1634): without it the entrypoint exits.
+    image: gitea.asyla.org/theorg/living-ops-nginx-tls:044cc56dd2d39e20f81c085549ca0303ac7998b9@sha256:0e5b5c8b2fbe0db56832884500027f38d65e9e0c9604f3258458bbe07add4975
+    container_name: living-ops-nginx-1
+    volumes:
+      # The TLS leaf for living-ops.asyla.org (cert.pem with its chain, key.pem, root_ca.crt), which
+      # the deployer (asyla on d06) provides. The entrypoint exits without it and reloads nginx when
+      # a renewed leaf lands (nginx/docker-entrypoint.sh).
+      - living-ops-tls-certs:/etc/nginx/tls:ro
+      - living-ops-data:/srv/living-ops-data:ro
+    # Loopback only until Keycloak sign-in is in front of it (theOrg #1634/#1635): nothing on the
+    # LAN reaches the page before then (operator: "SSO only"). Address and port fixed, no variable.
+    ports:
+      - "127.0.0.1:3042:443"
+    cpus: 0.25
+    mem_limit: 64m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      collector:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      - living-ops-net
+
+volumes:
+  # Pinned name (not compose's living-ops_ prefix): the deployer writes the leaf into this volume.
+  # living-ops.sh never creates it (compose would, empty, at the web's first start: up checks first).
+  living-ops-tls-certs:
+    name: living-ops-tls-certs
+  # The collector's output; regenerated every 60 s, nothing to back up.
+  living-ops-data:
+    name: living-ops-data
+  # The hub's /hub-data tree, replaced by hub-data on every deploy; nothing to back up.
+  living-ops-hub:
+    name: living-ops-hub
+  # workload-identity's (the SPIRE agent's) socket volume; that stack creates it. Absent: up
+  # refuses, touching nothing (compose would too).
+  workload-identity-agent-socket:
+    external: true
+
+networks:
+  living-ops-net:
+    driver: bridge

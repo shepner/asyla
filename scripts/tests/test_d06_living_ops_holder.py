@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Offline test of d06/apps/living-ops/living_ops_holder.py (asyla #1948): the plan for add, only and
+deploy, what each step sends where and in which order, each Stop, and that the pull token's value is
+never printed or on a command line. No SSH and no network: build_host.ssh is replaced by a stand-in
+that answers per command and records each call; deploy's build_host.py run is a stand-in for
+subprocess.run that records it; any other subprocess.run fails the test. The value is a stand-in made
+at run time. The harness is test_d06_relay_holder.py's.
+
+    python3 -m unittest scripts/tests/test_d06_living_ops_holder.py
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "d06/apps/living-ops"))
+import living_ops_holder as lh  # noqa: E402
+
+bh = lh.build_host
+TOKEN_ENV = "THEORG_REGISTRY_PULL_TOKEN"
+ID = "sha256:" + "b" * 64
+SCRIPT = "~/scripts/d06/apps/living-ops/living-ops.sh"
+D05 = "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/workload-identity.sh"
+OK_LINE = (lh.VERIFY_OK + " (data.json since its start: prometheus real, no HTTP 401/403 or svid "
+           "unavailable; image " + ID + ")")
+LEAF_WARN = ("[WARN] web waits for the TLS leaf for living-ops.asyla.org in volume living-ops-tls-certs "
+             "(theOrg #1634): no container living-ops-nginx-1; nothing is served (the collector runs)\n")
+
+
+def _no_contact(*a, **kw):
+    raise AssertionError(f"the test reached out: {a[:1]}")
+
+
+subprocess.run = _no_contact
+
+
+class FakeSSH:
+    """build_host.ssh's stand-in: ANSWERS maps a marker in the command to (rc, stdout, stderr); every
+    call is kept as (host, command, stdin, stream, timeout)."""
+
+    def __init__(self, answers: dict[str, tuple[int, str, str]]):
+        self.answers, self.calls = answers, []
+
+    def __call__(self, host, command, stdin=None, timeout=1800, check=True, stream=False):
+        self.calls.append((host, command, stdin, stream, timeout))
+        for marker, (rc, out, err) in self.answers.items():
+            if marker in command:
+                if isinstance(rc, type) and issubclass(rc, BaseException):
+                    raise rc(command, timeout)
+                return subprocess.CompletedProcess([host, command], rc, out if not stream else None,
+                                                   err if not stream else None)
+        raise AssertionError(f"unexpected ssh {host}: {command}")
+
+
+class LivingOpsHolderTest(unittest.TestCase):
+    def setUp(self):
+        self.pull_value = "fixture" + secrets.token_hex(8)
+        self.env = {TOKEN_ENV: self.pull_value}
+        self.pin = lh.collector_image()
+        self.real_ssh = bh.ssh
+
+    def tearDown(self):
+        bh.ssh = self.real_ssh
+
+    def run_main(self, argv, answers, env=None, build_rc=0):
+        """main(ARGV) with ssh answered by ANSWERS and deploy's build_host.py run answered by BUILD_RC;
+        the calls in order, the build as ("here", its argv joined, None, None, the env it got)."""
+        fake = FakeSSH(answers)
+        bh.ssh = fake
+
+        def build(cmd, env=None, **kw):
+            fake.calls.append(("here", " ".join(cmd), None, None, env))
+            return subprocess.CompletedProcess(cmd, build_rc)
+
+        out, err = io.StringIO(), io.StringIO()
+        saved = os.environ.get(TOKEN_ENV)
+        os.environ.pop(TOKEN_ENV, None)
+        os.environ.update(self.env if env is None else env)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    mock.patch.object(lh.subprocess, "run", build):
+                rc = lh.main(argv)
+        finally:
+            if saved is None:
+                os.environ.pop(TOKEN_ENV, None)
+            else:
+                os.environ[TOKEN_ENV] = saved
+        self.assertNotIn(self.pull_value, out.getvalue() + err.getvalue(), "the token was printed")
+        for host, command, _, _, _ in fake.calls:
+            self.assertNotIn(self.pull_value, command, "the token was on a command line")
+        return rc, out.getvalue(), err.getvalue(), fake.calls
+
+    def ok_answers(self, how):
+        first = {"add": [(" images", (0, f"img:1\n{self.pin}\nimg:2\n", "[INFO] pulled\n"))],
+                 "only": [(" verify", (0, f"[INFO] collector healthy\n{OK_LINE}\n", LEAF_WARN))],
+                 "deploy": [(" images", (0, f"img:1\n{self.pin}\nimg:2\n", "")),
+                            (" verify", (0, f"{OK_LINE}\n", ""))]}[how]
+        return {**dict(first), " image-id collector": (0, ID + "\n", ""), " holder-image ": (0, "", "")}
+
+    def one_error(self, err, step):
+        errors = [ln for ln in err.splitlines() if ln.startswith("[ERROR]")]
+        self.assertEqual(len(errors), 1, err)
+        self.assertTrue(errors[0].startswith(f"[ERROR] {step}"), errors[0])
+        return errors[0]
+
+    # ---- constants and the pin
+    def test_spiffe_id_is_d05s(self):
+        roles = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())
+        mine = [h for h in roles["holders"]
+                if (h["host"], h["stack"], h["service"]) == ("d06", "living-ops", "collector")]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(lh.SPIFFE_ID, mine[0]["spiffe_id"])
+        self.assertEqual((lh.HOST, lh.APP, lh.SERVICE, lh.HOLDER_HOST, lh.HOLDER_APP),
+                         ("d06", "living-ops", "collector", "d05", "workload-identity"))
+
+    def test_constants(self):
+        self.assertEqual(lh.HOLDER_LOCK_WAIT, 60)
+        self.assertEqual(lh.HOLDER_TIMEOUT, {"add": 285, "only": 90})
+        self.assertEqual((lh.IMAGES_TIMEOUT, lh.IMAGE_ID_TIMEOUT, lh.VERIFY_TIMEOUT), (900, 60, 600))
+
+    def test_verify_timeout_covers_both_waits(self):
+        # living-ops.sh verify: the collector's wait and the web's, each LIVING_OPS_WAIT_S (180 s).
+        text = (REPO / "d06/apps/living-ops/living-ops.sh").read_text()
+        wait = int(re.search(r'LIVING_OPS_WAIT_S="\$\{LIVING_OPS_WAIT_S:-(\d+)\}"', text).group(1))
+        self.assertGreater(lh.VERIFY_TIMEOUT, 2 * wait + 60)
+
+    def test_pin_is_compose_yml_at_044cc56(self):
+        self.assertRegex(self.pin, lh.PIN_REF)
+        self.assertTrue(lh.PIN_REF.fullmatch(self.pin))
+        self.assertEqual(self.pin, "gitea.asyla.org/theorg/living-ops-collector:"
+                                   "044cc56dd2d39e20f81c085549ca0303ac7998b9@sha256:"
+                                   "e3a02b4e69205b3292568b949a1b6ca15027f7890666a4ded1108860b9a8c4f5")
+
+    def test_unpinned_or_other_image_stops(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "compose.yml"
+            for image in ("gitea.asyla.org/theorg/living-ops-collector:latest",
+                          "gitea.asyla.org/theorg/living-ops-collector:" + "a" * 40,
+                          "gitea.asyla.org/theorg/living-ops-nginx-tls:" + "a" * 40 + "@sha256:" + "b" * 64):
+                with self.subTest(image=image):
+                    p.write_text(f"services:\n  collector:\n    image: {image}\n")
+                    with self.assertRaises(lh.Stop) as cm:
+                        lh.collector_image(p)
+                    self.assertIn(lh.PIN_FORM, str(cm.exception))
+
+    def test_reads_the_collectors_image_not_another_services(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "compose.yml"
+            pin = "gitea.asyla.org/theorg/living-ops-collector:" + "c" * 40 + "@sha256:" + "d" * 64
+            p.write_text("services:\n  hub-data:\n    image: gitea.asyla.org/theorg/hub-docs-seed:latest\n"
+                         f"  collector:\n    image: {pin}\n  web:\n    image: x\n")
+            self.assertEqual(lh.collector_image(p), pin)
+
+    def test_verify_ok_is_living_ops_sh_line(self):
+        text = (REPO / "d06/apps/living-ops/living-ops.sh").read_text()
+        self.assertIn(f'VERIFY_OK="{lh.VERIFY_OK}"', text)
+        self.assertIn('echo "$VERIFY_OK (', text)
+
+    # ---- dry run
+    def test_dry_run_add(self):
+        rc, out, err, calls = self.run_main(["add", "--dry-run"], {}, env={})
+        self.assertEqual((rc, calls), (0, []))
+        self.assertIn(f"{SCRIPT} images (the pull token over SSH stdin); it must list {self.pin}", out)
+        self.assertIn(f"{SCRIPT} image-id collector", out)
+        self.assertIn(f"{D05} holder-image add {lh.SPIFFE_ID} <id>", out)
+        self.assertNotIn(" verify", out)
+        self.assertIn("DRY RUN: nothing contacted", out)
+
+    def test_dry_run_only(self):
+        rc, out, err, calls = self.run_main(["only", "--dry-run"], {}, env={})
+        self.assertEqual((rc, calls), (0, []))
+        steps = [ln.strip() for ln in out.splitlines() if re.match(r"\s+\d\. ", ln)]
+        self.assertEqual(len(steps), 3, out)
+        self.assertIn(f"{SCRIPT} verify; it must exit 0 and print {lh.VERIFY_OK!r}", steps[0])
+        self.assertIn(f"{SCRIPT} image-id collector", steps[1])
+        self.assertIn(f"holder-image only {lh.SPIFFE_ID} <id>", steps[2])
+        self.assertNotIn(" images", out)
+
+    def test_dry_run_deploy(self):
+        rc, out, err, calls = self.run_main(["deploy", "--dry-run"], {}, env={})
+        self.assertEqual((rc, calls), (0, []))
+        self.assertTrue(out.startswith(f"living_ops_holder.py deploy: collector on d06 ({lh.SPIFFE_ID}), "
+                                       f"image {self.pin}"), out)
+        steps = [ln.strip() for ln in out.splitlines() if re.match(r"\s+\d\. ", ln)]
+        self.assertEqual(len(steps), 8, out)
+        self.assertIn(f"the pull token ({TOKEN_ENV}) must be set", steps[0])
+        self.assertIn(f"{SCRIPT} images", steps[1])
+        self.assertIn(f"{SCRIPT} image-id collector", steps[2])
+        self.assertIn(f"holder-image add {lh.SPIFFE_ID} <id>", steps[3])
+        self.assertIn("build_host.py d06 build --only apps --app living-ops --apply", steps[4])
+        self.assertIn(f"{SCRIPT} verify", steps[5])
+        self.assertIn(f"{SCRIPT} image-id collector", steps[6])
+        self.assertIn(f"holder-image only {lh.SPIFFE_ID} <id>", steps[7])
+        self.assertIn("DRY RUN: nothing contacted", out)
+
+    # ---- add
+    def test_add(self):
+        rc, out, err, calls = self.run_main(["add"], self.ok_answers("add"))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05"])
+        host, cmd, stdin, stream, timeout = calls[0]
+        self.assertIn(f"{SCRIPT} images", cmd)
+        self.assertIn("LIVING_OPS_REGISTRY_PULL_TOKEN", cmd)
+        self.assertEqual(stdin, self.pull_value + "\n")
+        self.assertEqual((stream, timeout), (False, 900))
+        self.assertEqual(calls[1][1:], (f"{SCRIPT} image-id collector", None, False, 60))
+        self.assertEqual(calls[2][1:], (f"{D05} holder-image add {lh.SPIFFE_ID} {ID}", None, True, 285))
+        self.assertIn(f"[INFO] d05 accepts {ID} for the collector too", out)
+        self.assertIn("`living_ops_holder.py only` once its verify passed", out)
+        self.assertNotIn("[ERROR]", err)
+
+    def test_add_without_token_contacts_nothing(self):
+        rc, out, err, calls = self.run_main(["add"], self.ok_answers("add"), env={})
+        self.assertEqual((rc, calls), (1, []))
+        self.assertIn(TOKEN_ENV, self.one_error(err, "images"))
+
+    def test_add_images_without_the_pin(self):
+        answers = self.ok_answers("add")
+        old = "gitea.asyla.org/theorg/living-ops-collector:" + "a" * 40 + "@sha256:" + "c" * 64
+        answers[" images"] = (0, f"img:1\n{old}\n", "")
+        rc, out, err, calls = self.run_main(["add"], answers)
+        self.assertEqual((rc, len(calls)), (1, 1))
+        line = self.one_error(err, "images")
+        self.assertIn("not this change", line)
+        self.assertIn("build_host.py d06 build --only bootstrap --apply", line)
+
+    def test_add_images_with_the_pin_as_part_of_a_line(self):
+        answers = self.ok_answers("add")
+        answers[" images"] = (0, f"{self.pin}-other\n", "")
+        rc, out, err, calls = self.run_main(["add"], answers)
+        self.assertEqual((rc, len(calls)), (1, 1))
+
+    def test_add_images_fails_redacted(self):
+        answers = self.ok_answers("add")
+        answers[" images"] = (1, "", f"[ERROR] login with {self.pull_value} refused\n")
+        rc, out, err, calls = self.run_main(["add"], answers)   # run_main checks the token is not printed
+        self.assertEqual((rc, len(calls)), (1, 1))
+        self.assertIn("[ERROR] login with ... refused", err)
+        self.assertIn("nothing went to d05",
+                      self.one_error(err.replace("[ERROR] login with", "login with"), "images"))
+
+    def test_no_script_on_d06_names_the_bootstrap(self):
+        for marker, argv in ((" images", ["add"]), (" verify", ["only"])):
+            with self.subTest(step=marker):
+                answers = self.ok_answers(argv[0])
+                answers[marker] = (127, "", f"bash: {SCRIPT}: No such file or directory\n")
+                rc, out, err, calls = self.run_main(argv, answers)
+                self.assertEqual((rc, len(calls)), (1, 1))
+                line = self.one_error(err, marker.strip())
+                self.assertIn("exit 127", line)
+                self.assertIn("build_host.py d06 build --only bootstrap --apply", line)
+                self.assertIn("nothing went to d05", line)
+
+    def test_add_images_timeout(self):
+        answers = self.ok_answers("add")
+        answers[" images"] = (subprocess.TimeoutExpired, "", "")
+        rc, out, err, calls = self.run_main(["add"], answers)
+        self.assertEqual((rc, len(calls)), (1, 1))
+        self.assertIn("no end on d06 in 900 s", self.one_error(err, "images"))
+
+    def test_image_id_usage_answer(self):
+        answers = self.ok_answers("add")
+        answers[" image-id collector"] = (1, "", "Usage: living-ops.sh [switch ...]\n  up ...\n")
+        rc, out, err, calls = self.run_main(["add"], answers)
+        self.assertEqual(rc, 1)
+        self.assertEqual([c[0] for c in calls], ["d06", "d06"])
+        line = self.one_error(err, "image-id")
+        self.assertIn("older than this change", line)
+        self.assertIn("build_host.py d06 build --only bootstrap --apply", line)
+
+    def test_image_id_bad_ids(self):
+        for bad in ("sha256:abc", "sha256:" + "B" * 64, "", ID + " extra", "img:1"):
+            with self.subTest(bad=bad):
+                answers = self.ok_answers("add")
+                answers[" image-id collector"] = (0, bad + "\n", "")
+                rc, out, err, calls = self.run_main(["add"], answers)
+                self.assertEqual(rc, 1)
+                self.assertNotIn("d05", [c[0] for c in calls])
+                self.assertIn("bootstrap", self.one_error(err, "image-id"))
+
+    def test_image_id_fails(self):
+        answers = self.ok_answers("add")
+        answers[" image-id collector"] = (1, "", "[ERROR] image-id: no image here\n")
+        rc, out, err, calls = self.run_main(["add"], answers)
+        self.assertEqual(rc, 1)
+        self.assertNotIn("d05", [c[0] for c in calls])
+        self.assertIn("no image here", self.one_error(err, "image-id"))
+
+    def test_d05_fails(self):
+        for rc5, want in ((1, "exit 1"), (2, "build_host.py d05 build --only bootstrap --apply")):
+            with self.subTest(rc=rc5):
+                answers = self.ok_answers("add")
+                answers[" holder-image "] = (rc5, "", "")
+                rc, out, err, calls = self.run_main(["add"], answers)
+                self.assertEqual((rc, len(calls)), (1, 3))
+                self.assertIn(want, self.one_error(err, "holder-image add"))
+                self.assertNotIn("[INFO] d05 accepts", out)
+
+    def test_d05_timeout(self):
+        answers = self.ok_answers("add")
+        answers[" holder-image "] = (subprocess.TimeoutExpired, "", "")
+        rc, out, err, calls = self.run_main(["add"], answers)
+        self.assertEqual((rc, len(calls)), (1, 3))
+        self.assertIn("no end on d05 in 285 s", self.one_error(err, "holder-image add"))
+
+    # ---- only
+    def test_only(self):
+        rc, out, err, calls = self.run_main(["only"], self.ok_answers("only"), env={})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(calls[0], ("d06", f"{SCRIPT} verify", None, False, 600))
+        self.assertIn(f"[INFO] collector healthy\n{OK_LINE}\n", out)   # verify's lines are shown
+        self.assertIn(LEAF_WARN, err)   # the web's warning too: it does not stop only
+        self.assertEqual(calls[1][1], f"{SCRIPT} image-id collector")
+        self.assertEqual(calls[2][1:], (f"{D05} holder-image only {lh.SPIFFE_ID} {ID}", None, True, 90))
+        self.assertEqual(len(calls), 3)
+        self.assertIn(f"[INFO] d05 accepts only {ID} for the collector", out)
+
+    def test_only_sends_no_token(self):
+        rc, out, err, calls = self.run_main(["only"], self.ok_answers("only"))
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(all(c[2] is None for c in calls))
+        self.assertFalse(any("images" in c[1] for c in calls))
+
+    def test_only_verify_fails(self):
+        answers = self.ok_answers("only")
+        answers[" verify"] = (1, f"{OK_LINE}\n", "[ERROR] web is exited:, not running:healthy after 180 s\n")
+        rc, out, err, calls = self.run_main(["only"], answers)
+        self.assertEqual((rc, len(calls)), (1, 1))
+        self.assertIn("nothing went to d05", self.one_error(err.replace("[ERROR] web", "web"), "verify"))
+
+    def test_only_verify_timeout(self):
+        answers = self.ok_answers("only")
+        answers[" verify"] = (subprocess.TimeoutExpired, "", "")
+        rc, out, err, calls = self.run_main(["only"], answers)
+        self.assertEqual((rc, len(calls)), (1, 1))
+        self.assertIn("no end on d06 in 600 s", self.one_error(err, "verify"))
+
+    def test_only_d05_fails(self):
+        answers = self.ok_answers("only")
+        answers[" holder-image "] = (1, "", "")
+        rc, out, err, calls = self.run_main(["only"], answers)
+        self.assertEqual((rc, len(calls)), (1, 3))
+        self.one_error(err, "holder-image only")
+
+    def test_only_verify_exit_0_without_the_ok_line(self):
+        for out_text, err_text in (("[INFO] web healthy, publishing 443/tcp -> 127.0.0.1:3042 only\n", ""),
+                                   ("", LEAF_WARN), ("  " + OK_LINE + "\n", ""), (f"x {OK_LINE}\n", ""),
+                                   ("", OK_LINE + "\n")):
+            with self.subTest(out=out_text, err=err_text):
+                answers = self.ok_answers("only")
+                answers[" verify"] = (0, out_text, err_text)
+                rc, out, err, calls = self.run_main(["only"], answers, env={})
+                self.assertEqual(rc, 1)
+                self.assertEqual([c[0] for c in calls], ["d06"])   # no image-id, nothing to d05
+                line = self.one_error(err, "verify")
+                self.assertIn("nothing went to d05", line)
+                self.assertIn(lh.VERIFY_OK, line)
+                self.assertIn(out_text, out)
+                self.assertIn(err_text, err)   # verify's lines are shown
+
+    # ---- deploy
+    def test_deploy(self):
+        rc, out, err, calls = self.run_main(["deploy"], self.ok_answers("deploy"))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05", "here", "d06", "d06", "d05"])
+        self.assertIn(" images", calls[0][1])
+        self.assertIn(" image-id collector", calls[1][1])
+        self.assertIn("holder-image add", calls[2][1])   # add before the build
+        self.assertEqual(calls[3][1], f"{sys.executable} {REPO / 'scripts/build_host.py'} d06 build --only apps "
+                                      "--app living-ops --apply")
+        self.assertEqual(calls[3][4][TOKEN_ENV], self.pull_value)
+        self.assertIn(" verify", calls[4][1])            # only's verify first
+        self.assertIn(" image-id collector", calls[5][1])
+        self.assertIn("holder-image only", calls[6][1])
+        self.assertIn(f"[INFO] d05 accepts {ID} for the collector too", out)
+        self.assertIn(f"[INFO] d05 accepts only {ID} for the collector", out)
+
+    def test_deploy_needs_only_the_token(self):
+        spec = bh.load_spec("d06")
+        a = lh.app_of(spec)
+        self.assertEqual((a.get("start_env"), a.get("start_env_optional")), (None, None))
+        with mock.patch.dict(os.environ, self.env):
+            names = [n for n, _ in bh.app_env(spec, a, start=True)]
+        self.assertEqual(names, ["LIVING_OPS_REGISTRY_PULL_TOKEN"])
+
+    def test_deploy_without_token_contacts_nothing(self):
+        rc, out, err, calls = self.run_main(["deploy"], self.ok_answers("deploy"), env={})
+        self.assertEqual((rc, calls), (1, []))
+        self.assertIn(TOKEN_ENV, self.one_error(err, "start values"))
+
+    def test_deploy_add_fails_builds_nothing(self):
+        answers = self.ok_answers("deploy")
+        answers[" holder-image "] = (1, "", "")
+        rc, out, err, calls = self.run_main(["deploy"], answers)
+        self.assertEqual(rc, 1)
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05"])
+        self.one_error(err, "holder-image add")
+
+    def test_deploy_build_fails_no_only(self):
+        rc, out, err, calls = self.run_main(["deploy"], self.ok_answers("deploy"), build_rc=3)
+        self.assertEqual(rc, 1)
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05", "here"])
+        line = self.one_error(err, "deploy")
+        self.assertIn("exit 3", line)
+        self.assertIn("only did not run", line)
+        self.assertIn("d05 accepts both images", line)
+        self.assertIn("`living_ops_holder.py only`", line)
+
+    def test_deploy_verify_without_the_ok_line_stops_before_only(self):
+        answers = self.ok_answers("deploy")
+        answers[" verify"] = (0, "", LEAF_WARN)
+        rc, out, err, calls = self.run_main(["deploy"], answers)
+        self.assertEqual(rc, 1)
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05", "here", "d06"])
+        self.assertIn("nothing went to d05", self.one_error(err, "verify"))
+
+
+if __name__ == "__main__":
+    unittest.main()
