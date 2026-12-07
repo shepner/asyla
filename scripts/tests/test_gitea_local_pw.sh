@@ -41,7 +41,7 @@ UNDO_VALUE="$UNDO_WORDS \"quoted\" back\\slash"
 cat > "$T/bin/docker" <<'STUB'
 #!/usr/bin/env python3
 """docker stub: `docker exec [-i] [-u git] [-e NAME] gitea CMD...` against $STUB_DIR's fixtures."""
-import json, os, subprocess, sys
+import json, os, signal, subprocess, sys
 
 d = os.environ["STUB_DIR"]
 with open(os.path.join(d, "argv.log"), "a") as log:
@@ -72,6 +72,19 @@ if cmd[0] == "sqlite3":
     with open(os.path.join(d, "sql.log"), "a") as log:
         log.write(json.dumps(args) + "\n")
     sys.exit(subprocess.run(["sqlite3", *args], stdin=sys.stdin if interactive else subprocess.DEVNULL).returncode)
+if cmd[0] == "gitea" and os.path.exists(os.path.join(d, "mint-term")):
+    # An interrupted mint: Gitea makes the token, then the script gets TERM before the command
+    # substitution returns the value (lost here). The target is the outermost gitea.sh process.
+    subprocess.run([os.path.join(gbin, "gitea"), *cmd[1:]], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    pid, target = os.getppid(), None
+    while pid > 1:
+        out = subprocess.run(["ps", "-o", "ppid=,command=", "-p", str(pid)], capture_output=True, text=True).stdout.split(None, 1)
+        if len(out) < 2 or "local-password-" not in out[1]:
+            break
+        target, pid = pid, int(out[0])
+    if target:
+        os.kill(target, signal.SIGTERM)
+    sys.exit(143)
 if cmd[0] in ("gitea", "curl"):
     sys.exit(subprocess.run([os.path.join(gbin, cmd[0]), *cmd[1:]], env=env,
                             stdin=sys.stdin if interactive else subprocess.DEVNULL).returncode)
@@ -203,16 +216,18 @@ if cfg["request"] == "PATCH" and m:
     if os.path.exists(p):
         reply(int(open(p).read()), {"message": "fixture refusal"})
     form = json.loads(cfg.get("data", "{}"))
-    with open(os.path.join(d, "patch.log"), "a") as log:   # the fields and must_change_password only
-        log.write(json.dumps({"keys": sorted(form), "must_change_password": form.get("must_change_password")}) + "\n")
+    with open(os.path.join(d, "patch.log"), "a") as log:   # the fields and the non-password values only
+        log.write(json.dumps({"keys": sorted(form), "must_change_password": form.get("must_change_password"),
+                              "source_id": form.get("source_id"), "login_name": form.get("login_name")}) + "\n")
     u = con.execute("select id, login_type from user where lower_name = lower(?)", (m.group(1),)).fetchone()
     if not u:
         reply(404, {"message": "user not found"})
     if form.get("source_id"):   # optional.FromNonDefault: 0 changes nothing
         st = con.execute("select type from login_source where id = ?", (form["source_id"],)).fetchone()
         con.execute("update user set login_source = ?, login_type = ? where id = ?", (form["source_id"], st[0], u[0]))
-    if "login_name" in form:
-        con.execute("update user set login_name = ? where id = ?", (form["login_name"], u[0]))
+    if "login_name" in form:   # login-name-drift: a server that stores another login_name than sent
+        drift = "-drift" if os.path.exists(os.path.join(d, "login-name-drift")) else ""
+        con.execute("update user set login_name = ? where id = ?", (form["login_name"] + drift, u[0]))
     pw = form.get("password", "")
     if pw and u[1] in (0, 1, 6):
         if len(pw) < 8:
@@ -224,6 +239,9 @@ if cfg["request"] == "PATCH" and m:
     if form.get("must_change_password") is not None:   # optional.FromPtr: omitted leaves it
         con.execute("update user set must_change_password = ? where id = ?", (1 if form["must_change_password"] else 0, u[0]))
     con.commit()
+    p = os.path.join(d, "patch-commit-status")   # Gitea 1.27.3 EditUser: UpdateAuth committed, then a failure
+    if os.path.exists(p):
+        reply(int(open(p).read()), {"message": "fixture failure after the commit"})
     reply(200, {"id": u[0], "login": m.group(1)})
 reply(404, {"message": "not found"})
 STUB
@@ -238,7 +256,8 @@ for c in head base64 date tr sed grep tail cat python3; do
 done
 
 make_db() {   # make_db [extra SQL]: shepner (id 1, site admin, local) linked to keycloak; opsadmin (id 2)
-  rm -f "$T/gitea.db" "$T/minted" "$T/received" "$T/patch.log" "$T/api.log" "$T/patch-status" "$T/delete-fail" "$T/mint-fail"
+  rm -f "$T/gitea.db" "$T/minted" "$T/received" "$T/patch.log" "$T/api.log" "$T/patch-status" "$T/delete-fail" "$T/mint-fail" \
+    "$T/patch-commit-status" "$T/login-name-drift" "$T/mint-term"
   sqlite3 "$T/gitea.db" "
 CREATE TABLE user (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, lower_name TEXT NOT NULL, name TEXT NOT NULL, type INTEGER NULL, login_type INTEGER NULL, login_source INTEGER DEFAULT 0 NOT NULL, login_name TEXT NULL, passwd TEXT NOT NULL, passwd_hash_algo TEXT DEFAULT 'argon2' NOT NULL, salt TEXT NULL, must_change_password INTEGER DEFAULT 0 NOT NULL, is_active INTEGER NULL, is_admin INTEGER NULL, prohibit_login INTEGER DEFAULT 0 NOT NULL);
 CREATE TABLE login_source (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, type INTEGER NULL, name TEXT NULL, is_active INTEGER DEFAULT 0 NOT NULL, is_sync_enabled INTEGER DEFAULT 0 NOT NULL, two_factor_policy TEXT DEFAULT '' NOT NULL, cfg TEXT NULL);
@@ -318,10 +337,12 @@ else bad "3 inactive source (rc=$rc)"; fi
 # 4. not a local account, or prohibited: refused.
 make_db "UPDATE user SET login_source = 1, login_type = 6 WHERE id = 1;"; before="$(dump)"
 run "$GITEA_SH" local-password-retire
-r1=$rc
-make_db "UPDATE user SET prohibit_login = 1 WHERE id = 1;"
+r1=$rc; k1=no   # argv.log is cleared by the next run: check this one now
+if has "is not a local account (login_source 1, login_type 6)" && [ "$(dump)" = "$before" ] && no_api; then k1=yes; fi
+make_db "UPDATE user SET prohibit_login = 1 WHERE id = 1;"; before="$(dump)"
 run "$GITEA_SH" local-password-retire
-if [ "$r1" = 1 ] && [ "$rc" = 1 ] && has "prohibited from signing in" && no_api; then
+if [ "$r1" = 1 ] && [ "$k1" = yes ] && [ "$rc" = 1 ] && has "prohibited from signing in" \
+   && [ "$(dump)" = "$before" ] && no_api; then
   ok "4 non-local or prohibited user refused"
 else bad "4 non-local/prohibited (rc=$r1/$rc)"; fi
 
@@ -337,7 +358,7 @@ if [ "$rc" = 0 ] && has "[INFO] 'shepner': password set to an unrecoverable rand
    && [ "$(q "select salt from user where id = 1")" != "$salt0" ] \
    && [ "$(q "select count(*) from external_login_user where user_id = 1")" = 1 ] \
    && [ "$(tokens_left)" = 0 ] && [ "$(q "select group_concat(name) from access_token")" = "laptop-git,ci-pusher" ] \
-   && [ "$(cat "$T/patch.log")" = '{"keys": ["login_name", "must_change_password", "password", "source_id"], "must_change_password": false}' ] \
+   && [ "$(cat "$T/patch.log")" = '{"keys": ["login_name", "must_change_password", "password", "source_id"], "must_change_password": false, "source_id": 0, "login_name": ""}' ] \
    && grep -q '"--scopes", "write:admin", "--raw"' "$T/argv.log" && [ "$(grep -c '' "$T/minted")" = 1 ] \
    && no_leak; then
   ok "5 retire sets a random value, token deleted, nothing leaked"
@@ -354,6 +375,8 @@ else bad "6 second retire (rc=$rc)"; fi
 make_db; printf '500' > "$T/patch-status"; before_pw="$(q "select passwd || salt from user where id = 1")"
 run "$GITEA_SH" local-password-retire
 if [ "$rc" = 1 ] && has "HTTP '500' (want 200)" && has "fixture refusal" && has "deleted (DELETE /api/v1/token: 204" \
+   && has "local-password-retire failed; the password is unchanged (salt as before; must_change_password 0, was 0)" \
+   && ! has "WAS changed" \
    && [ "$(q "select passwd || salt from user where id = 1")" = "$before_pw" ] && [ ! -s "$T/received" ] \
    && [ "$(tokens_left)" = 0 ] && no_leak; then
   ok "7 API non-200 fails cleanly; token deleted"
@@ -415,6 +438,72 @@ PY
 if [ "$out" = "[] [] ['GITEA_LOCAL_PASSWORD'] False" ]; then
   ok "13 host.toml switch_env lists the three switches"
 else echo "[FAIL] 13 host.toml switch_env: $out"; fails=$((fails + 1)); fi
+
+# 14. an inactive user (is_active 0): refused before any mint.
+make_db "UPDATE user SET is_active = 0 WHERE id = 1;"; before="$(dump)"
+run "$GITEA_SH" local-password-retire
+if [ "$rc" = 1 ] && has "[ERROR] User 'shepner' is not active" && [ "$(dump)" = "$before" ] && no_api; then
+  ok "14 inactive user refused before minting"
+else bad "14 inactive user (rc=$rc)"; fi
+
+# 15. the PATCH carries source_id 0 and the stored login_name; the re-read checks login_name.
+make_db "UPDATE user SET login_name = 'sh.local' WHERE id = 1;"
+run "$GITEA_SH" local-password-retire
+r1=$rc; k1=no
+if has "login_name 'sh.local', must_change_password false" \
+   && [ "$(cat "$T/patch.log")" = '{"keys": ["login_name", "must_change_password", "password", "source_id"], "must_change_password": false, "source_id": 0, "login_name": "sh.local"}' ] \
+   && [ "$(q "select login_name from user where id = 1")" = "sh.local" ] && [ "$(tokens_left)" = 0 ] && no_leak; then k1=yes; fi
+make_db "UPDATE user SET login_name = 'sh.local' WHERE id = 1;"; : > "$T/login-name-drift"
+run "$GITEA_SH" local-password-retire
+if [ "$r1" = 0 ] && [ "$k1" = yes ] && [ "$rc" = 1 ] && has "[ERROR] Re-read: login_name is 'sh.local-drift', was 'sh.local'" \
+   && has "deleted (DELETE /api/v1/token: 204" && [ "$(tokens_left)" = 0 ] && no_leak; then
+  ok "15 PATCH keeps source_id 0 and login_name; a changed login_name fails the re-read"
+else bad "15 login_name (rc=$r1/$rc, first run checks: $k1)"; fi
+
+# 16. set takes 255 characters and refuses 256, a control character (tab) and a CR; nothing changed.
+make_db
+run "$GITEA_SH" local-password-set "$(printf '%255s' '' | tr ' ' w)"$'\n'
+r1=$rc; k1=no
+if [ "$(grep -c '' "$T/received")" = 1 ] && [ "$(wc -c < "$T/received" | tr -d ' ')" = 256 ] && [ "$(tokens_left)" = 0 ]; then k1=yes; fi
+make_db; before="$(dump)"; rcs=""; k2=yes
+for v in "$(printf '%256s' '' | tr ' ' w)" "fixture words"$'\t'"tab" "fixture words"$'\r'"cr"; do
+  run "$GITEA_SH" local-password-set "$v"$'\n'
+  rcs="$rcs$rc "
+  { has "needs the new password as the first line of stdin (1-255 characters, no control characters)" \
+    && [ "$(dump)" = "$before" ] && no_api; } || k2=no
+done
+if [ "$r1" = 0 ] && [ "$k1" = yes ] && [ "$rcs" = "2 2 2 " ] && [ "$k2" = yes ]; then
+  ok "16 set takes 255 characters, refuses 256, a tab and a CR"
+else bad "16 set limits (rc=$r1/$rcs, 255 set: $k1, refusals clean: $k2)"; fi
+
+# 17. non-200 after Gitea committed the password (EditUser's UpdateAuth, then a 500): the run says
+# the password WAS changed, exits non-zero, revokes the token, and prints no salt or hash.
+make_db; printf '500' > "$T/patch-commit-status"; salt0="$(q "select salt from user where id = 1")"
+run "$GITEA_SH" local-password-retire
+r1=$rc; k1=no
+salt1="$(q "select salt from user where id = 1")"; hash1="$(q "select passwd from user where id = 1")"
+if has "HTTP '500' (want 200)" && has "the password WAS changed (salt differs); must_change_password is 0 (was 0)" \
+   && has "the local password is now the random value, which was not stored or shown" && ! has "the password is unchanged" \
+   && has "deleted (DELETE /api/v1/token: 204" && [ "$(tokens_left)" = 0 ] && [ "$salt1" != "$salt0" ] \
+   && ! has "$salt0" && ! has "$salt1" && ! has "$hash1" && no_leak; then k1=yes; fi
+make_db; printf '500' > "$T/patch-commit-status"
+run "$GITEA_SH" local-password-set "$UNDO_VALUE"$'\n'
+if [ "$r1" != 0 ] && [ "$k1" = yes ] && [ "$rc" != 0 ] && has "the password WAS changed (salt differs)" \
+   && has "'shepner': the password given on stdin is now set" && [ "$(cat "$T/received")" = "$UNDO_VALUE" ] \
+   && has "deleted (DELETE /api/v1/token: 204" && [ "$(tokens_left)" = 0 ] && no_leak; then
+  ok "17 non-200 after the commit: WAS changed, non-zero exit, token deleted"
+else bad "17 non-200 after commit (rc=$r1/$rc, retire checks: $k1)"; fi
+
+# 18. an interrupted mint: Gitea makes the token, then the script gets TERM before the value is
+# read. The EXIT trap finds the row by name and prints the loud [ERROR]; exit 143; no API call.
+make_db; : > "$T/mint-term"; before_pw="$(q "select passwd || salt from user where id = 1")"
+run "$GITEA_SH" local-password-retire
+if [ "$rc" = 143 ] && has "[ERROR] Temporary token 'lpw-retire-" && has "may remain (stopped before its value was read" \
+   && has "rows of that name: 1)" && has "Settings > Applications" && [ "$(tokens_left)" = 1 ] \
+   && ! grep -q '^curl ' "$T/argv.log" && [ "$(q "select passwd || salt from user where id = 1")" = "$before_pw" ] \
+   && ! grep -qi 'delete from' "$T/sql.log" && no_leak; then
+  ok "18 interrupted mint: the leftover token is reported loudly; exit 143"
+else bad "18 interrupted mint (rc=$rc)"; fi
 
 echo
 if [ "$fails" -eq 0 ]; then

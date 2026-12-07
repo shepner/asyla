@@ -825,9 +825,17 @@ lpw_api() {
 
 # lpw_drop_token: deletes the temporary token with itself (DELETE /api/v1/token) and checks that
 # access_token has no row of that name. On failure, says how to delete it on the web; never a DB write.
+# With no token in hand but a name set (a signal landed after Gitea made the token and before the
+# command substitution returned it), it counts rows of that name and, if any, says the same.
 lpw_drop_token() {
   local resp code left
-  [ -n "$LPW_TOK" ] || return 0
+  if [ -z "$LPW_TOK" ]; then
+    [ -n "$LPW_TNAME" ] && [ -n "$LPW_ADMIN_ID" ] || return 0
+    left="$(gitea_sql_ro "select count(*) from access_token where uid = $LPW_ADMIN_ID and name = '$LPW_TNAME';")" || left="unknown"
+    [ "$left" = "0" ] && return 0
+    echo "[ERROR] Temporary token '$LPW_TNAME' may remain (stopped before its value was read, so it could not delete itself; rows of that name: $left). Delete it on the web: sign in as $LPW_ADMIN, Settings > Applications, token '$LPW_TNAME'" >&2
+    return 1
+  fi
   resp="$(lpw_api DELETE /token 2>&1)" || true
   LPW_TOK=""
   code="${resp##*$'\n'}"
@@ -891,7 +899,7 @@ lpw_review() {
 
 # do_local_password plan|retire|set. set reads the new password from stdin's first line.
 do_local_password() {
-  local mode="$1" pw="" salt0 salt1 body resp code row a b c d e f g n link i=0
+  local mode="$1" pw="" salt0 salt1 mcp0 body resp code row a b c d e f g n link i=0
   if [ "$mode" = "set" ]; then
     IFS= read -r pw || true
     if [ -z "$pw" ] || [ "${#pw}" -gt 255 ] || [[ "$pw" =~ [[:cntrl:]] ]]; then
@@ -905,7 +913,7 @@ do_local_password() {
   [ "$mode" = "set" ] && what="the value given on stdin"
   echo "[PLAN] local-password-$mode: (1) mint a temporary write:admin token for '$LPW_ADMIN' (gitea admin user generate-access-token --raw, read into a shell variable);" \
     "(2) PATCH $LPW_API/admin/users/$LPW_USER with source_id $LPW_SRC, login_name '$LPW_LNAME', must_change_password false and password = $what, token and body on curl's stdin in the container, want 200;" \
-    "(3) re-read: login_source $LPW_SRC, must_change_password 0, site admin $LPW_ISADMIN, a new salt$([ "$mode" = "set" ] || printf ", the '%s' link" "$OIDC_NAME");" \
+    "(3) re-read: login_source $LPW_SRC, login_name '$LPW_LNAME', must_change_password 0, site admin $LPW_ISADMIN, a new salt$([ "$mode" = "set" ] || printf ", the '%s' link" "$OIDC_NAME");" \
     "(4) delete the token with itself (DELETE $LPW_API/token, want 204) and check it is gone."
   echo "[PLAN] Unchanged: access tokens and SSH keys keep working, 2FA and WebAuthn stay; remember-me sessions end (Gitea deletes them on a password change)."
   if [ "$mode" = "plan" ]; then
@@ -925,11 +933,17 @@ do_local_password() {
     done
     [ -n "$pw" ] || { echo "[ERROR] Could not make a random value from /dev/urandom; nothing changed" >&2; exit 1; }
   fi
+  # The salt and must_change_password before the PATCH, to tell after a non-200 whether Gitea changed
+  # the password anyway (EditUser commits UpdateAuth before UpdateUser, which can still fail).
   salt0="$(lpw_salt "$LPW_ID")" || { pw=""; echo "[ERROR] Could not read the user row; nothing changed" >&2; exit 1; }
+  row="$(lpw_row "$LPW_USER")" || { pw=""; echo "[ERROR] Could not read the user row; nothing changed" >&2; exit 1; }
+  IFS='|' read -r n a b c d mcp0 f g <<< "$row"
 
   LPW_TNAME="lpw-$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$"
   trap 'lpw_drop_token || true' EXIT
-  trap 'exit 143' TERM INT HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   LPW_TOK="$(docker exec -u git gitea gitea admin user generate-access-token -u "$LPW_ADMIN" -t "$LPW_TNAME" --scopes write:admin --raw </dev/null)" || LPW_TOK=""
   if ! [[ "$LPW_TOK" =~ ^[0-9a-f]{40}$ ]]; then
     LPW_TOK="" pw=""
@@ -952,7 +966,26 @@ do_local_password() {
     echo "[ERROR] PATCH $LPW_API/admin/users/$LPW_USER: HTTP '$code' (want 200): ${resp:0:300}" >&2
     lpw_drop_token || true
     trap - EXIT TERM INT HUP
-    echo "[ERROR] local-password-$mode failed; the password is as it was unless Gitea says otherwise above" >&2
+    # Gitea may have committed the password before failing (or before a timeout, code 000): re-read.
+    row="$(lpw_row "$LPW_USER")" || row=""
+    IFS='|' read -r n a b c d e f g <<< "$row"
+    if ! salt1="$(lpw_salt "$LPW_ID")" || [ -z "$row" ]; then
+      salt0="" salt1=""
+      echo "[ERROR] local-password-$mode failed, and the user row could not be re-read: whether the password changed is unknown. Check that '$LPW_USER' can sign in as before" >&2
+      exit 1
+    fi
+    if [ "$salt1" != "$salt0" ]; then
+      salt0="" salt1=""
+      echo "[ERROR] local-password-$mode failed after Gitea stored it: the password WAS changed (salt differs); must_change_password is $e (was $mcp0)" >&2
+      if [ "$mode" = "retire" ]; then
+        echo "[ERROR] '$LPW_USER': the local password is now the random value, which was not stored or shown. Sign-in is through '$OIDC_NAME'; undo: local-password-set" >&2
+      else
+        echo "[ERROR] '$LPW_USER': the password given on stdin is now set" >&2
+      fi
+      exit 1
+    fi
+    salt0="" salt1=""
+    echo "[ERROR] local-password-$mode failed; the password is unchanged (salt as before; must_change_password $e, was $mcp0)" >&2
     exit 1
   fi
   pw="" resp=""
@@ -966,6 +999,7 @@ do_local_password() {
   link="$(lpw_link "$LPW_ID")" || link=""
   [ "$n" = "$LPW_ID" ] && [ "$a" = "1" ] && [ "$b" = "0" ] || { echo "[ERROR] Re-read: user '$LPW_USER' row is '${row%|*}'" >&2; fail=1; }
   [ "$d" = "$LPW_SRC" ] || { echo "[ERROR] Re-read: login_source is '$d', was $LPW_SRC" >&2; fail=1; }
+  [ "$g" = "$LPW_LNAME" ] || { echo "[ERROR] Re-read: login_name is '$g', was '$LPW_LNAME'" >&2; fail=1; }
   [ "$e" = "0" ] || { echo "[ERROR] Re-read: must_change_password is '$e' (want 0)" >&2; fail=1; }
   [ "$f" = "$LPW_ISADMIN" ] || { echo "[ERROR] Re-read: site admin is '$f', was $LPW_ISADMIN" >&2; fail=1; }
   [ "$salt1" != "$salt0" ] || { echo "[ERROR] Re-read: the password salt did not change; the password may not be set" >&2; fail=1; }
