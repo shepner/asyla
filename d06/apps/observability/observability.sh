@@ -16,9 +16,9 @@
 #   credential helper beside this script under a throwaway DOCKER_CONFIG;
 # No service takes a wrapped token since asyla #1849 (VAULT_READERS is empty; a tokened service would
 # get a single-use wrapping token from deploy_role.py as a start_env_optional name, start only with
-# it, and `up` would never pull while one is here). alert-relay, emporia-collector, scrape-proxy and
-# the three gateways each sign in to OpenBao by their SPIFFE identity (asyla #1811, #1835, #1848,
-# #1849), so every `up` on d06 starts each when its image is here, by itself after the rest. Nothing
+# it, and `up` would never pull while one is here). alert-relay, emporia-collector, scrape-proxy,
+# the three gateways and vector each sign in to OpenBao by their SPIFFE identity (asyla #1811,
+# #1835, #1848, #1849, #1935), so every `up` on d06 starts each when its image is here, by itself after the rest. Nothing
 # waits for it; when it does not work, `verify` fails, but not `up` and not a heal
 # (SPIFFE_HOLDERS). The socket it gets the identity over is in the external volume
 # workload-identity-agent-socket, which that `up` makes when it is absent (ensure_volume).
@@ -98,8 +98,9 @@ VAULT_READERS=""
 # environment, which deploy_role.py sets with --installed, only warns about one; without it, verify
 # fails as for any other service.
 # alert-relay first, then loki-gateway: the others are started after them, and what they wait for
-# does not delay them. The relay is how alerts leave the host (asyla #1849).
-SPIFFE_HOLDERS="alert-relay loki-gateway prometheus-write-gateway pushgateway-gateway emporia-collector scrape-proxy"
+# does not delay them. The relay is how alerts leave the host (asyla #1849). vector last (asyla
+# #1935): it pushes this stack's logs through loki-gateway, so after it.
+SPIFFE_HOLDERS="alert-relay loki-gateway prometheus-write-gateway pushgateway-gateway emporia-collector scrape-proxy vector"
 
 # loki-gateway's accounts (theOrg's LOKI_GATEWAY_ACCOUNTS format: name:push or name:query,
 # comma-separated), in loki-clients.toml's order (name order, as theOrg's `loki_clients.py
@@ -1197,8 +1198,10 @@ check_delivery() {
 
 # The lines Vector's container-log pipeline put in Loki in the last $1 seconds (theOrg
 # vector-docker-logs.toml labels every one forwarder="vector-observability"), asked from inside
-# observability-net: vector-1's own wget (Dockerfile.vector installs it) to loki:3100, the address
-# Vector pushes to. Prints the count, 0 for none.
+# observability-net: vector-1's own wget (Dockerfile.vector installs it; the spiffe target at
+# 14476a2c is built FROM that stage, asyla #1935) to loki:3100, the Loki the gateway Vector pushes
+# through forwards to (a query needs no account there). So it, and gateway_status, need a vector-1
+# that has signed in. Prints the count, 0 for none.
 vector_lines() {
   local q
   [[ "${1:-}" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -1237,14 +1240,129 @@ check_vector_logs() {
     fi
     got="$(vector_lines "$range" 2>/dev/null)" || got=""
     if [[ "$got" =~ ^[1-9][0-9]*$ ]]; then
-      info "vector: $got lines in Loki from this stack's containers $window (forwarder vector-observability, read from vector-1 at loki:3100)"
+      info "vector: $got lines in Loki from this stack's containers $window with forwarder=\"vector-observability\" (read from vector-1 at loki:3100)"
       return 0
     fi
-    [ "$(date +%s)" -lt "$deadline" ] || break
+    if { is_heal && is_holder vector; } || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
     sleep 5
   done
-  echo "[ERROR] vector: Loki holds '${got:-nothing}' lines with forwarder vector-observability $window, not 1 or more" >&2
-  return 1
+  service_failed vector "Loki holds '${got:-nothing}' lines with forwarder vector-observability $window, not 1 or more"
+}
+
+# vector-1's own lines that say it did not start Vector (theOrg vector-secretspec/spiffe-entrypoint.sh
+# die, vector-entrypoint.sh refuse, at 14476a2c): fixed text, with no value in it.
+VECTOR_SPIFFE_DIE="vector-spiffe: "
+VECTOR_REFUSAL="vector-entrypoint: LOKI_TLS"
+VECTOR_NEEDS="it needs d06's SPIRE agent (d06/apps/workload-identity-agent), d05's SPIRE server and OpenBao, its image id on d05's list (deploy_role.py), and the Loki account vector-observability on loki-gateway; its log has the reason"
+
+# The last die or refusal line in vector-1's log since its start $1, cut to 300 characters; empty
+# when there is none. Fails when the log cannot be read.
+vector_bad_line() {
+  local logs
+  logs="$(docker logs --since "$1" vector-1 2>&1 < /dev/null)" || return 1
+  grep -E "^(${VECTOR_SPIFFE_DIE}|${VECTOR_REFUSAL})" <<< "$logs" | tail -n 1 | cut -c 1-300 || true
+}
+
+# Fails unless vector-1 is running and healthy within VECTOR_SIGNIN_WAIT_S (one reading in a heal)
+# and its log since its last start has no die or refusal line (asyla #1935, as communications.sh
+# check_vector). Its health check reads Vector's own metrics, which serve only once SecretSpec has
+# read the password and started Vector: so a SecretSpec that failed after the entrypoint ran it
+# (OpenBao refused the login, the policy denies, no record), which prints neither line, fails here
+# too, and not after check_vector_logs' wait. Of the log only the last die or refusal line is shown
+# (fixed text, no value), cut to 300 characters; SecretSpec's own errors are not matched (its format
+# is the upstream binary's, not theOrg's), so the message points at `docker logs vector-1`. A
+# restart that then worked starts a new log window, so a healed vector-1 passes.
+VECTOR_SIGNIN_WAIT_S="${OBSERVABILITY_VECTOR_SIGNIN_WAIT_S:-90}"
+check_vector_signin() {
+  local deadline state started bad
+  deadline=$(( $(date +%s) + VECTOR_SIGNIN_WAIT_S ))
+  while :; do
+    state="$(service_state vector)"
+    [ "$state" != "running healthy" ] || break
+    if { is_heal && is_holder vector; } || [ "$(date +%s)" -ge "$deadline" ]; then
+      started="$(docker inspect -f '{{.State.StartedAt}}' vector-1 < /dev/null 2>/dev/null)" || started=""
+      bad=""
+      if [ -n "$started" ]; then bad="$(vector_bad_line "$started" 2>/dev/null)" || bad=""; fi
+      service_failed vector "vector-1 is '$state', not running and healthy${bad:+; its log since this start has: $bad}; $VECTOR_NEEDS (docker logs vector-1)"
+      return
+    fi
+    sleep 5
+  done
+  started="$(docker inspect -f '{{.State.StartedAt}}' vector-1 < /dev/null 2>/dev/null)" || started=""
+  if [ -z "$started" ]; then
+    service_failed vector "no start time for vector-1, so its log could not be read"
+    return
+  fi
+  bad="$(vector_bad_line "$started")" || {
+    service_failed vector "docker logs of vector-1 failed"
+    return
+  }
+  if [ -n "$bad" ]; then
+    service_failed vector "its log since this start has: $bad; $VECTOR_NEEDS"
+    return
+  fi
+  info "vector: running and healthy; no sign-in failure or refusal in vector-1's log since $started"
+}
+
+# The state of vector-1's loki sink, from Vector's own metrics on :9598 read with vector-1's wget:
+# "ok N" (N answers 204, none 401 or 403, no error), "none" (no answer yet) or "bad WHAT". Vector
+# 0.56's loki sink drops a batch the gateway answers 401 and does not retry it (theOrg DEPLOY.md,
+# "Vector by SPIFFE"), so these counters are the only sign of lost lines. Fails when the metrics
+# cannot be read.
+vector_sink_state() {
+  local m
+  m="$(docker exec vector-1 wget -q -O- -T 10 -t 1 http://127.0.0.1:9598/metrics < /dev/null)" || return 1
+  python3 -c '
+import re, sys
+ok = denied = errors = 0.0
+for line in sys.stdin:
+    m = re.match(r"(vector_component_errors_total|vector_http_client_responses_total)\{([^}]*)\} (\S+)", line)
+    if not m:
+        continue
+    labels = dict(re.findall(r"(\w+)=\"([^\"]*)\"", m[2]))
+    if labels.get("component_id") != "loki":
+        continue
+    v = float(m[3])
+    if m[1] == "vector_component_errors_total":
+        errors += v
+    elif labels.get("status") in ("401", "403"):
+        denied += v
+    elif labels.get("status") == "204":
+        ok += v
+if errors or denied:
+    print("bad %d errors (vector_component_errors_total) and %d answers 401 or 403" % (errors, denied))
+elif ok:
+    print("ok %d" % ok)
+else:
+    print("none")' <<< "$m"
+}
+
+# Fails when vector-1's loki sink has an error or a 401 or 403 since Vector started; passes on 204s.
+# A Vector just started may have sent nothing yet: it waits up to VECTOR_SINK_WAIT_S for an answer
+# (one reading in a heal), then only warns. Runs after check_vector_logs, by which time the lines
+# Loki holds have had their 204.
+VECTOR_SINK_WAIT_S="${OBSERVABILITY_VECTOR_SINK_WAIT_S:-30}"
+check_vector_sink() {
+  local deadline got
+  deadline=$(( $(date +%s) + VECTOR_SINK_WAIT_S ))
+  while :; do
+    got="$(vector_sink_state 2>/dev/null)" || got=""
+    case "$got" in
+      "ok "*)
+        info "vector: loki sink has ${got#ok } answers 204 from the gateway, none 401 or 403, no error (vector-1's metrics on :9598)"
+        return 0 ;;
+      "bad "*)
+        service_failed vector "loki sink has ${got#bad } since Vector started: lines were dropped; $VECTOR_NEEDS"
+        return ;;
+    esac
+    if { is_heal && is_holder vector; } || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
+    sleep 5
+  done
+  if [ -z "$got" ]; then
+    service_failed vector "its metrics on 127.0.0.1:9598 could not be read from inside vector-1 (Vector serves them only once SecretSpec has started it); $VECTOR_NEEDS"
+    return
+  fi
+  warn "vector: its loki sink has no answer yet (vector-1's metrics on :9598); verify again in a minute"
 }
 
 # The HTTP status gateway $1 answers for method $2 on path $3 with no account, asked from inside
@@ -1325,7 +1443,8 @@ check_gateway() {
 # What runs: the services, Prometheus and its Alertmanager, prometheus-ingest on ingest,
 # docker-state-exporter, the trends retention, the blackbox self-probes, every operations
 # Prometheus target up (ingest-federate too; OTHER_STACK_JOBS only present), theOrg's rules
-# loaded (check_theorg_rules), Vector's container logs in Loki (not on a replica: no
+# loaded (check_theorg_rules), Vector's sign-in (check_vector_signin), its container logs in Loki
+# and its loki sink's answers (check_vector_logs, check_vector_sink; not on a replica: no
 # Vector), the secrets read from OpenBao (check_tokened) and alert-relay's SPIFFE login
 # (check_relay_login), each gateway's open /ready and its
 # refusal of a request with no account, and each holder gateway's /healthz (check_gateway), the
@@ -1390,7 +1509,15 @@ do_verify() {
   check_self_probes || rc=1
   check_stack_targets || rc=1
   check_theorg_rules || rc=1
-  if ! is_replica; then check_vector_logs || rc=1; fi
+  # A vector-1 whose sign-in failed ships nothing: no wait for its lines then.
+  if ! is_replica; then
+    if check_vector_signin; then
+      check_vector_logs || rc=1
+      check_vector_sink || rc=1
+    else
+      rc=1
+    fi
+  fi
   check_tokened || rc=1
   check_relay_login || rc=1
   check_gateway || rc=1
@@ -1662,7 +1789,7 @@ usage() {
   echo "             Prometheus on ingest, docker-state-exporter, trends retention, the blackbox" >&2
   echo "             self-probes, every operations Prometheus target up (ingest-federate too; chat-api" >&2
   echo "             only present), theOrg's chat-api rule group loaded," >&2
-  echo "             Vector's container logs in Loki, the secrets read from OpenBao (with its SPIFFE" >&2
+  echo "             Vector's sign-in, its container logs in Loki and no 401 at its sink, the secrets read from OpenBao (with its SPIFFE" >&2
   echo "             identity, on the image compose.yml names, by each of $SPIFFE_HOLDERS), each" >&2
   echo "             gateway's /ready 200 and its 401 with no account, each holder gateway's /healthz" >&2
   echo "             200 (its login), alert-relay's current SPIFFE login, the Watchdog's healthchecks.io ping, and" >&2

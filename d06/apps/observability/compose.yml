@@ -6,7 +6,7 @@
 # and compose.cadvisor.yml at 7c200a7 (observability#395; theOrg #1669, asyla #1694).
 # The images follow theOrg's `latest`; the revision is read from the images' provenance at deploy.
 # Pinned instead are those of alert-relay, emporia-collector, scrape-proxy and the three gateways,
-# which share one pin (at emporia-collector below: why).
+# which share one pin (at emporia-collector below: why), and Vector's (asyla #1935).
 # Project, container names, volume names and the network are theOrg's. asyla's choices:
 # - the Docker-socket, blackbox and cAdvisor pieces are folded in; credential-probe and the Ollama
 #   log are not here. MONITOR_THEORG is on (theOrg's rules, on the Mini's series federated from
@@ -35,17 +35,19 @@
 #   here as the other pieces are; the pushgateway's 127.0.0.1:9091 publish is dropped (nothing on
 #   d06 used it);
 # - no build sections: theOrg's published images of OBSERVABILITY_TAG (observability.sh: latest),
-#   and the pinned ones of alert-relay, emporia-collector, scrape-proxy and the three gateways;
+#   and the pinned ones of alert-relay, emporia-collector, scrape-proxy, the three gateways and
+#   Vector;
 # - no port on every address: every port on 127.0.0.1 only (Alertmanager on 9093,
 #   docker-state-exporter on 9099); the pushgateway has none (nothing on d06 pushes to it);
 # - Loki, the three Prometheus and Alertmanager keep their data on d06's local data disk, as named
 #   volumes bound to OBSERVABILITY_ROOT (theOrg decision asyla-network-monitoring §8: never NFS);
 # - no secret is in any file, volume or container environment (asyla SEC-5 and SEC-7; the
-#   operator, 2026-11-03: secrets live only in OpenBao). alert-relay, emporia-collector, scrape-proxy
-#   and the three gateways read theirs from OpenBao in-process, signed in by their SPIFFE identity,
-#   with no token (asyla #1811, #1835, #1848, #1849; theOrg compose.emporia-spiffe.yml at 1901222,
-#   compose.scrape-proxy-spiffe.yml and compose.loki-gateway-spiffe.yml at 40afd21,
-#   compose.alert-relay-spiffe.yml of observability PR 403, folded in). The *_KV settings name
+#   operator, 2026-11-03: secrets live only in OpenBao). alert-relay, emporia-collector, scrape-proxy,
+#   the three gateways and Vector read theirs from OpenBao in-process, signed in by their SPIFFE
+#   identity, with no token (asyla #1811, #1835, #1848, #1849, #1935; theOrg
+#   compose.emporia-spiffe.yml at 1901222, compose.scrape-proxy-spiffe.yml and
+#   compose.loki-gateway-spiffe.yml at 40afd21, compose.alert-relay-spiffe.yml of observability
+#   PR 403, compose.vector-spiffe.yml at 14476a2c, folded in). The *_KV settings name
 #   asyla's records (secrets-vault policies/hubs.toml). No service here takes a wrapped token, so
 #   every one comes back by itself after a reboot;
 # - the Docker socket behind a read-only proxy (theOrg compose.docker-ro-proxy.yml at 08ae3c6, folded
@@ -63,8 +65,8 @@
 # observability.sh; alert-relay pings healthchecks.io with the URL it reads), the delivery ping
 # (alert-relay pings its own healthchecks.io check after each delivery and its Vikunja self-test),
 # the trends Home Assistant job (through scrape-proxy), emporia-collector, Vector's
-# container-log pipeline (VECTOR_DOCKER_LOGS: this stack's own logs to Loki, plain HTTP inside
-# observability-net), and alert-relay's log lines (an alert's logql annotation run against
+# container-log pipeline (VECTOR_DOCKER_LOGS: this stack's own logs to Loki, through the Loki
+# gateway as loki.asyla.org with its own account, asyla #1935), and alert-relay's log lines (an alert's logql annotation run against
 # loki:3100 inside observability-net, the lines put in its task; README.md, On, off), the Loki
 # gateway (pushes and queries from off this host, each with its own account, as loki.asyla.org),
 # and the remote-write and pushgateway gateways (writes from off this host, each with its own
@@ -137,7 +139,7 @@ services:
   # token pages at the first start. verify checks both (check_tokened, check_delivery).
   # Log lines: for an alert with a logql annotation the relay queries LOKI_QUERY_URL, here Loki
   # itself at loki:3100 inside observability-net (plain HTTP, auth_enabled false: no account, as
-  # for vector-1 and Prometheus), and puts the newest lines in the task (relay.py log_section).
+  # for Prometheus), and puts the newest lines in the task (relay.py log_section).
   # The relay fetches only with a query password as well, which it sends as Basic auth and Loki
   # ignores; it is asyla's own Loki account alert-relay (loki-clients.toml beside this file,
   # created by loki_accounts.py), which loki-gateway would check were the relay to query through
@@ -225,7 +227,8 @@ services:
   # resolves to the gateway's loki-edge address and never to its observability-net one. Every
   # gateway there is scratch, read_only and cap_drop ALL (no NET_RAW), so none can spoof another's
   # hop. The gateway stays on observability-net for loki:3100 and OpenBao (loki-edge has no
-  # egress). alert-relay and Vector stay on loki:3100 inside the stack. Not on a replica: it
+  # egress). alert-relay stays on loki:3100 inside the stack; Vector pushes through Caddy and this
+  # gateway since asyla #1935 (its comment, below). Not on a replica: it
   # reads production's OpenBao.
   # It signs in by its SPIFFE identity (theOrg compose.loki-gateway-spiffe.yml at 40afd21; asyla
   # #1835). What emporia-collector's comment (below) says of that holds here too: the socket, the
@@ -639,10 +642,26 @@ services:
       - docker-ro
 
   # Vector's container-log pipeline (theOrg's compose.docker-socket.yml, now
-  # compose.docker-ro-proxy.yml at 08ae3c6, folded in): this stack's own logs to Loki over plain
-  # HTTP inside observability-net (theOrg vector-docker-logs.toml at f757911 has no tls block and
-  # names no CA file), and its CHRONICLE_EPISODE lines to memory-system's Vector
-  # (CHRONICLE_VECTOR_ADDRESS). observability.sh verify reads the lines back from loki:3100.
+  # compose.docker-ro-proxy.yml at 08ae3c6, folded in): this stack's own logs to Loki, and its
+  # CHRONICLE_EPISODE lines to memory-system's Vector (CHRONICLE_VECTOR_ADDRESS).
+  # observability.sh verify reads the lines back from loki:3100 (a query, with no account).
+  # Since asyla #1935 (theOrg compose.vector-spiffe.yml at 14476a2c, observability PR 407's merge,
+  # folded in) it pushes through the authenticated gateway https://loki.asyla.org (d06's Caddy, Let's
+  # Encrypt, in front of loki-gateway) as account vector-observability, no longer to loki:3100 with
+  # no account. The image's spiffe target starts spiffe-entrypoint.sh: it asks d06's SPIRE agent,
+  # over the socket in the external volume workload-identity-agent-socket, for a JWT-SVID, SecretSpec
+  # logs in to OpenBao as spiffe-observability-vector, reads profile d06's record
+  # (hubs/asyla/own/loki-clients/vector-observability) and starts vector-entrypoint.sh with the
+  # password in that process's environment only (never in compose's or `docker inspect`). A failure
+  # exits and the restart policy tries again, after a reboot too. It is a holder (observability.sh
+  # SPIFFE_HOLDERS, deploy_role.py HOLDERS): pinned by digest, as emporia-collector (whose comment
+  # says why), and `up` starts it after the rest, with --no-deps (depends_on below then orders
+  # nothing; the rest has been waited for). It has no /healthz and no OPENBAO_IDENTITY: its health
+  # check stays Vector's own metrics, which serve only once SecretSpec has started Vector.
+  # A wrong or missing account loses lines, it does not hold them: Vector 0.56's loki sink drops a
+  # batch the gateway answers 401 and its disk buffer acks it (theOrg DEPLOY.md, "Vector by SPIFFE").
+  # verify fails on it (check_vector_sink). Back out (README.md, vector-1 by SPIFFE identity): revert
+  # asyla #1935's change here and in observability.sh and deploy_role.py, and redeploy.
   # Vector's only inputs are internal_metrics and docker_logs limited to compose project
   # observability (theOrg vector.toml, vector-docker-logs.toml). No socket: it reads the Docker API
   # through docker-ro-proxy (DOCKER_HOST, which vector-docker-logs.toml reads since theOrg 08ae3c6;
@@ -653,7 +672,10 @@ services:
   # vector after 10 minutes. depends_on orders a deploy; after a reboot restart policies ignore it,
   # which is why the entrypoint waits.
   vector:
-    image: gitea.asyla.org/theorg/observability-vector:${OBSERVABILITY_TAG:?}
+    image: gitea.asyla.org/theorg/observability-vector-spiffe:14476a2cb0edd22a1dc553fabf4f49d466589b41@sha256:ab58ea8d60eaba8072d81d4b4a7fad0bf58de74f94f290c37657f77258e2b3b9
+    # SecretSpec starts Vector as its child and forwards signals, but reaps no grandchildren: an init
+    # process does (theOrg's compose.vector-spiffe.yml).
+    init: true
     container_name: vector-1
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -667,15 +689,33 @@ services:
     user: root
     volumes:
       - vector-disk-buffer:/var/lib/vector
+      # The SPIRE agent's socket: the directory, not the socket, as the agent replaces api.sock
+      # whenever it starts. Read-only.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
     environment:
       VECTOR_LOG: info
-      LOKI_ADDRESS: loki:3100
+      # LOKI_TLS=system: vector-entrypoint.sh loads vector-docker-logs-gateway.toml, HTTPS to the
+      # gateway trusted by the image's system store, as vector-observability. It refuses to start
+      # without LOKI_ADDRESS (no default) or the password, with VECTOR_DOCKER_LOGS not true, or with
+      # VECTOR_OLLAMA_LOG on (that piece has no gateway form: it stays off here).
+      LOKI_TLS: system
+      LOKI_ADDRESS: loki.asyla.org:443
       CHRONICLE_VECTOR_ADDRESS: ${CHRONICLE_VECTOR_ADDRESS:?}
       # vector-entrypoint.sh loads vector-docker-logs.toml when this is true. On since 64a2bf3; it
       # was off on d06 at 7572365 (that sink named /etc/loki-ca/root_ca.crt; Vector refused to
       # start).
       VECTOR_DOCKER_LOGS: "true"
       DOCKER_HOST: tcp://docker-ro-proxy-1:2375
+      # None of these is a secret. vault.asyla.org is Let's Encrypt's, which the system store holds,
+      # so no OPENBAO_CACERT. The Loki push password is never set here: spiffe-entrypoint.sh refuses
+      # to start when the container's environment has LOKI_PUSH_PASSWORD.
+      OPENBAO_ADDR: ${OPENBAO_ADDR:?}
+      # d05/apps/workload-identity/hostid/spiffe-roles.json, this service's role (holder
+      # d06/observability/vector).
+      OPENBAO_SPIFFE_ROLE: spiffe-observability-vector
+      # The profile in theOrg's vector-secretspec/secretspec.toml: the record
+      # hubs/asyla/own/loki-clients/vector-observability, field password.
+      VECTOR_SECRETSPEC_PROFILE: d06
     labels:
       socket-proxy.allow.get: '(/v1\.[0-9]+)?/(events|containers/json|containers/[0-9a-f]{64}/(json|logs))'
     healthcheck:
