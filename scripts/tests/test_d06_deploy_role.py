@@ -1708,10 +1708,14 @@ GATEWAYS = [
 # Every service that joins more than observability-net, or not it, with its aliases; every other
 # service is on observability-net alone.
 WANT_NETS = {
-    "loki-gateway": {"observability-net": [], "loki-edge": ["loki-gateway-edge"]},
+    # Loki on loki-net alone; its gateway and its readers join it (asyla #1937).
+    "loki": {"loki-net": []},
+    "alert-relay": {"observability-net": [], "loki-net": []},
+    "alertmanager": {"observability-net": [], "loki-net": []},
+    "loki-gateway": {"observability-net": [], "loki-net": [], "loki-edge": ["loki-gateway-edge"]},
     "prometheus-write-gateway": {"observability-net": [], "ingest": [], "loki-edge": ["prometheus-write-gateway-edge"]},
     "pushgateway-gateway": {"observability-net": [], "push": [], "loki-edge": ["pushgateway-gateway-edge"]},
-    "prometheus": {"observability-net": [], "ingest": [], "push": []},
+    "prometheus": {"observability-net": [], "ingest": [], "push": [], "loki-net": []},
     "prometheus-ingest": {"ingest": []},
     "pushgateway": {"push": []},
     # The read-only Docker proxy and its two readers here (asyla #1844).
@@ -1725,6 +1729,8 @@ WANT_EXTERNAL = {
     "loki-edge": ("observability-loki-edge", ["loki-gateway", "prometheus-write-gateway", "pushgateway-gateway"]),
     "ingest": ("observability-ingest", ["prometheus", "prometheus-ingest", "prometheus-write-gateway"]),
     "push": ("observability-push", ["prometheus", "pushgateway", "pushgateway-gateway"]),
+    # Loki takes a push with no account from anything here (asyla #1937).
+    "loki-net": ("observability-loki", ["alert-relay", "alertmanager", "loki", "loki-gateway", "prometheus"]),
     # communications' Vector joins it too, from its own compose.yml (asyla #1844).
     "docker-ro": ("docker-ro", ["docker-ro-proxy", "docker-state-exporter", "vector"]),
 }
@@ -1835,6 +1841,28 @@ def gateways_cases() -> list[bool]:
         check("networks: nothing in observability.sh removes a network (down leaves them)",
               "network rm" not in "\n".join(ln for ln in sh.splitlines() if "die " not in ln)
               and "down --remove-orphans -v" not in sh),
+    ]
+    # asyla #1937: Loki takes a push with no account, so only what must reach it is on loki-net. Every
+    # service whose settings name loki:3100 joins it, and so do Prometheus (its loki job scrapes
+    # loki:3100/metrics) and Alertmanager (Loki's ruler posts to alertmanager:9093); no script asks
+    # Loki by name (3100, 9096 or http://loki) from a container, since vector-1 and the rest of
+    # observability-net no longer reach it.
+    ro = (dr.HERE / "docker_ro_check.sh").read_text()
+    callers = sorted(svc for svc in services if any("loki:3100" in ln for ln in service_block(compose, svc)))
+    script_code = "\n".join(ln for ln in "\n".join([sh, ro]).splitlines() if not ln.lstrip().startswith("#"))
+    inside_loki = 'docker exec loki-1 wget -q -O- "http://127.0.0.1:3100/loki/api/v1/query?query=$q"'
+    out += [
+        check("networks: loki is on loki-net alone, not on observability-net",
+              services.get("loki") == {"loki-net": []}, repr(services.get("loki"))),
+        check("networks: every service whose settings name loki:3100 is on loki-net, with Prometheus and Alertmanager",
+              callers == ["alert-relay", "loki-gateway"]
+              and all("loki-net" in services[c] for c in [*callers, "prometheus", "alertmanager"]), repr(callers)),
+        check("networks: no script asks Loki by name (loki:3100, loki:9096, http://loki) from a container; "
+              "vector_lines and loki_lines query inside loki-1 at 127.0.0.1:3100",
+              not re.search(r"\bloki:(3100|9096)\b", script_code)
+              and "http://loki/" not in script_code and 'http://loki"' not in script_code
+              and inside_loki in shell_function(sh, "vector_lines")
+              and inside_loki in shell_function(ro, "loki_lines")),
     ]
 
     # The ingest Prometheus (theOrg compose.ingest.yml at 04f31709), its federation and the gateway in
@@ -2093,7 +2121,8 @@ def alert_test_cases() -> list[bool]:
 
 def vector_logs_cases() -> list[bool]:
     """verify's Vector check, run offline: observability.sh's own vector_lines and check_vector_logs
-    in a local bash, docker a stand-in that keeps the URL vector-1's wget asks and answers 3 lines.
+    in a local bash, docker a stand-in that keeps the URL loki-1's wget asks and answers 3 lines (inside
+    loki-1 since asyla #1937: vector-1 is not on loki-net).
     The query's window starts at vector-1's start (asyla #1844): a vector-1 started 42.5 s ago is
     asked for about 41 s, not the old fixed 10 minutes; with no start time it is 10 minutes, said so."""
     import re
@@ -2122,8 +2151,9 @@ docker() { printf '%s\n' "$*" >> "$STUB/docker"; echo "{\"data\":{\"result\":[{\
     out = []
     rc, so, calls = run("%.3f" % (time.time() - 42.5))
     got = [int(m) for c in calls for m in re.findall(r'\{forwarder="vector-observability"\}\[(\d+)s\]', c)]
-    out.append(check("vector check: the query window follows vector-1's start (about 41 s, not 10 minutes)",
+    out.append(check("vector check: the query window follows vector-1's start (about 41 s, not 10 minutes), asked inside loki-1",
                      rc == 0 and len(got) == 1 and 39 <= got[0] <= 43
+                     and calls[0].startswith("exec loki-1 wget -q -O- http://127.0.0.1:3100/loki/api/v1/query?query=")
                      and f"3 lines in Loki from this stack's containers in the {got[0]} s since vector-1 started" in so,
                      repr((rc, so, calls))))
     rc, so, calls = run("%.3f" % (time.time() - 30 * 86400))
