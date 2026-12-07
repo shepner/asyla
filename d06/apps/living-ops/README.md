@@ -124,6 +124,8 @@ Why these, and where DEPLOY.md at 044cc56 is wrong (read from theOrg's `collect.
 - Not deployed. The production steps (asyla #1948): merge, d05's holder table, d06's bootstrap,
   `living_ops_holder.py deploy`, then check the collector again after a `docker restart`.
 - The web waits for the TLS leaf (theOrg #1634), then for SSO before any LAN exposure (#1635).
-- `044cc56` is not in d04's Gitea keep pattern (`d04/apps/gitea/gitea.sh`
-  `GITEA_THEORG_KEEP_PATTERN`), so theOrg's cleanup rule may remove these images from the registry.
-  d06 keeps what it pulled; a pull elsewhere would fail.
+- d04's Gitea keep pattern names `044cc56` in this repo (`d04/apps/gitea/gitea.sh`
+  `GITEA_THEORG_KEEP_PATTERN`), but Gitea's own rule is only what the operator saves in its web
+  page: until he saves the new whole field there (`d04/apps/gitea/README.md`, Registry retention),
+  theOrg's cleanup rule deletes these images once they are 7 days old, and `gitea.sh verify` warns.
+  d06 keeps what it pulled; a pull after that would fail.

@@ -65,7 +65,7 @@ Three package cleanup rules, turned on 2026-11-04 with the operator's approval, 
 theOrg's keep pattern, the whole field:
 
 ```text
-(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|e2f1711931876a0d6c9176319a07adfbdfa4ddfc|4e83164e8d6a8b875cf524c13c90078ccb5bdbd2|14476a2cb0edd22a1dc553fabf4f49d466589b41|hostid-[0-9]{8}(\.[0-9]+)?)
+(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|e2f1711931876a0d6c9176319a07adfbdfa4ddfc|4e83164e8d6a8b875cf524c13c90078ccb5bdbd2|14476a2cb0edd22a1dc553fabf4f49d466589b41|044cc56dd2d39e20f81c085549ca0303ac7998b9|hostid-[0-9]{8}(\.[0-9]+)?)
 ```
 
 - **Keep pattern:** `aa1af97a` and `beff7c55...-20261126` (d06) and `d706369c` (d05) are the tags
@@ -92,7 +92,10 @@ theOrg's keep pattern, the whole field:
   communications-vector-spiffe image that d06 pins by digest, PR 61's merge (theOrg #1892);
   `696e155` stays for the back-out. `14476a2c` is theOrg observability's commit of the
   observability-vector-spiffe image that d06 pins by digest for `vector-1`, PR 407's merge (asyla
-  #1935); its back-out is `observability-vector` at `OBSERVABILITY_TAG`, as before.
+  #1935); its back-out is `observability-vector` at `OBSERVABILITY_TAG`, as before. `044cc56d` is
+  theOrg living-ops' commit of the living-ops-collector and living-ops-nginx-tls images that d06
+  pins by digest, living-ops main at its hand-off (theOrg #1947, asyla #1948); the first pin there,
+  so no back-out image.
   The pattern sees the tag only, so it keeps those commits' other images too. Until the operator
   sets the whole field above, `gitea.sh verify` warns for theOrg and still passes.
   - Gitea matches it, ignoring case, against the whole version (tag) and not the image's name,
