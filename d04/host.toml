@@ -50,7 +50,11 @@ verify = ["verify"]   # d04's copy: a local :3000 healthz failure fails verify
 # read this key). From ~/local/asyla:
 #   python3 core/tools/credentials.py exec GITEA_OIDC_CLIENT_SECRET -- \
 #     projects/asyla-hosts/scripts/app_switch.sh d04 gitea oidc-plan GITEA_OIDC_CLIENT_SECRET
-switch_env = { "oidc-plan" = ["GITEA_OIDC_CLIENT_SECRET"], "oidc-apply" = ["GITEA_OIDC_CLIENT_SECRET"] }
+# Retiring shepner's local password (asyla #1988, README "Retire the local password"): plan and
+# retire take no VAR (ssh stdin is /dev/null); the undo, local-password-set, takes the new password
+# as GITEA_LOCAL_PASSWORD from the operator's environment, on ssh stdin. No switch takes an ARG: the
+# user is fixed in gitea.sh (LPW_USER).
+switch_env = { "oidc-plan" = ["GITEA_OIDC_CLIENT_SECRET"], "oidc-apply" = ["GITEA_OIDC_CLIENT_SECRET"], "local-password-plan" = [], "local-password-retire" = [], "local-password-set" = ["GITEA_LOCAL_PASSWORD"] }
 
 [[external]]
 name = "internal-access"
