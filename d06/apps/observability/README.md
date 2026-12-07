@@ -55,7 +55,8 @@ the images disagree. It prints that revision and passes it to `verify`. The imag
   `PROMETHEUS_RETENTION_SIZE` and `TRENDS_RETENTION_SIZE` from the environment if one is ever set.
 - Ports: none on every address; each published port is on `127.0.0.1` only: Prometheus `9090`,
   trends `9107` (container `9090`), Alertmanager `9093`, alert-relay `9111`, Vector `9598`,
-  docker-state-exporter `9099`. Loki (`3100`, plain HTTP, reached as `loki:3100` only on `observability-loki`),
+  docker-state-exporter `9099`. Loki (`3100`, plain HTTP, reached as `loki:3100` only on
+  `observability-loki`),
   the three gateways (each `3100`, plain HTTP, reached by Caddy by its edge alias on `loki-edge`),
   the pushgateway (`9091`, reached only on `push`), prometheus-ingest (`9090`, reached only on
   `ingest`), alert-relay's health port, emporia-collector (`9108`), scrape-proxy (`9119`) and
@@ -85,18 +86,20 @@ the images disagree. It prints that revision and passes it to `verify`. The imag
   operations Prometheus and prometheus-ingest; `observability-push` (`push`), where anything on it
   can push to or wipe the pushgateway, joined only by pushgateway-gateway, the operations
   Prometheus (which scrapes the pushgateway there) and the pushgateway, which is no longer on
-  `observability-net`; `observability-loki` (`loki-net`, asyla #1937), where anything on it can push to
-  Loki with no account, joined only by Loki, which is no longer on `observability-net`, loki-gateway
-  (its one way in for a push, with an account) and Loki's readers: the operations Prometheus (its
-  scrape), alert-relay (logql queries) and Alertmanager (Loki's ruler posts there)
-  ([Loki on its own network](#loki-on-its-own-network-asyla-1937)); `docker-ro` (asyla #1844), where docker-ro-proxy serves the Docker API,
+  `observability-net`; `observability-loki` (`loki-net`, asyla #1937), where anything on it can
+  push to Loki with no account, joined only by Loki, which is no longer on `observability-net`,
+  loki-gateway (its one way in for a push, with an account) and Loki's readers: the operations
+  Prometheus (its scrape), alert-relay (logql queries) and Alertmanager (Loki's ruler posts
+  there) ([Loki on its own network](#loki-on-its-own-network-asyla-1937));
+  `docker-ro` (asyla #1844), where docker-ro-proxy serves the Docker API,
   joined only by the proxy, docker-state-exporter, Vector and communications' Vector, which shares
   it as it shares `observability-net`
   ([Docker socket behind a read-only proxy](#docker-socket-behind-a-read-only-proxy-asyla-1844)).
   Being external, compose never makes or removes them: `observability.sh`
   makes all five before every `up` (`ensure_networks`), with or without alert-relay's token and
   on a replica too (compose needs every external network a started service joins: the operations
-  Prometheus joins `ingest`, `push` and `loki-net`, and Loki `loki-net`), and refuses one that exists and is not internal (compose
+  Prometheus joins `ingest`, `push` and `loki-net`, and Loki `loki-net`), and refuses one that
+  exists and is not internal (compose
   would use it as it is). internal-access makes `observability-loki-edge` the same way from
   `hosts/d06/networks.txt` (`observability-loki-edge internal`). Either stack may start first, and
   `down` leaves the networks, so the proxy's `up` never fails with "declared as external, but
@@ -319,9 +322,11 @@ deploy. A holder has no token, so a restart of it needs no deploy. Every `up` on
 there: after the rest, one by one, and without waiting for it to work (after 120 s Compose is stopped, with a warning). Without its
 image `up` leaves a holder as it is, with a warning. `restart` refuses then, because `down` would remove it. A replica never starts one.
 
-`up` starts the rest without the holders. So it does not apply a change of a network in `compose.yml` while a holder is attached to
-it. Such a change needs `restart`, which removes every container first. On d06 `restart` wants every token, so there it is
-`observability.sh down` and then a deploy.
+`up` starts the rest without the holders. So it does not apply a change of a network's own definition (its entry under the
+top-level `networks:` in `compose.yml`, which Compose would have to recreate) while a holder is attached to it. Such a change
+needs `restart`, which removes every container first. On d06 `restart` wants every token, so there it is
+`observability.sh down` and then a deploy. Moving a service onto or off an existing external network is different: `up`
+applies it, as it recreates the container ([Loki on its own network](#loki-on-its-own-network-asyla-1937)).
 
 ### A merge is the decision to deploy
 
@@ -520,9 +525,12 @@ d06, can still push with no account. Reads are unchanged: alert-relay and the sc
 
 The deploy applies it with a plain `up`, nothing taken down first: `up` recreates Loki, the operations Prometheus and
 Alertmanager on their new networks, then starts each holder by itself (`up --no-deps`), which recreates loki-gateway
-and alert-relay on theirs (measured with Compose v5.8.1, d06's version, on a throwaway project, 2026-12-07). Between
-Loki's recreation and loki-gateway's, the gateway cannot reach Loki and answers 502; Vector retries a 5xx, unlike a
-401 (Vector 0.56.0 `src/sinks/loki/service.rs`, `LokiRetryLogic`: every server error but 501, and 429). vector-1's settings do not change, so it is not recreated.
+and alert-relay on theirs (measured with Compose v5.8.1, d06's version, on a throwaway project, 2026-12-07). This is
+not the network-definition case of [Deploy](#deploy): `observability-net`'s definition is unchanged, and
+`observability-loki` is external and made beforehand (`ensure_networks`). Between Loki's recreation and loki-gateway's,
+the gateway cannot reach Loki and answers 502; Vector retries a 5xx, unlike a 401 (Vector 0.56.0
+`src/sinks/loki/service.rs`, `LokiRetryLogic`: every server error but 501, and 429). vector-1's settings do not change,
+so it is not recreated.
 
 In one sitting, after the MR is reviewed and the operator has said yes in the session that deploys:
 
@@ -534,8 +542,10 @@ In one sitting, after the MR is reviewed and the operator has said yes in the se
 4. Check on d06:
    - `docker network inspect observability-loki`: internal, its members exactly loki-1, loki-gateway-1, prometheus-1,
      alert-relay-1 and alertmanager-1; loki-1 on no other network.
-   - From vector-1 and communications-vector-1 (`observability-net`): `loki` does not resolve, and loki-1's old address
-     answers neither `3100` nor `9096`.
+   - `loki` does not resolve from vector-1 or communications-vector-1, and no address on
+     `observability_observability-net` belongs to loki-1 (`docker network inspect observability_observability-net`); its
+     old address may have been given to another recreated container, so an answer there is checked against that list,
+     not read as Loki.
    - With no account, a push to `https://loki.asyla.org/loki/api/v1/push` gets 401.
    - Both forwarders' loki sinks have new 204s and no 401, 403 or error, and their newest lines stay fresh at about the baseline rate.
    - alert-relay's logql queries succeed (`alert-test`), `up{job="loki"}` is 1, and the ruler reaches Alertmanager: one

@@ -701,6 +701,7 @@ services:
       - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:9598:9598"
+    # Orders a full `up` only (a holder: --no-deps); Vector reaches Loki via loki.asyla.org, not loki-net (#1937).
     depends_on:
       loki:
         condition: service_healthy

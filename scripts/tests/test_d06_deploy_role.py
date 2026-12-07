@@ -1845,19 +1845,24 @@ def gateways_cases() -> list[bool]:
     # asyla #1937: Loki takes a push with no account, so only what must reach it is on loki-net. Every
     # service whose settings name loki:3100 joins it, and so do Prometheus (its loki job scrapes
     # loki:3100/metrics) and Alertmanager (Loki's ruler posts to alertmanager:9093); no script asks
-    # loki:3100 from a container, since vector-1 and the rest of observability-net no longer reach it.
+    # Loki by name (3100, 9096 or http://loki) from a container, since vector-1 and the rest of
+    # observability-net no longer reach it.
     ro = (dr.HERE / "docker_ro_check.sh").read_text()
     callers = sorted(svc for svc in services if any("loki:3100" in ln for ln in service_block(compose, svc)))
+    script_code = "\n".join(ln for ln in "\n".join([sh, ro]).splitlines() if not ln.lstrip().startswith("#"))
+    inside_loki = 'docker exec loki-1 wget -q -O- "http://127.0.0.1:3100/loki/api/v1/query?query=$q"'
     out += [
         check("networks: loki is on loki-net alone, not on observability-net",
               services.get("loki") == {"loki-net": []}, repr(services.get("loki"))),
         check("networks: every service whose settings name loki:3100 is on loki-net, with Prometheus and Alertmanager",
               callers == ["alert-relay", "loki-gateway"]
               and all("loki-net" in services[c] for c in [*callers, "prometheus", "alertmanager"]), repr(callers)),
-        check("networks: no script asks loki:3100 from a container (the probes run inside loki-1 at 127.0.0.1:3100)",
-              "loki:3100" not in "\n".join(ln for ln in (sh + ro).splitlines() if not ln.lstrip().startswith("#"))
-              and 'docker exec loki-1 wget -q -O- "http://127.0.0.1:3100/loki/api/v1/query?query=$q"' in shell_function(sh, "vector_lines")
-              and 'docker exec loki-1 wget -q -O- "http://127.0.0.1:3100/loki/api/v1/query?query=$q"' in ro),
+        check("networks: no script asks Loki by name (loki:3100, loki:9096, http://loki) from a container; "
+              "vector_lines and loki_lines query inside loki-1 at 127.0.0.1:3100",
+              not re.search(r"\bloki:(3100|9096)\b", script_code)
+              and "http://loki/" not in script_code and 'http://loki"' not in script_code
+              and inside_loki in shell_function(sh, "vector_lines")
+              and inside_loki in shell_function(ro, "loki_lines")),
     ]
 
     # The ingest Prometheus (theOrg compose.ingest.yml at 04f31709), its federation and the gateway in
