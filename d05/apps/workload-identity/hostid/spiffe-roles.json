@@ -192,6 +192,14 @@
     },
     {
       "host": "d06",
+      "stack": "living-ops",
+      "service": "collector",
+      "spiffe_id": "spiffe://theorg.asyla.org/d06/living-ops/collector",
+      "role": null,
+      "policy": null
+    },
+    {
+      "host": "d06",
       "stack": "observability",
       "service": "alert-relay",
       "spiffe_id": "spiffe://theorg.asyla.org/d06/observability/alert-relay",
