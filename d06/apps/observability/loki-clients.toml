@@ -80,10 +80,10 @@ scope = ["push"]
 scope = ["push"]
 
 # d06 observability's own Vector, container vector-1 (asyla #1935): it will push through
-# https://loki.asyla.org with this account, signed in to OpenBao by its SPIFFE identity (role
-# spiffe-observability-vector, policy observability-d06-vector, which reads this record alone; both
-# from a theOrg secrets-vault change not merged yet). Until the switch (a later MR) vector-1 still
-# pushes to loki:3100 with no account.
+# https://loki.asyla.org with this account, signed in to OpenBao by its SPIFFE identity
+# (spiffe-observability-vector; secrets-vault 9e401e41 (#97), applied by vault-auth run 34463, policy
+# observability-d06-vector, which reads this record alone). Until the switch (a later MR) vector-1
+# still pushes to loki:3100 with no account.
 [clients.vector-observability]
 scope = ["push"]
 
