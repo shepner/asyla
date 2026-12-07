@@ -664,7 +664,7 @@ services:
   # compose.docker-ro-proxy.yml at 08ae3c6, folded in): this stack's own logs to Loki, and its
   # CHRONICLE_EPISODE lines to memory-system's Vector (CHRONICLE_VECTOR_ADDRESS).
   # observability.sh verify reads the lines back from inside loki-1 (127.0.0.1:3100, a query with no
-  # account): vector-1 is not on loki-net, so loki does not resolve for it (asyla #1937).
+  # account): vector-1 is not on loki-net, so it cannot reach loki:3100 (asyla #1937).
   # Since asyla #1935 (theOrg compose.vector-spiffe.yml at 14476a2c, observability PR 407's merge,
   # folded in) it pushes through the authenticated gateway https://loki.asyla.org (d06's Caddy, Let's
   # Encrypt, in front of loki-gateway) as account vector-observability, no longer to loki:3100 with
