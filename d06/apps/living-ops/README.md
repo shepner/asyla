@@ -15,7 +15,14 @@ and #1635). theOrg's own `deploy.sh` does not run here.
   `10.0.0.65:3042` only.
 - `living-ops.sh`: `pull`, `images`, `up`, `down`, `verify`; switches combine (`pull up verify`),
   and every one is checked before any runs. `logs [SERVICE]` and `image-id SERVICE` (the local id
-  of the image compose.yml names for it; d05 lists the collector's and oauth2-proxy's) stand alone.
+  of the image compose.yml names for it; d05 lists the collector's and oauth2-proxy's) stand alone,
+  as do the TLS leaf's `leaf-issue`, `leaf-schedule-install` and `leaf-status` (below, TLS leaf).
+- `living-ops-leaf.sh`, `living-ops-leaf-renew.service`, `living-ops-leaf-renew.timer`: theOrg
+  identity-platform `deploy/d06/` at `cb177851` (`cb177851f7f7fab9957650f732655fa883970b40`),
+  unchanged; their sha256s are in `scripts/tests/fixtures/living-ops-upstream.sha256`, which
+  `scripts/tests/test_living_ops_sh.sh` checks.
+- `theorg-v2-root.crt`: step-ca's public root, byte-identical to communications' and d05
+  identity-platform's (the tests check both and its fingerprint).
 - `living_ops_holder.py`: runs on the workstation; puts the image ids of both holders, the collector
   and oauth2-proxy, on d05's lists for their SPIFFE identities (below, SPIFFE identities and image
   digests).
@@ -23,7 +30,8 @@ and #1635). theOrg's own `deploy.sh` does not run here.
   communications') for the pulls.
 
 `d06/host.toml` `[[app]] living-ops`: start `pull up`, verify `verify`, no restore, the pull token
-only (`pull_token_env`), and `verify` alone in `switch_env` (`scripts/app_switch.sh`).
+only (`pull_token_env`), and `verify`, `leaf-issue` (one value, below), `leaf-schedule-install`
+and `leaf-status` in `switch_env` (`scripts/app_switch.sh`).
 
 ## Names, ports and images
 
@@ -86,15 +94,66 @@ Before the first move: d05's holder table with `d06/living-ops/collector` and
 `--only apps --app workload-identity --apply`), and master's scripts on d06 (`build_host.py d06 build
 --only bootstrap --apply`).
 
-## The TLS leaf (theOrg #1634)
+## TLS leaf (theOrg #1634)
 
 The web needs the leaf for `living-ops.asyla.org` (`cert.pem` with its chain, `key.pem`,
-`root_ca.crt`) in volume `living-ops-tls-certs`, which the deployer creates (external in
-compose.yml); its entrypoint exits without it, and there is no self-signed fallback. theOrg #1634
-owes it. `up` requires it and refuses, touching no container, without it: it checks the volume
-before anything mounts it (compose or `docker run -v` would make it, empty), then, after pulling
-what is missing, the two files with the web's own image (`--pull never`, no network): exit 3 is "no
-leaf", any other exit a Docker fault; both refuse.
+`root_ca.crt`) in volume `living-ops-tls-certs` (external in compose.yml); its entrypoint exits
+without it, and there is no self-signed fallback. `up` requires it and refuses, touching no
+container, without it: it checks the volume before anything mounts it (compose or `docker run -v`
+would make it, empty), then, after pulling what is missing, the two files with the web's own image
+(`--pull never`, no network): exit 3 is "no leaf", any other exit a Docker fault; both refuse.
+
+The leaf comes from step-ca's JWK provisioner `living-ops` (certificate-management; it signs that
+one name), through theOrg's `living-ops-leaf.sh` (identity-platform DEPLOY.md, "Production on d06:
+Living Ops' TLS leaf (#1634)"). It lives 24 hours and is renewed at half life. The three leaf
+switches run on d06 only (refused elsewhere: never on a replica) and each stands alone.
+
+- **The secret.** The provisioner's password is in OpenBao at
+  `secret/v2/certificate-management/step-ca/provisioners/living-ops`, field `password`; the hub
+  names it `LIVING_OPS_PROVISIONER_PASSWORD`. Only `leaf-issue` takes it. It travels from the
+  workstation's credentials capability through `app_switch.sh` on ssh stdin, one line, and
+  `living-ops.sh` writes it to `living-ops-leaf.sh issue`'s stdin with bash's builtin `printf`. It
+  is never in an environment on d06, an argv, a file or any output: `living-ops.sh` unsets the name
+  at its start (`living-ops-leaf.sh` refuses to run with it in its environment) and `leaf-issue`
+  then refuses, exit 3, as it does on a terminal or an empty line.
+- **Issue** (the first leaf, or one that is no longer valid; it creates the volume when absent and
+  refuses, exit 3, over a leaf that still verifies). From `~/local/asyla`:
+
+  ```bash
+  cd ~/local/asyla && python3 core/tools/credentials.py exec LIVING_OPS_PROVISIONER_PASSWORD -- \
+    projects/asyla-hosts/scripts/app_switch.sh d06 living-ops leaf-issue LIVING_OPS_PROVISIONER_PASSWORD
+  ```
+
+  It ends with `leaf-status`.
+- **Renew.** `living-ops-leaf-renew.timer` runs `living-ops-leaf.sh renew` every 3 hours (at :47
+  past every third hour, up to 5 minutes late; a run missed while d06 was down runs at boot). It
+  needs no secret, since step-ca renews over mTLS with the current leaf, once half its life is gone, and
+  only `cert.pem` changes. nginx reloads a changed leaf by itself within about 60 s. Once the
+  operator has approved that schedule and the first leaf is issued:
+
+  ```bash
+  cd ~/local/asyla && projects/asyla-hosts/scripts/app_switch.sh d06 living-ops leaf-schedule-install
+  ```
+
+  It fills the service template (`@USER@` this user, `@SCRIPT@` `living-ops-leaf.sh` here,
+  `@CA_ROOT@` `theorg-v2-root.crt` here, `@STATE@` `/mnt/docker/LivingOps/leaf`, the renewer's lock
+  directory), installs each unit only when it differs from the installed one, reloads systemd only
+  then, and enables the timer. Run it again after an update that changes either unit. A renewal that
+  fails leaves the old leaf, which is still valid for hours: retry; once it has expired, issue again.
+- **Status** (read-only: it starts, installs, creates and pulls nothing, and never reads `key.pem`):
+
+  ```bash
+  cd ~/local/asyla && projects/asyla-hosts/scripts/app_switch.sh d06 living-ops leaf-status
+  ```
+
+  It prints the leaf's subject, SAN and notAfter, read from `cert.pem` with `living-ops-leaf.sh`'s
+  own step-cli image (read-only mount, no network, never pulled), whether it verifies now against
+  the pinned root for `living-ops.asyla.org` (exit 0 when it does, 1 when not), and the timer:
+  enabled, active, its next run, and the service's last result.
+
+A new identity-platform commit: copy the three files from its `deploy/d06/`, run `shasum -a 256`
+over them and replace `scripts/tests/fixtures/living-ops-upstream.sha256`, change `cb177851` here
+and in `living-ops.sh`, then run `leaf-schedule-install` again if a unit changed.
 
 ## Start order
 
@@ -166,8 +225,9 @@ web serves behind sign-in). `verify` never uses it.
 ## Not yet true
 
 - Not deployed. The production steps (asyla #1948): merge, d05's holder table, d06's bootstrap,
-  `living_ops_holder.py deploy`, then check the collector again after a `docker restart`. No step
-  before theOrg #1634 reports the Keycloak realm applied and the d06 leaf issued.
+  `leaf-issue` and `leaf-schedule-install` (above, TLS leaf), `living_ops_holder.py deploy`, then
+  check the collector again after a `docker restart`. No deploy before theOrg #1634's Keycloak realm
+  is applied (d05 identity-platform at `cb177851`, then `configure`).
 - Done when oauth2-proxy and the web run on d06, an anonymous request is sent to Keycloak, and the
   route (#1637) works; then the operator's sign-in and a non-member's 403 are measured live.
 - d04's Gitea keep pattern names `97cc077` in this repo, and `044cc56` for the back-out

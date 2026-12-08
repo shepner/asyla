@@ -1,0 +1,16 @@
+# EXAMPLE ONLY: asyla carries the real timer for d06 (as it does identity-platform-leaf-renew.timer
+# for d05). Runs living-ops-leaf-renew.service every 3 hours (theOrg identity-platform DEPLOY.md,
+# "Production on d06: Living Ops' TLS leaf (#1634)"). The leaf lives 24h and renews at half life,
+# so a missed run or two still leaves time. Persistent: a run missed while d06 was down runs at the
+# next boot. Installed and enabled only with the operator's approval of the exact schedule.
+[Unit]
+Description=Living Ops: TLS leaf renewal, every 3 hours
+
+[Timer]
+OnCalendar=*-*-* 00/3:47:00
+Persistent=true
+AccuracySec=1min
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

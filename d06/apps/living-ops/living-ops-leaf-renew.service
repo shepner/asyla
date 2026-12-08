@@ -1,0 +1,20 @@
+# EXAMPLE ONLY: asyla carries the real unit for d06 (as it does identity-platform-leaf-renew.service
+# for d05). Living Ops' leaf renewal (theOrg identity-platform DEPLOY.md, "Production on d06: Living
+# Ops' TLS leaf (#1634)": living-ops-leaf.sh renew every 3 hours). A template: @USER@ (a user in the
+# docker group that can create the lock in @STATE@), @SCRIPT@ (asyla's copy of
+# deploy/d06/living-ops-leaf.sh), @CA_ROOT@ (the pinned step-ca root on d06) and @STATE@ (the lock's
+# directory) are filled in by the deployer, which installs it with living-ops-leaf-renew.timer only
+# when the operator has approved the exact schedule.
+# No secret: renew needs none (it renews over mTLS with the current leaf) and refuses one.
+[Unit]
+Description=Living Ops: renew the TLS leaf (living-ops-leaf.sh renew)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+Environment=LIVING_OPS_CA_ROOT=@CA_ROOT@
+Environment=LIVING_OPS_LEAF_STATE=@STATE@
+ExecStart=@SCRIPT@ renew
+TimeoutStartSec=10min

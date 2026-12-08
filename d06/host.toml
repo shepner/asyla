@@ -161,14 +161,19 @@ start_env_optional = ["COMMS_MQ_USER_STAFF_WORKER_1_USERNAME", "COMMS_MQ_USER_ST
 # container, until the TLS leaf for living-ops.asyla.org is in volume living-ops-tls-certs (theOrg
 # #1634). The web publishes on 10.0.0.65:3042 only, behind Keycloak sign-in; verify checks the gate.
 # Nothing to back up or restore: data.json is rewritten every 60 s and the hub files at every up.
-# switch_env (scripts/app_switch.sh): the read-only switch.
+# switch_env (scripts/app_switch.sh): the read-only switches, and the TLS leaf's (theOrg #1634;
+# d06/apps/living-ops/README.md, TLS leaf). leaf-issue takes step-ca's `living-ops` provisioner
+# password (OpenBao secret/v2/certificate-management/step-ca/provisioners/living-ops, the hub's
+# LIVING_OPS_PROVISIONER_PASSWORD) on ssh stdin, one line, read by living-ops.sh itself; it is not in
+# start's environment on purpose (a build never issues). leaf-schedule-install (the renew timer, no
+# secret) and leaf-status (read-only) take no value.
 [[app]]
 name = "living-ops"
 start = ["pull", "up"]
 verify = ["verify"]
 restore = false
 pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
-switch_env = { "verify" = [] }
+switch_env = { "verify" = [], "leaf-issue" = ["LIVING_OPS_PROVISIONER_PASSWORD"], "leaf-schedule-install" = [], "leaf-status" = [] }
 
 [[external]]
 name = "internal-access"

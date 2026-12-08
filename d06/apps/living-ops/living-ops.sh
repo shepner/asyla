@@ -20,8 +20,36 @@
 # launcher (its image's entrypoint) reads its secrets from OpenBao in-process: nothing here sees them.
 # `up` refuses, touching no container, until the TLS leaf for living-ops.asyla.org is in volume
 # living-ops-tls-certs (theOrg #1634): there is no self-signed fallback.
+# The TLS leaf (theOrg identity-platform DEPLOY.md, "Production on d06: Living Ops' TLS leaf
+# (#1634)"): living-ops-leaf.sh and living-ops-leaf-renew.{service,timer} beside this script are
+# byte-identical copies of theOrg identity-platform deploy/d06/ at cb177851 (their sha256s:
+# scripts/tests/fixtures/living-ops-upstream.sha256). Each switch stands alone, and only on d06:
+#   leaf-issue  reads step-ca's `living-ops` provisioner password (OpenBao secret/v2/
+#               certificate-management/step-ca/provisioners/living-ops, field password; the hub's
+#               LIVING_OPS_PROVISIONER_PASSWORD) as one line on its own stdin, which the workstation
+#               writes (scripts/app_switch.sh, over ssh stdin), and writes it to living-ops-leaf.sh
+#               issue's stdin with bash's builtin printf. It is never in an environment (refused, exit
+#               3, when LIVING_OPS_PROVISIONER_PASSWORD is set in this one), an argv, a file or a log.
+#               The first leaf, or one no longer valid, into living-ops-tls-certs (made when absent).
+#   leaf-schedule-install  installs and enables living-ops-leaf-renew.timer (living-ops-leaf.sh renew
+#               every 3 hours; no secret), once the operator has approved the schedule. Idempotent.
+#               Refused until the volume holds a leaf.
+#   leaf-status read-only: the leaf's subject, SAN and notAfter (cert.pem only, never key.pem), and the
+#               timer's state and next run. Exit 0 when the leaf verifies for living-ops.asyla.org now.
+# At start this script notes whether LIVING_OPS_PROVISIONER_PASSWORD is set in its environment and
+# unsets it, without reading the value, so that no child ever inherits it (living-ops-leaf.sh refuses
+# to run with the name in its environment); leaf-issue and leaf-schedule-install then refuse (exit 3).
 
 set -euo pipefail
+
+# LIVING_OPS_PROVISIONER_PASSWORD never belongs in an environment (the value arrives on leaf-issue's
+# stdin). If it is set anyway, note that and unset it before any child runs (dirname below included),
+# never copying the value: no child gets it (header).
+LEAF_PW_IN_ENV=false
+if [ -n "${LIVING_OPS_PROVISIONER_PASSWORD+x}" ]; then
+  LEAF_PW_IN_ENV=true
+fi
+unset LIVING_OPS_PROVISIONER_PASSWORD
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_FILE="$SCRIPT_DIR/compose.yml"
@@ -38,6 +66,23 @@ SOCKET_VOLUME="workload-identity-agent-socket"
 # deployer's (theOrg #1634). Never made here: `docker run -v` or compose would make it empty.
 TLS_VOLUME="living-ops-tls-certs"
 TLS_NAME="living-ops.asyla.org"
+# The leaf's host script and its renewer (header). The service is a template: @USER@, @SCRIPT@,
+# @CA_ROOT@ and @STATE@ are filled in by leaf-schedule-install alone.
+LEAF_SCRIPT="$SCRIPT_DIR/living-ops-leaf.sh"
+LEAF_UNIT="living-ops-leaf-renew"
+SYSTEMD_DIR="${LIVING_OPS_SYSTEMD_DIR:-/etc/systemd/system}"
+# The one host the leaf is for: never a replica (test01) or another host.
+LEAF_HOST="d06"
+# step-ca's root, "theOrg-v2 Root CA" (expires 2036-08-29): byte-identical to
+# d06/apps/communications/theorg-v2-root.crt and d05/apps/identity-platform/theorg-v2-root.crt (a
+# root rotation re-pins them together). living-ops-leaf.sh's LIVING_OPS_CA_ROOT: step's --root, and
+# the volume's root_ca.crt. Checked against this fingerprint before each use here.
+CA_ROOT="$SCRIPT_DIR/theorg-v2-root.crt"
+CA_FINGERPRINT="CD:39:1A:56:AE:00:0B:01:A4:43:3A:73:F2:2D:98:A3:73:E5:BB:08:E8:D7:75:31:DF:2D:B8:6A:4F:29:87:D3"
+# living-ops-leaf.sh's LIVING_OPS_LEAF_STATE: the directory of its lock (living-ops-leaf.lock), the
+# one thing it keeps on the host. No secret is ever in it.
+LIVING_OPS_ROOT="${LIVING_OPS_ROOT:-/mnt/docker/LivingOps}"
+LEAF_STATE="$LIVING_OPS_ROOT/leaf"
 # The one publication the web may have: 443 on d06's LAN address (compose.yml; DEPLOY.md, Ports).
 WEB_LISTEN="10.0.0.65:3042"
 WEB_PORT_LINE="443/tcp -> $WEB_LISTEN"
@@ -385,6 +430,212 @@ check_web() {
   return "$rc"
 }
 
+# ---- The TLS leaf (header). Each switch stands alone.
+
+# Refuses (exit 1) anywhere but d06: the leaf for living-ops.asyla.org is d06's, never a replica's.
+on_leaf_host() {
+  local h
+  h="$(hostname -s 2>/dev/null)" || h=""
+  if [ "$h" != "$LEAF_HOST" ]; then
+    echo "[ERROR] $1: only on $LEAF_HOST, not on ${h:-a host with no name}; the leaf for $TLS_NAME is $LEAF_HOST's" >&2
+    return 1
+  fi
+}
+
+# The pinned root, checked before living-ops-leaf.sh is given it (step's --root, the volume's
+# root_ca.crt).
+check_ca_root() {
+  local fp
+  fp="$(openssl x509 -in "$CA_ROOT" -noout -fingerprint -sha256 2>/dev/null </dev/null)" || fp=""
+  if [ "${fp#*=}" != "$CA_FINGERPRINT" ]; then
+    echo "[ERROR] $CA_ROOT is not step-ca's pinned root (theOrg-v2 Root CA, SHA-256 ${CA_FINGERPRINT:0:11}...); not using it" >&2
+    return 1
+  fi
+}
+
+# The step-cli image living-ops-leaf.sh pins (here once it has run): cert.pem is read with it, so
+# no other image is needed. Read from that script, so the two never differ.
+leaf_image() {
+  sed -nE 's/^STEP_CLI_IMAGE="([^"]+)"$/\1/p' "$LEAF_SCRIPT" | head -n 1
+}
+
+# cert.pem (public: the leaf, then its chain) from the volume into $LEAF_CERT: mounted read-only, on
+# no network, the image never pulled; key.pem is never read. The volume is inspected first (a
+# `docker run -v` would make it, empty). 0 read; 3 no volume or no cert.pem; 1 a Docker fault.
+LEAF_CERT=""
+read_leaf_cert() {
+  local img rc=0
+  if ! docker volume inspect "$TLS_VOLUME" >/dev/null 2>&1 </dev/null; then
+    echo "[ERROR] no volume $TLS_VOLUME, so no leaf: leaf-issue makes both" >&2
+    return 3
+  fi
+  img="$(leaf_image)"
+  if [ -z "$img" ]; then
+    echo "[ERROR] $LEAF_SCRIPT names no STEP_CLI_IMAGE" >&2
+    return 1
+  fi
+  run_tmp || return 1
+  LEAF_CERT="$RUN_TMP/cert.pem"
+  docker run --rm --pull never --network none --user 0 -v "$TLS_VOLUME:/certs:ro" --entrypoint bash "$img" \
+    -c 'test -s /certs/cert.pem || exit 3; cat /certs/cert.pem' > "$LEAF_CERT" </dev/null || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    echo "[ERROR] no cert.pem in volume $TLS_VOLUME: leaf-issue" >&2
+    return 3
+  elif [ "$rc" -ne 0 ]; then
+    echo "[ERROR] reading cert.pem from $TLS_VOLUME with $img failed (exit $rc: a Docker fault, or the image is not here yet: leaf-issue pulls it)" >&2
+    return 1
+  fi
+}
+
+# leaf-status: read-only. The leaf's subject, SAN and notAfter, whether it verifies now against the
+# pinned root for living-ops.asyla.org, then the renewer's timer (enabled, active, next run) and its
+# service's last run. Starts, installs, creates and pulls nothing. Exit 0 when the leaf verifies, 1
+# when there is none or it does not (the timer is only reported: it is installed after the first
+# leaf-issue).
+do_leaf_status() {
+  local rc=0 subj san end
+  if read_leaf_cert; then
+    subj="$(openssl x509 -in "$LEAF_CERT" -noout -subject 2>/dev/null </dev/null)" || subj=""
+    end="$(openssl x509 -in "$LEAF_CERT" -noout -enddate 2>/dev/null </dev/null)" || end=""
+    san="$(openssl x509 -in "$LEAF_CERT" -noout -text 2>/dev/null </dev/null \
+      | awk '/X509v3 Subject Alternative Name/ {getline; sub(/^[[:space:]]+/, ""); print; exit}')" || san=""
+    echo "[INFO] leaf subject: ${subj#subject=}"
+    echo "[INFO] leaf SAN: ${san:-none}"
+    echo "[INFO] leaf notAfter: ${end#notAfter=}"
+    if [ -z "$end" ]; then
+      echo "[ERROR] cert.pem in $TLS_VOLUME cannot be read as a certificate: leaf-issue" >&2
+      rc=1
+    elif ! openssl x509 -in "$LEAF_CERT" -noout -checkend 0 >/dev/null 2>&1 </dev/null; then
+      echo "[ERROR] the leaf has expired: leaf-issue (renew refuses an expired leaf)" >&2
+      rc=1
+    elif ! openssl verify -CAfile "$CA_ROOT" -untrusted "$LEAF_CERT" -verify_hostname "$TLS_NAME" "$LEAF_CERT" >/dev/null 2>&1 </dev/null; then
+      echo "[ERROR] the leaf does not verify against $CA_ROOT for $TLS_NAME (another issuer or another name): leaf-issue" >&2
+      rc=1
+    else
+      echo "[INFO] leaf verifies against the pinned root for $TLS_NAME"
+    fi
+  else
+    rc=1
+  fi
+  leaf_timer_status
+  return "$rc"
+}
+
+# Read-only: the renewer's timer (enabled, active, next run) and its service's last run.
+leaf_timer_status() {
+  local en act next last
+  en="$(systemctl is-enabled "$LEAF_UNIT.timer" 2>/dev/null </dev/null)" || true
+  act="$(systemctl is-active "$LEAF_UNIT.timer" 2>/dev/null </dev/null)" || true
+  next="$(systemctl show -p NextElapseUSecRealtime --value "$LEAF_UNIT.timer" 2>/dev/null </dev/null)" || next=""
+  last="$(systemctl show -p Result,ExecMainStatus,ExecMainExitTimestamp "$LEAF_UNIT.service" 2>/dev/null </dev/null | tr '\n' ' ')" || last=""
+  echo "[INFO] $LEAF_UNIT.timer: ${en:-not installed}, ${act:-inactive}, next run ${next:-none}"
+  echo "[INFO] $LEAF_UNIT.service last run: ${last:-unknown}"
+}
+
+# leaf-issue: the checked root, the lock's directory, then living-ops-leaf.sh issue with the value on
+# its stdin alone. The value is one line on this script's own stdin (scripts/app_switch.sh writes it
+# over ssh stdin), read with `IFS= builtin read -r` into a local variable that is never exported
+# (xtrace and allexport off first), then this shell's stdin is pointed at /dev/null so that no later
+# child holds the pipe. bash's builtin printf writes it into a pipe to living-ops-leaf.sh issue, run
+# with `builtin exec` in a subshell, and the variable is unset after that run. Every command the
+# value passes through is a builtin, a keyword ([[ ]]) or a program by path, never a function. Never
+# an argv, an environment, a file or a log. Refused (exit 3, before any docker call) when
+# LIVING_OPS_PROVISIONER_PASSWORD was set in this script's environment, when stdin is a terminal, and
+# when the line read is empty; refused anywhere but d06 (exit 1). living-ops-leaf.sh refuses over a
+# leaf that is still valid or while its lock is held (exit 3, kept). Then leaf-status.
+do_leaf_issue() {
+  if $LEAF_PW_IN_ENV; then
+    echo "[ERROR] leaf-issue: refused: LIVING_OPS_PROVISIONER_PASSWORD is set in the environment; unset it and write the password as one line to leaf-issue's stdin (scripts/app_switch.sh does); not issuing" >&2
+    return 3
+  fi
+  if [ -t 0 ]; then
+    echo "[ERROR] leaf-issue: refused: stdin is a terminal; leaf-issue reads the provisioner password as one line on stdin (OpenBao secret/v2/certificate-management/step-ca/provisioners/living-ops, field password; scripts/app_switch.sh writes it); not issuing" >&2
+    return 3
+  fi
+  { set +x; } 2>/dev/null
+  set +a
+  # A same-named variable exported into this script's environment would make the local exported
+  # too (bash's local keeps the export flag): out of the environment first, and never exported.
+  unset -v pw
+  local +x pw=""
+  IFS= builtin read -r pw || true
+  exec </dev/null
+  if [[ -z $pw ]]; then
+    echo "[ERROR] leaf-issue: refused: no provisioner password read on stdin (OpenBao secret/v2/certificate-management/step-ca/provisioners/living-ops, field password); not issuing" >&2
+    return 3
+  fi
+  if ! on_leaf_host leaf-issue; then
+    unset -v pw
+    return 1
+  fi
+  local rc=0
+  { check_ca_root && mkdir -p "$LEAF_STATE"; } || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    # `builtin exec` in its own subshell: a program, never a function, and its exit status kept
+    # (bash 3.2 exits the shell under set -e when a program run by `builtin command` fails).
+    builtin printf '%s\n' "$pw" | (LIVING_OPS_CA_ROOT="$CA_ROOT" LIVING_OPS_LEAF_STATE="$LEAF_STATE" builtin exec "$LEAF_SCRIPT" issue) || rc=$?
+  fi
+  unset -v pw
+  if [ "$rc" -ne 0 ]; then
+    echo "[ERROR] leaf-issue: exit $rc (3: refused by living-ops-leaf.sh, e.g. the leaf there is still valid: the timer renews it)" >&2
+    return "$rc"
+  fi
+  do_leaf_status
+}
+
+# The renewer's service: the template with this user, living-ops-leaf.sh, the root and the lock's
+# directory filled in.
+render_leaf_service() {
+  local esc_script esc_root esc_state
+  esc_script="$(printf '%s' "$LEAF_SCRIPT" | sed 's/[&|\\]/\\&/g')"
+  esc_root="$(printf '%s' "$CA_ROOT" | sed 's/[&|\\]/\\&/g')"
+  esc_state="$(printf '%s' "$LEAF_STATE" | sed 's/[&|\\]/\\&/g')"
+  sed -e "s|@USER@|$(id -un)|" -e "s|@SCRIPT@|$esc_script|" -e "s|@CA_ROOT@|$esc_root|" \
+    -e "s|@STATE@|$esc_state|" "$SCRIPT_DIR/$LEAF_UNIT.service"
+}
+
+# leaf-schedule-install: living-ops-leaf-renew.timer (renew every 3 hours, no secret), once the
+# operator has approved its schedule: never by up, a build or the updater. Refused anywhere but d06,
+# with LIVING_OPS_PROVISIONER_PASSWORD in the environment, and until the volume holds a leaf (renew
+# refuses without one). Idempotent: each unit is installed only when it differs from the installed
+# one, and daemon-reload runs only when one changed. Run it again after an update that changes either
+# unit (README). Then the timer's state.
+do_leaf_schedule_install() {
+  local tmp changed="" rc=0
+  on_leaf_host leaf-schedule-install || return 1
+  if $LEAF_PW_IN_ENV; then
+    echo "[ERROR] leaf-schedule-install: renewal needs no provisioner password; refused while LIVING_OPS_PROVISIONER_PASSWORD is set" >&2
+    return 3
+  fi
+  read_leaf_cert || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "[ERROR] leaf-schedule-install: no leaf to renew; run leaf-issue first" >&2
+    return 1
+  fi
+  check_ca_root || return 1
+  mkdir -p "$LEAF_STATE" || return 1
+  tmp="$(mktemp)" || return 1
+  render_leaf_service > "$tmp" || { rm -f "$tmp"; return 1; }
+  if ! cmp -s "$tmp" "$SYSTEMD_DIR/$LEAF_UNIT.service"; then
+    sudo -n install -m 0644 "$tmp" "$SYSTEMD_DIR/$LEAF_UNIT.service" || { rm -f "$tmp"; return 1; }
+    changed="$changed $LEAF_UNIT.service"
+  fi
+  rm -f "$tmp"
+  if ! cmp -s "$SCRIPT_DIR/$LEAF_UNIT.timer" "$SYSTEMD_DIR/$LEAF_UNIT.timer"; then
+    sudo -n install -m 0644 "$SCRIPT_DIR/$LEAF_UNIT.timer" "$SYSTEMD_DIR/$LEAF_UNIT.timer" || return 1
+    changed="$changed $LEAF_UNIT.timer"
+  fi
+  if [ -n "$changed" ]; then
+    echo "[INFO] installed$changed"
+    sudo -n systemctl daemon-reload || return 1
+  else
+    echo "[INFO] $LEAF_UNIT.service and .timer unchanged; no daemon-reload"
+  fi
+  sudo -n systemctl enable --now "$LEAF_UNIT.timer" || return 1
+  echo "[INFO] $LEAF_UNIT.timer enabled (living-ops-leaf.sh renew every 3 hours)"
+  leaf_timer_status
+}
+
 do_verify() {
   local rc=0
   check_collector || rc=1
@@ -434,6 +685,10 @@ usage() {
   echo "             only, / 302 to /oauth2/start, /data.json 401, /oauth2/start 302 to Keycloak" >&2
   echo "  logs     - logs [SERVICE], alone: follow the logs" >&2
   echo "  image-id - image-id SERVICE, alone: the id of the image here that compose.yml names for it" >&2
+  echo "  leaf-issue - alone, d06 only: the TLS leaf for $TLS_NAME into $TLS_VOLUME; step-ca's living-ops" >&2
+  echo "             provisioner password as one line on stdin (scripts/app_switch.sh), never in the environment" >&2
+  echo "  leaf-schedule-install - alone, d06 only: install and enable $LEAF_UNIT.timer (renew every 3 hours)" >&2
+  echo "  leaf-status - alone, read-only: the leaf's subject, SAN and notAfter, the timer and its next run" >&2
 }
 
 if [ $# -eq 0 ]; then
@@ -450,6 +705,19 @@ case "$1" in
   image-id)
     do_image_id "${@:2}" || exit 1
     exit 0
+    ;;
+  leaf-issue|leaf-schedule-install|leaf-status)
+    if [ "$#" -ne 1 ]; then
+      echo "[ERROR] $1 stands alone (no other switch, no argument)" >&2
+      exit 2
+    fi
+    rc=0
+    case "$1" in
+      leaf-issue) do_leaf_issue || rc=$? ;;
+      leaf-schedule-install) do_leaf_schedule_install || rc=$? ;;
+      leaf-status) do_leaf_status || rc=$? ;;
+    esac
+    exit "$rc"
     ;;
 esac
 
