@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Offline test of d06/apps/living-ops/living_ops_holder.py (asyla #1948): the plan for add, only and
-deploy, what each step sends where and in which order, each Stop, and that the pull token's value is
-never printed or on a command line. No SSH and no network: build_host.ssh is replaced by a stand-in
-that answers per command and records each call; deploy's build_host.py run is a stand-in for
-subprocess.run that records it; any other subprocess.run fails the test. The value is a stand-in made
-at run time. The harness is test_d06_relay_holder.py's.
+"""Offline test of d06/apps/living-ops/living_ops_holder.py (asyla #1948, theOrg #1635): two holders
+(the collector and oauth2-proxy); the plan for add, only and deploy, what each step sends where and in
+which order (both image ids before d05), each Stop, and that the pull token's value is never printed or
+on a command line. No SSH and no network: build_host.ssh is replaced by a stand-in that answers per
+command and records each call; deploy's build_host.py run is a stand-in for subprocess.run that
+records it; any other subprocess.run fails the test. The value is a stand-in made at run time. The
+harness is test_d06_relay_holder.py's.
 
     python3 -m unittest scripts/tests/test_d06_living_ops_holder.py
 """
@@ -29,13 +30,19 @@ import living_ops_holder as lh  # noqa: E402
 
 bh = lh.build_host
 TOKEN_ENV = "THEORG_REGISTRY_PULL_TOKEN"
-ID = "sha256:" + "b" * 64
+CID = "sha256:" + "b" * 64          # the collector's image id
+PID = "sha256:" + "e" * 64          # oauth2-proxy's
 SCRIPT = "~/scripts/d06/apps/living-ops/living-ops.sh"
 D05 = "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/workload-identity.sh"
-OK_LINE = (lh.VERIFY_OK + " (data.json since its start: prometheus real, no HTTP 401/403 or svid "
-           "unavailable; image " + ID + ")")
-LEAF_WARN = ("[WARN] web waits for the TLS leaf for living-ops.asyla.org in volume living-ops-tls-certs "
-             "(theOrg #1634): no container living-ops-nginx-1; nothing is served (the collector runs)\n")
+CSID = "spiffe://theorg.asyla.org/d06/living-ops/collector"
+PSID = "spiffe://theorg.asyla.org/d06/living-ops/oauth2-proxy"
+C_OK = lh.HOLDERS["collector"]["verify_ok"]
+P_OK = lh.HOLDERS["oauth2-proxy"]["verify_ok"]
+OK_LINE = (C_OK + " (data.json since its start: prometheus real, no HTTP 401/403 or svid unavailable; image "
+           + CID + ")")
+PROXY_OK_LINE = P_OK + " (healthy since 2026-12-07T14:00:05Z; image " + PID + ")"
+VERIFY_OUT = f"[INFO] collector healthy\n{OK_LINE}\n{PROXY_OK_LINE}\n[INFO] web healthy, publishing 443/tcp -> 10.0.0.65:3042 only\n"
+P97 = "97cc077e4243effa4ea2dfa12d04e8ca86fba31e"
 
 
 def _no_contact(*a, **kw):
@@ -46,8 +53,8 @@ subprocess.run = _no_contact
 
 
 class FakeSSH:
-    """build_host.ssh's stand-in: ANSWERS maps a marker in the command to (rc, stdout, stderr); every
-    call is kept as (host, command, stdin, stream, timeout)."""
+    """build_host.ssh's stand-in: ANSWERS maps a marker in the command to (rc, stdout, stderr); the
+    first marker found wins (dict order); every call is kept as (host, command, stdin, stream, timeout)."""
 
     def __init__(self, answers: dict[str, tuple[int, str, str]]):
         self.answers, self.calls = answers, []
@@ -67,7 +74,7 @@ class LivingOpsHolderTest(unittest.TestCase):
     def setUp(self):
         self.pull_value = "fixture" + secrets.token_hex(8)
         self.env = {TOKEN_ENV: self.pull_value}
-        self.pin = lh.collector_image()
+        self.pins = lh.pins()
         self.real_ssh = bh.ssh
 
     def tearDown(self):
@@ -101,12 +108,16 @@ class LivingOpsHolderTest(unittest.TestCase):
             self.assertNotIn(self.pull_value, command, "the token was on a command line")
         return rc, out.getvalue(), err.getvalue(), fake.calls
 
+    def images_out(self):
+        return f"img:1\n{self.pins['collector']}\n{self.pins['oauth2-proxy']}\nimg:2\n"
+
     def ok_answers(self, how):
-        first = {"add": [(" images", (0, f"img:1\n{self.pin}\nimg:2\n", "[INFO] pulled\n"))],
-                 "only": [(" verify", (0, f"[INFO] collector healthy\n{OK_LINE}\n", LEAF_WARN))],
-                 "deploy": [(" images", (0, f"img:1\n{self.pin}\nimg:2\n", "")),
-                            (" verify", (0, f"{OK_LINE}\n", ""))]}[how]
-        return {**dict(first), " image-id collector": (0, ID + "\n", ""), " holder-image ": (0, "", "")}
+        first = {"add": [(" images", (0, self.images_out(), "[INFO] pulled\n"))],
+                 "only": [(" verify", (0, VERIFY_OUT, ""))],
+                 "deploy": [(" images", (0, self.images_out(), "")),
+                            (" verify", (0, VERIFY_OUT, ""))]}[how]
+        return {**dict(first), " image-id collector": (0, CID + "\n", ""),
+                " image-id oauth2-proxy": (0, PID + "\n", ""), " holder-image ": (0, "", "")}
 
     def one_error(self, err, step):
         errors = [ln for ln in err.splitlines() if ln.startswith("[ERROR]")]
@@ -114,109 +125,148 @@ class LivingOpsHolderTest(unittest.TestCase):
         self.assertTrue(errors[0].startswith(f"[ERROR] {step}"), errors[0])
         return errors[0]
 
-    # ---- constants and the pin
-    def test_spiffe_id_is_d05s(self):
+    # ---- constants and the pins
+    def test_spiffe_ids_are_d05s(self):
         roles = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())
-        mine = [h for h in roles["holders"]
-                if (h["host"], h["stack"], h["service"]) == ("d06", "living-ops", "collector")]
-        self.assertEqual(len(mine), 1)
-        self.assertEqual(lh.SPIFFE_ID, mine[0]["spiffe_id"])
-        self.assertEqual((lh.HOST, lh.APP, lh.SERVICE, lh.HOLDER_HOST, lh.HOLDER_APP),
-                         ("d06", "living-ops", "collector", "d05", "workload-identity"))
+        for service in ("collector", "oauth2-proxy"):
+            with self.subTest(service=service):
+                mine = [h for h in roles["holders"]
+                        if (h["host"], h["stack"], h["service"]) == ("d06", "living-ops", service)]
+                self.assertEqual(len(mine), 1)
+                self.assertEqual(lh.HOLDERS[service]["spiffe_id"], mine[0]["spiffe_id"])
+        self.assertEqual((lh.HOST, lh.APP, lh.SERVICES, lh.HOLDER_HOST, lh.HOLDER_APP),
+                         ("d06", "living-ops", ("collector", "oauth2-proxy"), "d05", "workload-identity"))
+        self.assertEqual((lh.HOLDERS["collector"]["spiffe_id"], lh.HOLDERS["oauth2-proxy"]["spiffe_id"]),
+                         (CSID, PSID))
 
     def test_constants(self):
         self.assertEqual(lh.HOLDER_LOCK_WAIT, 60)
         self.assertEqual(lh.HOLDER_TIMEOUT, {"add": 285, "only": 90})
-        self.assertEqual((lh.IMAGES_TIMEOUT, lh.IMAGE_ID_TIMEOUT, lh.VERIFY_TIMEOUT), (900, 60, 600))
+        self.assertEqual((lh.IMAGES_TIMEOUT, lh.IMAGE_ID_TIMEOUT, lh.VERIFY_TIMEOUT), (900, 60, 720))
 
-    def test_verify_timeout_covers_both_waits(self):
-        # living-ops.sh verify: the collector's wait and the web's, each LIVING_OPS_WAIT_S (180 s).
+    def test_verify_timeout_covers_every_wait(self):
+        # living-ops.sh verify: the collector's, oauth2-proxy's and the web's waits, each
+        # LIVING_OPS_WAIT_S (180 s), then three edge requests of up to --max-time each.
         text = (REPO / "d06/apps/living-ops/living-ops.sh").read_text()
         wait = int(re.search(r'LIVING_OPS_WAIT_S="\$\{LIVING_OPS_WAIT_S:-(\d+)\}"', text).group(1))
-        self.assertGreater(lh.VERIFY_TIMEOUT, 2 * wait + 60)
+        req = int(re.search(r"--max-time (\d+)", text).group(1))
+        self.assertEqual(len(re.findall(r'^  wait_healthy ', text, re.M)), 2)
+        self.assertGreater(lh.VERIFY_TIMEOUT, 3 * wait + 3 * req + 60)
 
-    def test_pin_is_compose_yml_at_044cc56(self):
-        self.assertRegex(self.pin, lh.PIN_REF)
-        self.assertTrue(lh.PIN_REF.fullmatch(self.pin))
-        self.assertEqual(self.pin, "gitea.asyla.org/theorg/living-ops-collector:"
-                                   "044cc56dd2d39e20f81c085549ca0303ac7998b9@sha256:"
-                                   "e3a02b4e69205b3292568b949a1b6ca15027f7890666a4ded1108860b9a8c4f5")
+    def test_pins_are_compose_yml_at_97cc077(self):
+        self.assertEqual(self.pins, {
+            "collector": f"gitea.asyla.org/theorg/living-ops-collector:{P97}@sha256:"
+                         "a00e76308eb6b61b243ec625e9cf098890f8bea9639d53e1d7324f6dd5bc6bcf",
+            "oauth2-proxy": f"gitea.asyla.org/theorg/living-ops-oauth2-proxy:{P97}@sha256:"
+                            "a5c7f295b97e2228ff27927b7d3e34948c3c99c7d486c49ebb83da600991723f"})
+        for service, pin in self.pins.items():
+            self.assertTrue(lh.pin_ref(service).fullmatch(pin))
 
     def test_unpinned_or_other_image_stops(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "compose.yml"
-            for image in ("gitea.asyla.org/theorg/living-ops-collector:latest",
-                          "gitea.asyla.org/theorg/living-ops-collector:" + "a" * 40,
-                          "gitea.asyla.org/theorg/living-ops-nginx-tls:" + "a" * 40 + "@sha256:" + "b" * 64):
-                with self.subTest(image=image):
-                    p.write_text(f"services:\n  collector:\n    image: {image}\n")
+            good_c = "gitea.asyla.org/theorg/living-ops-collector:" + "a" * 40 + "@sha256:" + "b" * 64
+            good_p = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:" + "a" * 40 + "@sha256:" + "b" * 64
+            for service, c_img, p_img in (
+                    ("collector", "gitea.asyla.org/theorg/living-ops-collector:latest", good_p),
+                    ("collector", "gitea.asyla.org/theorg/living-ops-collector:" + "a" * 40, good_p),
+                    ("collector", "gitea.asyla.org/theorg/living-ops-nginx-tls:" + "a" * 40 + "@sha256:" + "b" * 64, good_p),
+                    ("oauth2-proxy", good_c, "gitea.asyla.org/theorg/living-ops-oauth2-proxy:latest"),
+                    ("oauth2-proxy", good_c, good_c),
+                    ("oauth2-proxy", good_c, "")):
+                with self.subTest(service=service, c=c_img, p=p_img):
+                    p_line = f"    image: {p_img}\n" if p_img else "    container_name: x\n"
+                    p.write_text(f"services:\n  collector:\n    image: {c_img}\n  oauth2-proxy:\n{p_line}")
                     with self.assertRaises(lh.Stop) as cm:
-                        lh.collector_image(p)
-                    self.assertIn(lh.PIN_FORM, str(cm.exception))
+                        lh.pins(p)
+                    self.assertIn(lh.pin_form(service), str(cm.exception))
+                    self.assertIn(f"the {service} image", str(cm.exception))
 
-    def test_reads_the_collectors_image_not_another_services(self):
+    def test_reads_each_services_image_not_another_services(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "compose.yml"
-            pin = "gitea.asyla.org/theorg/living-ops-collector:" + "c" * 40 + "@sha256:" + "d" * 64
+            c = "gitea.asyla.org/theorg/living-ops-collector:" + "c" * 40 + "@sha256:" + "d" * 64
+            o = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:" + "e" * 40 + "@sha256:" + "f" * 64
             p.write_text("services:\n  hub-data:\n    image: gitea.asyla.org/theorg/hub-docs-seed:latest\n"
-                         f"  collector:\n    image: {pin}\n  web:\n    image: x\n")
-            self.assertEqual(lh.collector_image(p), pin)
+                         f"  collector:\n    image: {c}\n  oauth2-proxy:\n    # a comment\n    image: {o}\n"
+                         "  web:\n    image: x\n")
+            self.assertEqual(lh.pins(p), {"collector": c, "oauth2-proxy": o})
 
-    def test_verify_ok_is_living_ops_sh_line(self):
+    def test_verify_ok_lines_are_living_ops_shs(self):
         text = (REPO / "d06/apps/living-ops/living-ops.sh").read_text()
-        self.assertIn(f'VERIFY_OK="{lh.VERIFY_OK}"', text)
+        self.assertIn(f'VERIFY_OK="{C_OK}"', text)
         self.assertIn('echo "$VERIFY_OK (', text)
+        self.assertIn(f'VERIFY_PROXY_OK="{P_OK}"', text)
+        self.assertIn('echo "$VERIFY_PROXY_OK (', text)
 
     # ---- dry run
+    def steps(self, out):
+        return [ln.strip() for ln in out.splitlines() if re.match(r"\s+\d+\. ", ln)]
+
     def test_dry_run_add(self):
         rc, out, err, calls = self.run_main(["add", "--dry-run"], {}, env={})
         self.assertEqual((rc, calls), (0, []))
-        self.assertIn(f"{SCRIPT} images (the pull token over SSH stdin); it must list {self.pin}", out)
-        self.assertIn(f"{SCRIPT} image-id collector", out)
-        self.assertIn(f"{D05} holder-image add {lh.SPIFFE_ID} <id>", out)
+        steps = self.steps(out)
+        self.assertEqual(len(steps), 5, out)
+        self.assertIn(f"{SCRIPT} images (the pull token over SSH stdin); it must list "
+                      f"{self.pins['collector']} and {self.pins['oauth2-proxy']}", steps[0])
+        self.assertIn(f"{SCRIPT} image-id collector", steps[1])
+        self.assertIn(f"{SCRIPT} image-id oauth2-proxy", steps[2])
+        self.assertIn(f"{D05} holder-image add {CSID} <collector id>", steps[3])
+        self.assertIn(f"{D05} holder-image add {PSID} <oauth2-proxy id>", steps[4])
         self.assertNotIn(" verify", out)
         self.assertIn("DRY RUN: nothing contacted", out)
 
     def test_dry_run_only(self):
         rc, out, err, calls = self.run_main(["only", "--dry-run"], {}, env={})
         self.assertEqual((rc, calls), (0, []))
-        steps = [ln.strip() for ln in out.splitlines() if re.match(r"\s+\d\. ", ln)]
-        self.assertEqual(len(steps), 3, out)
-        self.assertIn(f"{SCRIPT} verify; it must exit 0 and print {lh.VERIFY_OK!r}", steps[0])
+        steps = self.steps(out)
+        self.assertEqual(len(steps), 5, out)
+        self.assertIn(f"{SCRIPT} verify; it must exit 0 and print {C_OK!r} and {P_OK!r}", steps[0])
         self.assertIn(f"{SCRIPT} image-id collector", steps[1])
-        self.assertIn(f"holder-image only {lh.SPIFFE_ID} <id>", steps[2])
+        self.assertIn(f"{SCRIPT} image-id oauth2-proxy", steps[2])
+        self.assertIn(f"holder-image only {CSID} <collector id>", steps[3])
+        self.assertIn(f"holder-image only {PSID} <oauth2-proxy id>", steps[4])
         self.assertNotIn(" images", out)
 
     def test_dry_run_deploy(self):
         rc, out, err, calls = self.run_main(["deploy", "--dry-run"], {}, env={})
         self.assertEqual((rc, calls), (0, []))
-        self.assertTrue(out.startswith(f"living_ops_holder.py deploy: collector on d06 ({lh.SPIFFE_ID}), "
-                                       f"image {self.pin}"), out)
-        steps = [ln.strip() for ln in out.splitlines() if re.match(r"\s+\d\. ", ln)]
-        self.assertEqual(len(steps), 8, out)
+        self.assertTrue(out.startswith("living_ops_holder.py deploy: collector and oauth2-proxy on d06\n"
+                                       f"  collector: {CSID}, image {self.pins['collector']}\n"
+                                       f"  oauth2-proxy: {PSID}, image {self.pins['oauth2-proxy']}\n"), out)
+        steps = self.steps(out)
+        self.assertEqual(len(steps), 12, out)
         self.assertIn(f"the pull token ({TOKEN_ENV}) must be set", steps[0])
-        self.assertIn(f"{SCRIPT} images", steps[1])
+        self.assertIn(f"add: d06: {SCRIPT} images", steps[1])
         self.assertIn(f"{SCRIPT} image-id collector", steps[2])
-        self.assertIn(f"holder-image add {lh.SPIFFE_ID} <id>", steps[3])
-        self.assertIn("build_host.py d06 build --only apps --app living-ops --apply", steps[4])
-        self.assertIn(f"{SCRIPT} verify", steps[5])
-        self.assertIn(f"{SCRIPT} image-id collector", steps[6])
-        self.assertIn(f"holder-image only {lh.SPIFFE_ID} <id>", steps[7])
+        self.assertIn(f"{SCRIPT} image-id oauth2-proxy", steps[3])
+        self.assertIn(f"holder-image add {CSID} <collector id>", steps[4])
+        self.assertIn(f"holder-image add {PSID} <oauth2-proxy id>", steps[5])
+        self.assertIn("build_host.py d06 build --only apps --app living-ops --apply", steps[6])
+        self.assertIn(f"only: d06: {SCRIPT} verify", steps[7])
+        self.assertIn(f"{SCRIPT} image-id collector", steps[8])
+        self.assertIn(f"{SCRIPT} image-id oauth2-proxy", steps[9])
+        self.assertIn(f"holder-image only {CSID} <collector id>", steps[10])
+        self.assertIn(f"holder-image only {PSID} <oauth2-proxy id>", steps[11])
         self.assertIn("DRY RUN: nothing contacted", out)
 
     # ---- add
     def test_add(self):
         rc, out, err, calls = self.run_main(["add"], self.ok_answers("add"))
         self.assertEqual(rc, 0, err)
-        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05"])
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d06", "d05", "d05"])
         host, cmd, stdin, stream, timeout = calls[0]
         self.assertIn(f"{SCRIPT} images", cmd)
         self.assertIn("LIVING_OPS_REGISTRY_PULL_TOKEN", cmd)
         self.assertEqual(stdin, self.pull_value + "\n")
         self.assertEqual((stream, timeout), (False, 900))
         self.assertEqual(calls[1][1:], (f"{SCRIPT} image-id collector", None, False, 60))
-        self.assertEqual(calls[2][1:], (f"{D05} holder-image add {lh.SPIFFE_ID} {ID}", None, True, 285))
-        self.assertIn(f"[INFO] d05 accepts {ID} for the collector too", out)
+        self.assertEqual(calls[2][1:], (f"{SCRIPT} image-id oauth2-proxy", None, False, 60))
+        self.assertEqual(calls[3][1:], (f"{D05} holder-image add {CSID} {CID}", None, True, 285))
+        self.assertEqual(calls[4][1:], (f"{D05} holder-image add {PSID} {PID}", None, True, 285))
+        self.assertIn(f"[INFO] d05 accepts {CID} for the collector too", out)
+        self.assertIn(f"[INFO] d05 accepts {PID} for the oauth2-proxy too", out)
         self.assertIn("`living_ops_holder.py only` once its verify passed", out)
         self.assertNotIn("[ERROR]", err)
 
@@ -225,19 +275,24 @@ class LivingOpsHolderTest(unittest.TestCase):
         self.assertEqual((rc, calls), (1, []))
         self.assertIn(TOKEN_ENV, self.one_error(err, "images"))
 
-    def test_add_images_without_the_pin(self):
-        answers = self.ok_answers("add")
+    def test_add_images_without_a_pin(self):
         old = "gitea.asyla.org/theorg/living-ops-collector:" + "a" * 40 + "@sha256:" + "c" * 64
-        answers[" images"] = (0, f"img:1\n{old}\n", "")
-        rc, out, err, calls = self.run_main(["add"], answers)
-        self.assertEqual((rc, len(calls)), (1, 1))
-        line = self.one_error(err, "images")
-        self.assertIn("not this change", line)
-        self.assertIn("build_host.py d06 build --only bootstrap --apply", line)
+        for listed, missing in (([old, "proxy"], "collector"), (["collector"], "oauth2-proxy")):
+            with self.subTest(missing=missing):
+                answers = self.ok_answers("add")
+                lines = [{"proxy": self.pins["oauth2-proxy"], "collector": self.pins["collector"]}.get(x, x)
+                         for x in listed]
+                answers[" images"] = (0, "img:1\n" + "\n".join(lines) + "\n", "")
+                rc, out, err, calls = self.run_main(["add"], answers)
+                self.assertEqual((rc, len(calls)), (1, 1))
+                line = self.one_error(err, "images")
+                self.assertIn(f"does not list this repo's {missing} image", line)
+                self.assertIn("not this change", line)
+                self.assertIn("build_host.py d06 build --only bootstrap --apply", line)
 
     def test_add_images_with_the_pin_as_part_of_a_line(self):
         answers = self.ok_answers("add")
-        answers[" images"] = (0, f"{self.pin}-other\n", "")
+        answers[" images"] = (0, f"{self.pins['collector']}-other\n{self.pins['oauth2-proxy']}\n", "")
         rc, out, err, calls = self.run_main(["add"], answers)
         self.assertEqual((rc, len(calls)), (1, 1))
 
@@ -270,61 +325,78 @@ class LivingOpsHolderTest(unittest.TestCase):
         self.assertIn("no end on d06 in 900 s", self.one_error(err, "images"))
 
     def test_image_id_usage_answer(self):
-        answers = self.ok_answers("add")
-        answers[" image-id collector"] = (1, "", "Usage: living-ops.sh [switch ...]\n  up ...\n")
-        rc, out, err, calls = self.run_main(["add"], answers)
-        self.assertEqual(rc, 1)
-        self.assertEqual([c[0] for c in calls], ["d06", "d06"])
-        line = self.one_error(err, "image-id")
-        self.assertIn("older than this change", line)
-        self.assertIn("build_host.py d06 build --only bootstrap --apply", line)
-
-    def test_image_id_bad_ids(self):
-        for bad in ("sha256:abc", "sha256:" + "B" * 64, "", ID + " extra", "img:1"):
-            with self.subTest(bad=bad):
+        for service, n in (("collector", 2), ("oauth2-proxy", 3)):
+            with self.subTest(service=service):
                 answers = self.ok_answers("add")
-                answers[" image-id collector"] = (0, bad + "\n", "")
+                answers[f" image-id {service}"] = (1, "", "Usage: living-ops.sh [switch ...]\n  up ...\n")
                 rc, out, err, calls = self.run_main(["add"], answers)
                 self.assertEqual(rc, 1)
-                self.assertNotIn("d05", [c[0] for c in calls])
-                self.assertIn("bootstrap", self.one_error(err, "image-id"))
+                self.assertEqual([c[0] for c in calls], ["d06"] * n)
+                line = self.one_error(err, f"image-id ({lh.APP}.sh image-id {service}")
+                self.assertIn("older than this change", line)
+                self.assertIn("build_host.py d06 build --only bootstrap --apply", line)
+
+    def test_image_id_bad_ids(self):
+        for service in ("collector", "oauth2-proxy"):
+            for bad in ("sha256:abc", "sha256:" + "B" * 64, "", CID + " extra", "img:1"):
+                with self.subTest(service=service, bad=bad):
+                    answers = self.ok_answers("add")
+                    answers[f" image-id {service}"] = (0, bad + "\n", "")
+                    rc, out, err, calls = self.run_main(["add"], answers)
+                    self.assertEqual(rc, 1)
+                    self.assertNotIn("d05", [c[0] for c in calls])   # both ids before d05
+                    self.assertIn("bootstrap", self.one_error(err, f"image-id ({lh.APP}.sh image-id {service}"))
 
     def test_image_id_fails(self):
         answers = self.ok_answers("add")
-        answers[" image-id collector"] = (1, "", "[ERROR] image-id: no image here\n")
+        answers[" image-id oauth2-proxy"] = (1, "", "[ERROR] image-id: no image here\n")
         rc, out, err, calls = self.run_main(["add"], answers)
         self.assertEqual(rc, 1)
         self.assertNotIn("d05", [c[0] for c in calls])
-        self.assertIn("no image here", self.one_error(err, "image-id"))
+        line = self.one_error(err, "image-id (living-ops.sh image-id oauth2-proxy")
+        self.assertIn("no image here", line)
+        self.assertIn("nothing went to d05", line)
 
-    def test_d05_fails(self):
+    def test_d05_fails_on_the_first_holder(self):
         for rc5, want in ((1, "exit 1"), (2, "build_host.py d05 build --only bootstrap --apply")):
             with self.subTest(rc=rc5):
-                answers = self.ok_answers("add")
-                answers[" holder-image "] = (rc5, "", "")
+                answers = {" holder-image add " + CSID: (rc5, "", ""), **self.ok_answers("add")}
                 rc, out, err, calls = self.run_main(["add"], answers)
-                self.assertEqual((rc, len(calls)), (1, 3))
-                self.assertIn(want, self.one_error(err, "holder-image add"))
+                self.assertEqual((rc, len(calls)), (1, 4))   # oauth2-proxy's add does not run
+                line = self.one_error(err, "holder-image add collector")
+                self.assertIn(want, line)
+                self.assertNotIn("done before it", line)
                 self.assertNotIn("[INFO] d05 accepts", out)
+
+    def test_d05_fails_on_the_second_holder_names_the_first(self):
+        answers = {" holder-image add " + PSID: (1, "", ""), **self.ok_answers("add")}
+        rc, out, err, calls = self.run_main(["add"], answers)
+        self.assertEqual((rc, len(calls)), (1, 5))
+        line = self.one_error(err, "holder-image add oauth2-proxy")
+        self.assertIn(f"done before it: d05 accepts {CID} for the collector too", line)
+        self.assertIn(f"[INFO] d05 accepts {CID} for the collector too", out)
+        self.assertNotIn(f"[INFO] d05 accepts {PID}", out)
 
     def test_d05_timeout(self):
         answers = self.ok_answers("add")
         answers[" holder-image "] = (subprocess.TimeoutExpired, "", "")
         rc, out, err, calls = self.run_main(["add"], answers)
-        self.assertEqual((rc, len(calls)), (1, 3))
-        self.assertIn("no end on d05 in 285 s", self.one_error(err, "holder-image add"))
+        self.assertEqual((rc, len(calls)), (1, 4))
+        self.assertIn("no end on d05 in 285 s", self.one_error(err, "holder-image add collector"))
 
     # ---- only
     def test_only(self):
         rc, out, err, calls = self.run_main(["only"], self.ok_answers("only"), env={})
         self.assertEqual(rc, 0, err)
-        self.assertEqual(calls[0], ("d06", f"{SCRIPT} verify", None, False, 600))
-        self.assertIn(f"[INFO] collector healthy\n{OK_LINE}\n", out)   # verify's lines are shown
-        self.assertIn(LEAF_WARN, err)   # the web's warning too: it does not stop only
+        self.assertEqual(calls[0], ("d06", f"{SCRIPT} verify", None, False, 720))
+        self.assertIn(VERIFY_OUT, out)   # verify's lines are shown
         self.assertEqual(calls[1][1], f"{SCRIPT} image-id collector")
-        self.assertEqual(calls[2][1:], (f"{D05} holder-image only {lh.SPIFFE_ID} {ID}", None, True, 90))
-        self.assertEqual(len(calls), 3)
-        self.assertIn(f"[INFO] d05 accepts only {ID} for the collector", out)
+        self.assertEqual(calls[2][1], f"{SCRIPT} image-id oauth2-proxy")
+        self.assertEqual(calls[3][1:], (f"{D05} holder-image only {CSID} {CID}", None, True, 90))
+        self.assertEqual(calls[4][1:], (f"{D05} holder-image only {PSID} {PID}", None, True, 90))
+        self.assertEqual(len(calls), 5)
+        self.assertIn(f"[INFO] d05 accepts only {CID} for the collector", out)
+        self.assertIn(f"[INFO] d05 accepts only {PID} for the oauth2-proxy", out)
 
     def test_only_sends_no_token(self):
         rc, out, err, calls = self.run_main(["only"], self.ok_answers("only"))
@@ -334,29 +406,39 @@ class LivingOpsHolderTest(unittest.TestCase):
 
     def test_only_verify_fails(self):
         answers = self.ok_answers("only")
-        answers[" verify"] = (1, f"{OK_LINE}\n", "[ERROR] web is exited:, not running:healthy after 180 s\n")
+        answers[" verify"] = (1, VERIFY_OUT, "[ERROR] https://living-ops.asyla.org/data.json without a session "
+                                             "answered status '200' (want 401)\n")
         rc, out, err, calls = self.run_main(["only"], answers)
-        self.assertEqual((rc, len(calls)), (1, 1))
-        self.assertIn("nothing went to d05", self.one_error(err.replace("[ERROR] web", "web"), "verify"))
+        self.assertEqual((rc, len(calls)), (1, 1))   # both OK lines, but exit 1: nothing to d05
+        line = self.one_error(err.replace("[ERROR] https", "https"), "verify")
+        self.assertIn("nothing went to d05", line)
+        self.assertIn("'200' (want 401)", err)
 
     def test_only_verify_timeout(self):
         answers = self.ok_answers("only")
         answers[" verify"] = (subprocess.TimeoutExpired, "", "")
         rc, out, err, calls = self.run_main(["only"], answers)
         self.assertEqual((rc, len(calls)), (1, 1))
-        self.assertIn("no end on d06 in 600 s", self.one_error(err, "verify"))
+        self.assertIn("no end on d06 in 720 s", self.one_error(err, "verify"))
 
     def test_only_d05_fails(self):
-        answers = self.ok_answers("only")
-        answers[" holder-image "] = (1, "", "")
-        rc, out, err, calls = self.run_main(["only"], answers)
-        self.assertEqual((rc, len(calls)), (1, 3))
-        self.one_error(err, "holder-image only")
+        for sid, service, n in ((CSID, "collector", 4), (PSID, "oauth2-proxy", 5)):
+            with self.subTest(service=service):
+                answers = {" holder-image only " + sid: (1, "", ""), **self.ok_answers("only")}
+                rc, out, err, calls = self.run_main(["only"], answers)
+                self.assertEqual((rc, len(calls)), (1, n))
+                line = self.one_error(err, f"holder-image only {service}")
+                if service == "oauth2-proxy":
+                    self.assertIn(f"done before it: d05 accepts only {CID} for the collector", line)
 
-    def test_only_verify_exit_0_without_the_ok_line(self):
-        for out_text, err_text in (("[INFO] web healthy, publishing 443/tcp -> 127.0.0.1:3042 only\n", ""),
-                                   ("", LEAF_WARN), ("  " + OK_LINE + "\n", ""), (f"x {OK_LINE}\n", ""),
-                                   ("", OK_LINE + "\n")):
+    def test_only_verify_exit_0_without_both_ok_lines(self):
+        for out_text, err_text, missing in (
+                ("[INFO] web healthy, publishing 443/tcp -> 10.0.0.65:3042 only\n", "", (C_OK, P_OK)),
+                (f"{OK_LINE}\n", "", (P_OK,)),
+                (f"{PROXY_OK_LINE}\n", "", (C_OK,)),
+                (f"  {OK_LINE}\n{PROXY_OK_LINE}\n", "", (C_OK,)),
+                (f"x {PROXY_OK_LINE}\n{OK_LINE}\n", "", (P_OK,)),
+                ("", f"{OK_LINE}\n{PROXY_OK_LINE}\n", (C_OK, P_OK))):
             with self.subTest(out=out_text, err=err_text):
                 answers = self.ok_answers("only")
                 answers[" verify"] = (0, out_text, err_text)
@@ -365,7 +447,8 @@ class LivingOpsHolderTest(unittest.TestCase):
                 self.assertEqual([c[0] for c in calls], ["d06"])   # no image-id, nothing to d05
                 line = self.one_error(err, "verify")
                 self.assertIn("nothing went to d05", line)
-                self.assertIn(lh.VERIFY_OK, line)
+                for ok_line in (C_OK, P_OK):
+                    (self.assertIn if ok_line in missing else self.assertNotIn)(repr(ok_line), line)
                 self.assertIn(out_text, out)
                 self.assertIn(err_text, err)   # verify's lines are shown
 
@@ -373,18 +456,23 @@ class LivingOpsHolderTest(unittest.TestCase):
     def test_deploy(self):
         rc, out, err, calls = self.run_main(["deploy"], self.ok_answers("deploy"))
         self.assertEqual(rc, 0, err)
-        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05", "here", "d06", "d06", "d05"])
+        self.assertEqual([c[0] for c in calls],
+                         ["d06", "d06", "d06", "d05", "d05", "here", "d06", "d06", "d06", "d05", "d05"])
         self.assertIn(" images", calls[0][1])
         self.assertIn(" image-id collector", calls[1][1])
-        self.assertIn("holder-image add", calls[2][1])   # add before the build
-        self.assertEqual(calls[3][1], f"{sys.executable} {REPO / 'scripts/build_host.py'} d06 build --only apps "
+        self.assertIn(" image-id oauth2-proxy", calls[2][1])
+        self.assertIn(f"holder-image add {CSID} {CID}", calls[3][1])   # both adds before the build
+        self.assertIn(f"holder-image add {PSID} {PID}", calls[4][1])
+        self.assertEqual(calls[5][1], f"{sys.executable} {REPO / 'scripts/build_host.py'} d06 build --only apps "
                                       "--app living-ops --apply")
-        self.assertEqual(calls[3][4][TOKEN_ENV], self.pull_value)
-        self.assertIn(" verify", calls[4][1])            # only's verify first
-        self.assertIn(" image-id collector", calls[5][1])
-        self.assertIn("holder-image only", calls[6][1])
-        self.assertIn(f"[INFO] d05 accepts {ID} for the collector too", out)
-        self.assertIn(f"[INFO] d05 accepts only {ID} for the collector", out)
+        self.assertEqual(calls[5][4][TOKEN_ENV], self.pull_value)
+        self.assertIn(" verify", calls[6][1])            # only's verify first
+        self.assertIn(" image-id collector", calls[7][1])
+        self.assertIn(" image-id oauth2-proxy", calls[8][1])
+        self.assertIn(f"holder-image only {CSID} {CID}", calls[9][1])
+        self.assertIn(f"holder-image only {PSID} {PID}", calls[10][1])
+        self.assertIn(f"[INFO] d05 accepts {CID} for the collector too", out)
+        self.assertIn(f"[INFO] d05 accepts only {PID} for the oauth2-proxy", out)
 
     def test_deploy_needs_only_the_token(self):
         spec = bh.load_spec("d06")
@@ -400,29 +488,28 @@ class LivingOpsHolderTest(unittest.TestCase):
         self.assertIn(TOKEN_ENV, self.one_error(err, "start values"))
 
     def test_deploy_add_fails_builds_nothing(self):
-        answers = self.ok_answers("deploy")
-        answers[" holder-image "] = (1, "", "")
+        answers = {" holder-image add " + PSID: (1, "", ""), **self.ok_answers("deploy")}
         rc, out, err, calls = self.run_main(["deploy"], answers)
         self.assertEqual(rc, 1)
-        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05"])
-        self.one_error(err, "holder-image add")
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d06", "d05", "d05"])
+        self.one_error(err, "holder-image add oauth2-proxy")
 
     def test_deploy_build_fails_no_only(self):
         rc, out, err, calls = self.run_main(["deploy"], self.ok_answers("deploy"), build_rc=3)
         self.assertEqual(rc, 1)
-        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05", "here"])
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d06", "d05", "d05", "here"])
         line = self.one_error(err, "deploy")
         self.assertIn("exit 3", line)
         self.assertIn("only did not run", line)
-        self.assertIn("d05 accepts both images", line)
+        self.assertIn("d05 accepts both images for collector and oauth2-proxy", line)
         self.assertIn("`living_ops_holder.py only`", line)
 
-    def test_deploy_verify_without_the_ok_line_stops_before_only(self):
+    def test_deploy_verify_without_an_ok_line_stops_before_only(self):
         answers = self.ok_answers("deploy")
-        answers[" verify"] = (0, "", LEAF_WARN)
+        answers[" verify"] = (0, f"{OK_LINE}\n", "")
         rc, out, err, calls = self.run_main(["deploy"], answers)
         self.assertEqual(rc, 1)
-        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d05", "here", "d06"])
+        self.assertEqual([c[0] for c in calls], ["d06", "d06", "d06", "d05", "d05", "here", "d06"])
         self.assertIn("nothing went to d05", self.one_error(err, "verify"))
 
 
