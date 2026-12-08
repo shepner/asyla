@@ -1,7 +1,7 @@
 # Keycloak on d05 gets KC_DB_PASSWORD from OpenBao by its SPIFFE identity, through SecretSpec,
 # instead of from compose environment (theOrg #1716, workload identity task 8). Written by asyla
 # from theOrg identity-platform deploy/d05/compose.keycloak-spiffe.yml at 2c9beed9 (identity-platform.sh's
-# pin then; at e2f17119, its pin now, theOrg's file also drops KC_BOOTSTRAP_ADMIN_*, as this one
+# pin then; at e2f17119 and at cb177851, its pin now, theOrg's file also drops KC_BOOTSTRAP_ADMIN_*, as this one
 # already did). identity-platform.sh names it after compose.yml on every compose call
 # (`-f compose.yml -f compose.keycloak-spiffe.yml`), so keycloak always runs this image. d05 runs
 # the workload-identity stack's SPIRE agent; that stack owns the socket volume (external below).
@@ -31,7 +31,7 @@
 # - the image is pinned by digest, as compose.yml pins the upstream keycloak, not by
 #   ${IDENTITY_PLATFORM_TAG}: its tag is its own, 2c9beed9, which IDENTITY_PLATFORM_TAG's move to
 #   e2f17119 left (the image's content is equal at both; a new digest needs keycloak_holder.py
-#   deploy first), and the digest is the one keycloak_holder.py checks against the image ID d05
+#   deploy first), and its move to cb177851 left too (keycloak-spiffe's sources unchanged), and the digest is the one keycloak_holder.py checks against the image ID d05
 #   reports.
 # OPENBAO_CACERT's default is empty, as in theOrg's file; asyla sets no KEYCLOAK_OPENBAO_CACERT:
 # vault.asyla.org's certificate is Let's Encrypt's, which the system store holds, so never the

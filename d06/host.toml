@@ -13,7 +13,7 @@
 # DEPLOY.md, last read at main f757911; its images follow `latest` (observability.sh), and the
 # revision is read from the images' provenance at deploy (deploy_role.py). The communications
 # [[app]] is from theOrg communications DEPLOY.md at beff7c55, its images pinned to that commit.
-# The living-ops [[app]] is from theOrg living-ops DEPLOY.md at 044cc56, its images pinned in compose.yml.
+# The living-ops [[app]] is from theOrg living-ops DEPLOY.md at 97cc077, its images pinned in compose.yml.
 # The workload-identity-agent [[app]] is the agent of theOrg's SPIRE (asyla #1745), from theOrg
 # workload-identity DEPLOY.md at main 08d7fb6e; its server is on d05.
 # external-access deploys d06's own tunnel `d06` (cloudflared-d06, running since 2026-11-10, no routes
@@ -150,24 +150,30 @@ pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
 start_env = ["COMMS_POSTGRES_PASSWORD", "COMMS_NATS_WEBHOOK_MQ_USERNAME", "COMMS_NATS_WEBHOOK_MQ_PASSWORD", "COMMS_CHAT_API_TOKEN", "COMMS_VIKUNJA_WEBHOOK_SECRET", "COMMS_CHAT_OIDC_CLIENT_SECRET"]
 start_env_optional = ["COMMS_MQ_USER_STAFF_WORKER_1_USERNAME", "COMMS_MQ_USER_STAFF_WORKER_1_PASSWORD", "COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_USERNAME", "COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_PASSWORD", "COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_USERNAME", "COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_PASSWORD", "COMMS_MQ_USER_STAFF_QA_1_USERNAME", "COMMS_MQ_USER_STAFF_QA_1_PASSWORD"]
 
-# theOrg's Living Ops (d06/apps/living-ops, theOrg living-ops DEPLOY.md at 044cc56; asyla #1948): its
-# collector reads Prometheus through Grafana by its SPIFFE identity, so it comes after
-# workload-identity-agent (whose socket volume `up` needs; absent, it refuses and touches nothing).
-# The images are pinned in compose.yml (the collector's id is on d05's list: living_ops_holder.py
+# theOrg's Living Ops (d06/apps/living-ops, theOrg living-ops DEPLOY.md at 97cc077; asyla #1948,
+# theOrg #1635): its collector reads Prometheus through Grafana, and its oauth2-proxy reads its own
+# secrets from OpenBao, each by its SPIFFE identity, so it comes after workload-identity-agent (whose
+# socket volume `up` needs; absent, it refuses and touches nothing). The images are pinned in
+# compose.yml (the collector's and oauth2-proxy's ids are on d05's lists: living_ops_holder.py
 # deploy, never a plain build for a new pin). The theorg-registry pull token reaches it for the image
-# pulls (LIVING_OPS_REGISTRY_PULL_TOKEN), and nothing else: no start value, no secret on the host.
-# The start pulls first (hub-docs-seed:latest anew). The web waits for the TLS leaf for
-# living-ops.asyla.org (theOrg #1634): until it is in volume living-ops-tls-certs, `up` starts
-# hub-data and the collector and warns, and verify warns. Loopback only (127.0.0.1:3042) until SSO.
+# pulls (LIVING_OPS_REGISTRY_PULL_TOKEN), and nothing else: no start value, no secret on the host or
+# in asyla's hands. The start pulls first (hub-docs-seed:latest anew). `up` refuses, touching no
+# container, until the TLS leaf for living-ops.asyla.org is in volume living-ops-tls-certs (theOrg
+# #1634). The web publishes on 10.0.0.65:3042 only, behind Keycloak sign-in; verify checks the gate.
 # Nothing to back up or restore: data.json is rewritten every 60 s and the hub files at every up.
-# switch_env (scripts/app_switch.sh): the read-only switch.
+# switch_env (scripts/app_switch.sh): the read-only switches, and the TLS leaf's (theOrg #1634;
+# d06/apps/living-ops/README.md, TLS leaf). leaf-issue takes step-ca's `living-ops` provisioner
+# password (OpenBao secret/v2/certificate-management/step-ca/provisioners/living-ops, the hub's
+# LIVING_OPS_PROVISIONER_PASSWORD) on ssh stdin, one line, read by living-ops.sh itself; it is not in
+# start's environment on purpose (a build never issues). leaf-schedule-install (the renew timer, no
+# secret) and leaf-status (read-only) take no value.
 [[app]]
 name = "living-ops"
 start = ["pull", "up"]
 verify = ["verify"]
 restore = false
 pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
-switch_env = { "verify" = [] }
+switch_env = { "verify" = [], "leaf-issue" = ["LIVING_OPS_PROVISIONER_PASSWORD"], "leaf-schedule-install" = [], "leaf-status" = [] }
 
 [[external]]
 name = "internal-access"

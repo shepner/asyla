@@ -17,6 +17,10 @@
 # keycloak_backup.sh takes a socket PGHOST (a directory) with no password; keycloak-configure
 # differs only in comments; openldap and openldap-backup are equal (registry read 2026-12-06).
 # keycloak-spiffe stays pinned at 2c9beed9 (compose.keycloak-spiffe.yml): equal content at both.
+# Then cb177851 (#119, theOrg #1634): keycloak-configure's keycloak_realm.py adds Keycloak client
+# living-ops and its oauth2-proxy cookie secret (configure writes both to OpenBao); nothing under
+# deploy/d05/ changed, nor any other image's source input (Dockerfiles, keycloak_backup.sh,
+# openldap_backup.sh, config/bootstrap.ldif); those images were rebuilt (registry read 2026-12-08).
 # Keycloak through SecretSpec (theOrg #1716): every compose call names compose.yml, then
 # compose.keycloak-spiffe.yml (COMPOSE_F), so keycloak runs theOrg's keycloak-spiffe image, which
 # reads KC_DB_PASSWORD from OpenBao by its SPIFFE identity (d05/identity-platform/keycloak); no
@@ -312,10 +316,11 @@ IDENTITY_PLATFORM_ROOT="$APP_ROOT"
 # theOrg's four images are pinned to the commit this folder is written from; the two upstream
 # images (keycloak, postgres) are pinned by digest in compose.yml, and keycloak-spiffe, which
 # replaces upstream keycloak, by its own tag and digest in compose.keycloak-spiffe.yml, which this
-# tag does not move (2c9beed9 there since e2f17119 here: equal image content, and a new digest would
-# need keycloak_holder.py; a test holds that tag in Gitea's keep pattern). A pin by hand:
-# IDENTITY_PLATFORM_TAG_OVERRIDE=<a theOrg main sha whose images are published>.
-IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-e2f1711931876a0d6c9176319a07adfbdfa4ddfc}"
+# tag does not move (2c9beed9 there since e2f17119 here: equal image content, and its sources are
+# unchanged to cb177851; a new digest would need keycloak_holder.py; a test holds that tag in
+# Gitea's keep pattern). A
+# pin by hand: IDENTITY_PLATFORM_TAG_OVERRIDE=<a theOrg main sha whose images are published>.
+IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-cb177851f7f7fab9957650f732655fa883970b40}"
 REGISTRY="gitea.asyla.org"
 export IDENTITY_PLATFORM_ROOT IDENTITY_PLATFORM_TAG
 
@@ -333,7 +338,7 @@ LEAF_SCRIPT="$SCRIPT_DIR/openldap-leaf.sh"
 # tagging every image with the main sha). cutover_bundle.sh
 # is unchanged from bb456ee, and Dockerfile.cutover-bundle too but for one comment changed from
 # d706369c to 10b25f39; at 2c9beed9 the image is rebuilt from the same inputs (its files equal but
-# for apt logs). It stays at 2c9beed9 when IDENTITY_PLATFORM_TAG moves (e2f17119): d05's cutover is
+# for apt logs). It stays at 2c9beed9 when IDENTITY_PLATFORM_TAG moves (e2f17119, cb177851): d05's cutover is
 # done, nothing ties the two, and Gitea's keep pattern keeps 2c9beed9.
 CUTOVER_BUNDLE_COMMIT="2c9beed9b87b48d5fd24df784bcac3c18b112afa"
 CUTOVER_IMAGE="$REGISTRY/theorg/identity-platform-cutover-bundle:$CUTOVER_BUNDLE_COMMIT"

@@ -222,8 +222,13 @@ GITEA_CLEANUP_OWNERS="theOrg asyla personal"
 # observability-vector at OBSERVABILITY_TAG, is the back-out. The fourteenth, 044cc56d
 # (living-ops-collector and living-ops-nginx-tls, as d06's living-ops compose.yml pins them by
 # digest), is theOrg living-ops main at its hand-off (theOrg #1947, asyla #1948); the first pin
-# there, so no back-out image.
-GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|e2f1711931876a0d6c9176319a07adfbdfa4ddfc|4e83164e8d6a8b875cf524c13c90078ccb5bdbd2|14476a2cb0edd22a1dc553fabf4f49d466589b41|044cc56dd2d39e20f81c085549ca0303ac7998b9|hostid-[0-9]{8}(\.[0-9]+)?)'
+# there, so no back-out image. The fifteenth, 97cc077e (living-ops-collector,
+# living-ops-oauth2-proxy and living-ops-nginx-tls, as d06's living-ops compose.yml pins them by
+# digest), is theOrg living-ops main with sign-in through oauth2-proxy (theOrg #1635, asyla #1948);
+# 044cc56d stays for the collector's and the web's back-out (oauth2-proxy's first pin has none).
+# The sixteenth, cb177851, is d05's IDENTITY_PLATFORM_TAG since theOrg identity-platform #119
+# (Keycloak client living-ops; theOrg #1634, asyla #1948); e2f17119 stays for the back-out.
+GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|e2f1711931876a0d6c9176319a07adfbdfa4ddfc|4e83164e8d6a8b875cf524c13c90078ccb5bdbd2|14476a2cb0edd22a1dc553fabf4f49d466589b41|044cc56dd2d39e20f81c085549ca0303ac7998b9|97cc077e4243effa4ea2dfa12d04e8ca86fba31e|cb177851f7f7fab9957650f732655fa883970b40|hostid-[0-9]{8}(\.[0-9]+)?)'
 
 gitea_sql_ro() {
   docker exec -u git gitea sqlite3 -readonly -cmd ".timeout 5000" /data/gitea/gitea.db "$1"
