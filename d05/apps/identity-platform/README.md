@@ -977,7 +977,7 @@ backup. So it exits 0 only when every step passed, in this order (theOrg `DEPLOY
    password (theOrg #1891): keycloak-backup reaches keycloak-db over its socket (the
    `keycloak-db-socket` volume, `PGHOST=/var/run/postgresql`, `network_mode: none`), and theOrg's
    verify needs no password. The nightly run takes no value, and keycloak-db's environment holds
-   none. On a tag before theOrg's socket change (`e2f17119`, the pin here) this step fails closed
+   none. On a tag before theOrg's socket change (`cb177851`, the pin here) this step fails closed
    ("keycloak-db's password (theOrg #1891)", the dependency).
 3. Each copy (`openldap-backup/`, `backup/`) mirrored to
    `/mnt/nas/data1/docker/IdentityPlatform/mirror/{openldap,keycloak}` once

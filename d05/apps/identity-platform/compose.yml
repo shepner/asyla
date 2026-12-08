@@ -42,7 +42,7 @@
 # KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out, as in the example:
 # asyla has no read of them, and the M5 cutover restores a sealed database that already has its
 # admin. keycloak and openldap are in profile `restored`, as in the example since 47f65add (still
-# at e2f17119), so no compose call without it (a bare `docker compose up -d` here included) can
+# at cb177851), so no compose call without it (a bare `docker compose up -d` here included) can
 # start them before the M5 cutover. After the cutover every compose command (pull, up, down, a
 # recreate) needs COMPOSE_PROFILES=restored, or compose leaves both out with no error (DEPLOY.md,
 # measured with Compose v5.7.0); identity-platform.sh's M1 commands never set it.
