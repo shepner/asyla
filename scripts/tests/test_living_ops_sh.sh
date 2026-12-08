@@ -10,8 +10,14 @@
 # only warns), of oauth2-proxy (not healthy, another image, no launcher line, no container) and of
 # the web (absent, unhealthy, published elsewhere too, no root_ca.crt, a TLS failure, the gate
 # open, /oauth2/start elsewhere), the sign-in Location never printed. Last, compose.yml's pins,
-# its one LAN port, oauth2-proxy's settings, and the credential helper. Nothing here reaches a
-# registry, the vault, Keycloak or a host; the token is a random stand-in made at run time.
+# its one LAN port, oauth2-proxy's settings, and the credential helper. Then the TLS leaf switches
+# (theOrg #1634) against a stub living-ops-leaf.sh and hostname, systemctl and sudo stubs:
+# leaf-issue refused (3) with LIVING_OPS_PROVISIONER_PASSWORD in its environment or nothing on
+# stdin, and (1) on any host but d06, as leaf-schedule-install is; on d06 the stub leaf script gets
+# the value on its stdin alone, the name in no child's environment; leaf-status read-only against
+# openssl-made stand-in leaves; leaf-schedule-install renders and installs the renewer once; the
+# vendored files match scripts/tests/fixtures/living-ops-upstream.sha256. Nothing here reaches a
+# registry, the vault, Keycloak, step-ca or a host; each stand-in value is random, made at run time.
 # Run: bash scripts/tests/test_living_ops_sh.sh
 # LIVING_OPS_SH=PATH tests another copy of living-ops.sh (a mutated one, to see cases fail).
 set -uo pipefail
@@ -56,12 +62,15 @@ SIGNIN="https://id.asyla.org/realms/theorg/protocol/openid-connect/auth?client_i
 # log STUB_COLL_LOGS; oauth2-proxy's health STUB_PROXY_HEALTH (no container when STUB_NO_PROXY),
 # its log STUB_PROXY_LOGS (both logs on stderr, as python logs); the web exists when STUB_WEB, with
 # STUB_WEB_HEALTH and STUB_WEB_PORTS, and its root_ca.crt is "STUB ROOT" unless STUB_NO_ROOT. A pull
-# records its DOCKER_CONFIG and whether the helper answered (never the value).
+# records its DOCKER_CONFIG and whether the helper answered (never the value). The leaf's cert.pem
+# read prints STUB_CERT (exit 3, no cert.pem, when unset). With STUB_MARKFILE, a call whose
+# environment holds that file's line is logged "ENVLEAK docker" (never the value).
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 line="$*"
 case "$line" in *"python3 -c "*) line="${line%%python3 -c *}python3 -c PROBE ${*: -2}" ;; esac
 echo "docker $line" | sed -E "s# -f [^ ]*/compose.yml##; s# --project-directory [^ ]*##" >> "$STUB_LOG"
+if [ -n "${STUB_MARKFILE:-}" ] && env | grep -qF -f "$STUB_MARKFILE"; then echo "ENVLEAK docker $1" >> "$STUB_LOG"; fi
 case "$*" in
   "compose "*" config --images") printf '%s\n%s\n%s\n%s\n' "$STUB_SEED_IMG" "$STUB_COLLECTOR_IMG" "$STUB_PROXY_IMG" "$STUB_WEB_IMG" ;;
   "compose "*" config --format json")
@@ -80,6 +89,8 @@ case "$*" in
   "volume inspect living-ops-tls-certs") [ -n "${STUB_TLS_VOLUME:-}" ] ;;
   "volume "*) exit 1 ;;
   "run --rm --pull never --network none -v living-ops-tls-certs:/tls:ro --entrypoint sh $STUB_WEB_IMG -c "*) exit "${STUB_LEAF_RC:-0}" ;;
+  "run --rm --pull never --network none --user 0 -v living-ops-tls-certs:/certs:ro --entrypoint bash "*)
+    [ -n "${STUB_CERT:-}" ] || exit 3; cat "$STUB_CERT" ;;
   "inspect -f {{.State.Status}} {{.State.StartedAt}} "*" living-ops-collector-1")
     [ -z "${STUB_NO_COLLECTOR:-}" ] || exit 1
     echo "${STUB_COLL_STATE:-running} $STUB_STARTED ${STUB_COLL_HEALTH-healthy}" ;;
@@ -356,5 +367,196 @@ done
 if grep -qE '^[[:space:]]+([a-z_|-]+\|)?(backup|restore)(\|[a-z_|-]+)?\)' "$APP_DIR/living-ops.sh"; then
   bad "living-ops.sh has no backup or restore arm (backup_all.sh would run it)"
 else ok "living-ops.sh has its switches as case arms, and no backup or restore"; fi
+
+# ---- the TLS leaf (theOrg #1634): leaf-issue, leaf-schedule-install, leaf-status
+# A stand-in provisioner value made at run time (fresh, as PULLV), never a literal; $T/mark holds it
+# for the stubs' environment checks. The name is only ever spelled through PW_NAME.
+LEAFV="standin$(fresh)"
+printf '%s\n' "$LEAFV" > "$T/mark"
+PW_NAME=LIVING_OPS_PROVISIONER_PASSWORD
+LEAF_IMG="$(sed -nE 's/^STEP_CLI_IMAGE="([^"]+)"$/\1/p' "$APP_DIR/living-ops-leaf.sh" | head -n 1)"
+# hostname -s answers STUB_HOST; systemctl logs its argv and reports the timer disabled and inactive;
+# sudo logs its argv and runs the rest (after -n).
+printf '%s\n' '#!/bin/bash' 'echo "$STUB_HOST"' > "$T/bin/hostname"
+printf '%s\n' '#!/bin/bash' 'echo "systemctl $*" >> "$STUB_LOG"' \
+  'case "$1" in is-enabled) echo disabled; exit 1 ;; is-active) echo inactive; exit 3 ;; esac' > "$T/bin/systemctl"
+printf '%s\n' '#!/bin/bash' 'echo "sudo $*" >> "$STUB_LOG"' '[ "$1" != -n ] || shift' 'exec "$@"' > "$T/bin/sudo"
+chmod +x "$T/bin/hostname" "$T/bin/systemctl" "$T/bin/sudo"
+# leaf-status needs verify -verify_hostname, as d06's OpenSSL 3 has; macOS's LibreSSL has not.
+ln -s "$(command -v openssl)" "$T/bin/openssl"
+openssl verify -help 2>&1 | grep -qF -- -verify_hostname \
+  || bad "this host's openssl has verify -verify_hostname (d06's OpenSSL 3 does): the leaf-status cases need it"
+# living-ops-leaf.sh in the app copies is a stub with the real STEP_CLI_IMAGE line: it logs its argv,
+# whether the name is set in its environment, its CA_ROOT and STATE, and "ENVLEAK leaf" when the
+# value is anywhere in its environment; for issue it reads one line on stdin, as the real one does,
+# keeping it in STUB_LEAF_IN (read only by the checks); exit STUB_LEAF_RC.
+{ echo '#!/bin/bash'; grep -m1 '^STEP_CLI_IMAGE=' "$APP_DIR/living-ops-leaf.sh"; cat <<'EOF'
+echo "LEAF $* name=${LIVING_OPS_PROVISIONER_PASSWORD+set} root=${LIVING_OPS_CA_ROOT:-} state=${LIVING_OPS_LEAF_STATE:-}" >> "$STUB_LOG"
+if env | grep -qF -f "$STUB_MARKFILE"; then echo "ENVLEAK leaf" >> "$STUB_LOG"; fi
+if [ "$1" = issue ]; then
+  line=""
+  IFS= read -r line || true
+  [ -z "${STUB_LEAF_IN:-}" ] || printf '%s' "$line" > "$STUB_LEAF_IN"
+fi
+exit "${STUB_LEAF_RC:-0}"
+EOF
+} > "$T/leaf-stub.sh"
+chmod +x "$T/leaf-stub.sh"
+cp "$T/leaf-stub.sh" "$T/app/living-ops-leaf.sh"
+cp "$APP_DIR"/{theorg-v2-root.crt,living-ops-leaf-renew.service,living-ops-leaf-renew.timer} "$T/app/"
+# Stand-in leaves: a test root, a leaf for living-ops.asyla.org and one for another name under it, and
+# one for living-ops.asyla.org under another root. leaf-status runs in $T/sapp, whose
+# theorg-v2-root.crt is the test root (leaf-status reads no fingerprint; leaf-issue and
+# leaf-schedule-install check it, so they run in $T/app with the real root).
+mkdir -p "$T/c" "$T/sapp" "$T/systemd"
+mk_root() {   # NAME CN
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/c/$1.key" -subj "/CN=$2" -days 30 \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+    -out "$T/c/$1.pem" >/dev/null 2>&1 </dev/null
+}
+mk_leaf() {   # NAME ROOT DNS
+  openssl req -new -newkey rsa:2048 -nodes -keyout "$T/c/$1.key" -subj "/CN=$3" -out "$T/c/$1.csr" >/dev/null 2>&1 </dev/null
+  printf 'subjectAltName=DNS:%s\n' "$3" > "$T/c/$1.ext"
+  openssl x509 -req -in "$T/c/$1.csr" -CA "$T/c/$2.pem" -CAkey "$T/c/$2.key" -CAcreateserial -days 1 \
+    -extfile "$T/c/$1.ext" -out "$T/c/$1.pem" >/dev/null 2>&1 </dev/null
+}
+mk_root root "Stand-in Root"
+mk_root otherroot "Other Root"
+mk_leaf good root living-ops.asyla.org
+mk_leaf othername root other.asyla.org
+mk_leaf otherissuer otherroot living-ops.asyla.org
+[ -s "$T/c/good.pem" ] && [ -s "$T/c/othername.pem" ] && [ -s "$T/c/otherissuer.pem" ] || bad "openssl made the stand-in leaves"
+cp "${LIVING_OPS_SH:-$APP_DIR/living-ops.sh}" "$T/sapp/living-ops.sh"
+cp "$T/leaf-stub.sh" "$T/sapp/living-ops-leaf.sh"
+cp "$T/c/root.pem" "$T/sapp/theorg-v2-root.crt"
+
+# leaf_lo SWITCH [NAME=value...]: living-ops.sh SWITCH from LEAF_APP (default $T/app) in a clean
+# environment on d06 (STUB_HOST), LIVING_OPS_ROOT $T/lo and the systemd dir $T/systemd, plus the
+# words given; LEAF_IN, as is, on its stdin (empty when unset). Sets OUT, LOG; returns its exit code.
+leaf_lo() {
+  local sw="$1" rc
+  shift
+  : > "$T/log"
+  OUT="$(printf '%s' "${LEAF_IN-}" | env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" \
+    STUB_WEB_IMG="$WEB_IMG" STUB_HOST=d06 STUB_MARKFILE="$T/mark" LIVING_OPS_ROOT="$T/lo" LIVING_OPS_SYSTEMD_DIR="$T/systemd" \
+    "$@" bash "${LEAF_APP:-$T/app}/living-ops.sh" "$sw" 2>&1)"
+  rc=$?
+  LOG="$(cat "$T/log")"
+  return "$rc"
+}
+no_value() {   # the value in no output, call log or file under the host's dirs
+  ! has "$OUT" "$LEAFV" && ! has "$LOG" "$LEAFV" && ! grep -rqF -- "$LEAFV" "$T/systemd" "$T/home" \
+    && { [ ! -e "$T/lo" ] || ! grep -rqF -- "$LEAFV" "$T/lo"; }
+}
+refused() {   # refused WHAT RC PATTERN: exit RC, PATTERN in the output, no call at all, no value, nothing made
+  if [ "$rc" -eq "$2" ] && has "$OUT" "$3" && [ -z "$LOG" ] && no_value && [ ! -e "$T/lo" ] && [ -z "$(ls -A "$T/systemd")" ]; then
+    ok "$1: refused ($2) before any docker, leaf script, sudo or systemctl call; the value never printed"
+  else bad "$1" "rc=$rc; $OUT; $LOG"; fi
+}
+
+# leaf-issue's refusals: the name in its environment (even empty), nothing on stdin, not on d06.
+LEAF_IN="$LEAFV"$'\n' leaf_lo leaf-issue "$PW_NAME=$LEAFV"; rc=$?
+refused "leaf-issue with the name in its environment" 3 "$PW_NAME is set in the environment"
+LEAF_IN="$LEAFV"$'\n' leaf_lo leaf-issue "$PW_NAME="; rc=$?
+refused "leaf-issue with the name set empty in its environment" 3 "$PW_NAME is set in the environment"
+LEAF_IN= leaf_lo leaf-issue; rc=$?
+refused "leaf-issue with an empty stdin" 3 "no provisioner password read on stdin"
+LEAF_IN=$'\n' leaf_lo leaf-issue; rc=$?
+refused "leaf-issue with an empty line on stdin" 3 "no provisioner password read on stdin"
+for h in test01 d05 ""; do
+  LEAF_IN="$LEAFV"$'\n' leaf_lo leaf-issue STUB_HOST="$h"; rc=$?
+  refused "leaf-issue on '$h'" 1 "leaf-issue: only on d06, not on ${h:-a host with no name}"
+  leaf_lo leaf-schedule-install STUB_HOST="$h" STUB_TLS_VOLUME=1 STUB_CERT="$T/c/good.pem"; rc=$?
+  refused "leaf-schedule-install on '$h'" 1 "leaf-schedule-install: only on d06, not on ${h:-a host with no name}"
+done
+leaf_lo leaf-schedule-install "$PW_NAME=$LEAFV" STUB_TLS_VOLUME=1 STUB_CERT="$T/c/good.pem"; rc=$?
+refused "leaf-schedule-install with the name in its environment" 3 "refused while $PW_NAME is set"
+
+# leaf-issue on d06: the checked root and the lock's directory, then living-ops-leaf.sh issue alone
+# gets the value, as one line on its stdin, with the name in no child's environment; then
+# leaf-status (exit 1 here only because the stand-in leaf is not step-ca's).
+LEAF_IN="$LEAFV"$'\n' leaf_lo leaf-issue STUB_LEAF_IN="$T/leafin" STUB_TLS_VOLUME=1 STUB_CERT="$T/c/good.pem"; rc=$?
+got="$(cat "$T/leafin" 2>/dev/null)"; rm -f "$T/leafin"
+if [ "$rc" -eq 1 ] && [ "$got" = "$LEAFV" ] && [ "$(grep -c '^LEAF ' <<< "$LOG")" = 1 ] \
+    && [ "$(countx "$LOG" "LEAF issue name= root=$T/app/theorg-v2-root.crt state=$T/lo/leaf")" = 1 ] \
+    && ! has "$LOG" ENVLEAK && [ -d "$T/lo/leaf" ] && has "$OUT" "[INFO] leaf SAN: DNS:living-ops.asyla.org" \
+    && has "$OUT" "does not verify against $T/app/theorg-v2-root.crt" && ! has "$LOG" "sudo "; then
+  ok "leaf-issue on d06: living-ops-leaf.sh issue reads the value on its stdin; not in its environment, argv or any docker call's; then leaf-status"
+else bad "leaf-issue on d06" "rc=$rc; same=$([ "$got" = "$LEAFV" ] && echo yes || echo no); $OUT; $LOG"; fi
+no_value && ok "leaf-issue on d06: the value is in no output, call log or file" || bad "leaf-issue on d06 leaks the value"
+LEAF_IN="$LEAFV"$'\n' leaf_lo leaf-issue STUB_LEAF_RC=3 STUB_TLS_VOLUME=1 STUB_CERT="$T/c/good.pem"; rc=$?
+if [ "$rc" -eq 3 ] && has "$OUT" "leaf-issue: exit 3" && ! has "$LOG" "docker " && no_value; then
+  ok "leaf-issue keeps living-ops-leaf.sh's exit (3: e.g. a leaf still valid), and runs no leaf-status after it"
+else bad "leaf-issue keeps the leaf script's exit" "rc=$rc; $OUT; $LOG"; fi
+rm -rf "$T/lo"
+
+# leaf-status: read-only. One cert.pem read (the leaf script's image, never pulled, no network,
+# read-only), the timer's state; no sudo, no write, no start or enable, no key.pem, no lock dir.
+read_only() {
+  ! grep -qE '^(sudo |LEAF |ENVLEAK)|volume create|docker (pull|compose|start)|key\.pem|^systemctl (enable|start|restart|daemon-reload|disable|stop)' <<< "$LOG" \
+    && ! grep -vqE '^(docker volume inspect living-ops-tls-certs|docker run |systemctl (is-enabled|is-active|show) )' <<< "$LOG" \
+    && [ ! -e "$T/lo" ] && [ -z "$(ls -A "$T/systemd")" ] && no_value
+}
+READ_RUN="docker run --rm --pull never --network none --user 0 -v living-ops-tls-certs:/certs:ro --entrypoint bash $LEAF_IMG -c "
+LEAF_APP="$T/sapp" leaf_lo leaf-status STUB_TLS_VOLUME=1 STUB_CERT="$T/c/good.pem"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(count "$LOG" "$READ_RUN")" = 1 ] && has "$OUT" "[INFO] leaf verifies against the pinned root for living-ops.asyla.org" \
+    && has "$OUT" "[INFO] leaf SAN: DNS:living-ops.asyla.org" && has "$OUT" "living-ops-leaf-renew.timer: disabled, inactive" && read_only; then
+  ok "leaf-status with a good leaf: exit 0, read-only (one :ro read with the leaf script's image, no pull, no network; no write, start or enable)"
+else bad "leaf-status with a good leaf" "rc=$rc; $OUT; $LOG"; fi
+# The name in its environment is unset at start: no docker call of leaf-status's has the value.
+LEAF_APP="$T/sapp" leaf_lo leaf-status "$PW_NAME=$LEAFV" STUB_TLS_VOLUME=1 STUB_CERT="$T/c/good.pem"; rc=$?
+[ "$rc" -eq 0 ] && read_only && ok "leaf-status with the name in its environment: unset at start, in no docker call's environment" \
+  || bad "leaf-status with the name in its environment" "rc=$rc; $OUT; $LOG"
+lstatus() {   # lstatus WHAT PATTERN [NAME=value...]: exit 1, PATTERN in the output, read-only
+  local what="$1" pat="$2"
+  shift 2
+  LEAF_APP="$T/sapp" leaf_lo leaf-status "$@"; rc=$?
+  if [ "$rc" -eq 1 ] && has "$OUT" "$pat" && read_only; then ok "leaf-status with $what: exit 1, read-only"
+  else bad "leaf-status with $what" "rc=$rc; $OUT; $LOG"; fi
+}
+lstatus "a leaf for another name" "does not verify against" STUB_TLS_VOLUME=1 STUB_CERT="$T/c/othername.pem"
+lstatus "a leaf from another issuer" "does not verify against" STUB_TLS_VOLUME=1 STUB_CERT="$T/c/otherissuer.pem"
+lstatus "no cert.pem in the volume" "no cert.pem in volume living-ops-tls-certs" STUB_TLS_VOLUME=1
+lstatus "no volume" "no volume living-ops-tls-certs" STUB_TLS_VOLUME=
+! has "$LOG" "docker run " && ok "leaf-status with no volume: no docker run (which would make it empty)" \
+  || bad "leaf-status with no volume runs a container" "$LOG"
+
+# leaf-schedule-install on d06: refused without a leaf; then the service rendered and both units
+# installed with sudo -n, daemon-reload, enable --now; a second run changes nothing.
+leaf_lo leaf-schedule-install STUB_TLS_VOLUME=; rc=$?
+[ "$rc" -eq 1 ] && has "$OUT" "no leaf to renew" && [ -z "$(ls -A "$T/systemd")" ] && ! has "$LOG" "sudo " \
+  && ok "leaf-schedule-install with no leaf: refused, nothing installed" || bad "leaf-schedule-install with no leaf" "rc=$rc; $OUT; $LOG"
+rm -rf "$T/lo"
+SVC="$T/systemd/living-ops-leaf-renew.service"
+leaf_lo leaf-schedule-install STUB_TLS_VOLUME=1 STUB_CERT="$T/c/good.pem"; rc=$?
+if [ "$rc" -eq 0 ] && cmp -s "$APP_DIR/living-ops-leaf-renew.timer" "$T/systemd/living-ops-leaf-renew.timer" \
+    && ! grep -qE '@(USER|SCRIPT|CA_ROOT|STATE)@' "$SVC" && grep -qxF "User=$(id -un)" "$SVC" \
+    && grep -qxF "Environment=LIVING_OPS_CA_ROOT=$T/app/theorg-v2-root.crt" "$SVC" \
+    && grep -qxF "Environment=LIVING_OPS_LEAF_STATE=$T/lo/leaf" "$SVC" && grep -qxF "ExecStart=$T/app/living-ops-leaf.sh renew" "$SVC" \
+    && [ "$(grep -c '^sudo -n install -m 0644 ' <<< "$LOG")" = 2 ] && [ "$(countx "$LOG" "sudo -n systemctl daemon-reload")" = 1 ] \
+    && [ "$(countx "$LOG" "systemctl enable --now living-ops-leaf-renew.timer")" = 1 ] && ! has "$LOG" "LEAF " && no_value; then
+  ok "leaf-schedule-install: @USER@ @SCRIPT@ @CA_ROOT@ @STATE@ filled, both units installed, daemon-reload, enable --now; no leaf script run"
+else bad "leaf-schedule-install" "rc=$rc; $OUT; $LOG; $(cat "$SVC" 2>/dev/null | tail -n 6)"; fi
+leaf_lo leaf-schedule-install STUB_TLS_VOLUME=1 STUB_CERT="$T/c/good.pem"; rc=$?
+[ "$rc" -eq 0 ] && has "$OUT" "unchanged; no daemon-reload" && ! has "$LOG" "install -m" && ! has "$LOG" daemon-reload \
+  && [ "$(countx "$LOG" "systemctl enable --now living-ops-leaf-renew.timer")" = 1 ] \
+  && ok "leaf-schedule-install again: idempotent (no install, no daemon-reload)" || bad "leaf-schedule-install again" "rc=$rc; $OUT; $LOG"
+
+# The vendored leaf files are theOrg's at cb177851 (the fixture's sha256s); the root is the one
+# d05 and communications pin, with the fingerprint living-ops.sh checks.
+if (cd "$REPO" && shasum -a 256 -c scripts/tests/fixtures/living-ops-upstream.sha256 >/dev/null 2>&1 </dev/null) \
+    && [ "$(awk '{print $2}' "$REPO/scripts/tests/fixtures/living-ops-upstream.sha256" | LC_ALL=C sort | tr '\n' ' ')" \
+      = "d06/apps/living-ops/living-ops-leaf-renew.service d06/apps/living-ops/living-ops-leaf-renew.timer d06/apps/living-ops/living-ops-leaf.sh " ]; then
+  ok "living-ops-leaf.sh and living-ops-leaf-renew.{service,timer} match scripts/tests/fixtures/living-ops-upstream.sha256"
+else bad "the vendored leaf files match scripts/tests/fixtures/living-ops-upstream.sha256"; fi
+fp="$(openssl x509 -in "$APP_DIR/theorg-v2-root.crt" -noout -fingerprint -sha256 </dev/null 2>/dev/null)"
+if cmp -s "$APP_DIR/theorg-v2-root.crt" "$REPO/d06/apps/communications/theorg-v2-root.crt" \
+    && cmp -s "$APP_DIR/theorg-v2-root.crt" "$REPO/d05/apps/identity-platform/theorg-v2-root.crt" \
+    && grep -qxF "CA_FINGERPRINT=\"${fp#*=}\"" "$APP_DIR/living-ops.sh"; then
+  ok "theorg-v2-root.crt is d05's and communications' root, with the fingerprint living-ops.sh pins"
+else bad "theorg-v2-root.crt and its pinned fingerprint" "${fp#*=}"; fi
+for s in leaf-issue leaf-schedule-install leaf-status; do
+  grep -qE "^[[:space:]]+([a-z_|-]+\|)?$s(\|[a-z_|-]+)?\)" "$APP_DIR/living-ops.sh" || bad "living-ops.sh has a case arm for $s"
+done
 
 exit "$fail"
