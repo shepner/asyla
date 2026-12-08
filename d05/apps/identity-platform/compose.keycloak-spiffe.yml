@@ -31,7 +31,7 @@
 # - the image is pinned by digest, as compose.yml pins the upstream keycloak, not by
 #   ${IDENTITY_PLATFORM_TAG}: its tag is its own, 2c9beed9, which IDENTITY_PLATFORM_TAG's move to
 #   e2f17119 left (the image's content is equal at both; a new digest needs keycloak_holder.py
-#   deploy first), and the digest is the one keycloak_holder.py checks against the image ID d05
+#   deploy first), and its move to cb177851 left too (keycloak-spiffe's sources unchanged), and the digest is the one keycloak_holder.py checks against the image ID d05
 #   reports.
 # OPENBAO_CACERT's default is empty, as in theOrg's file; asyla sets no KEYCLOAK_OPENBAO_CACERT:
 # vault.asyla.org's certificate is Let's Encrypt's, which the system store holds, so never the
