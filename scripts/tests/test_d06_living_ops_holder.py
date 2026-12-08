@@ -42,7 +42,7 @@ OK_LINE = (C_OK + " (data.json since its start: prometheus real, no HTTP 401/403
            + CID + ")")
 PROXY_OK_LINE = P_OK + " (healthy since 2026-12-07T14:00:05Z; image " + PID + ")"
 VERIFY_OUT = f"[INFO] collector healthy\n{OK_LINE}\n{PROXY_OK_LINE}\n[INFO] web healthy, publishing 443/tcp -> 10.0.0.65:3042 only\n"
-P97 = "97cc077e4243effa4ea2dfa12d04e8ca86fba31e"
+PIN = "393fefc065fbe69f12eadc5a4654ce082b99caa5"
 
 
 def _no_contact(*a, **kw):
@@ -153,12 +153,12 @@ class LivingOpsHolderTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r'^  wait_healthy ', text, re.M)), 2)
         self.assertGreater(lh.VERIFY_TIMEOUT, 3 * wait + 3 * req + 60)
 
-    def test_pins_are_compose_yml_at_97cc077(self):
+    def test_pins_are_compose_yml_at_393fefc(self):
         self.assertEqual(self.pins, {
-            "collector": f"gitea.asyla.org/theorg/living-ops-collector:{P97}@sha256:"
-                         "a00e76308eb6b61b243ec625e9cf098890f8bea9639d53e1d7324f6dd5bc6bcf",
-            "oauth2-proxy": f"gitea.asyla.org/theorg/living-ops-oauth2-proxy:{P97}@sha256:"
-                            "a5c7f295b97e2228ff27927b7d3e34948c3c99c7d486c49ebb83da600991723f"})
+            "collector": f"gitea.asyla.org/theorg/living-ops-collector:{PIN}@sha256:"
+                         "9945d5c1c87947c70f5cc1204b2ee6bb5a642d6e13641b0d30637051ef8525e2",
+            "oauth2-proxy": f"gitea.asyla.org/theorg/living-ops-oauth2-proxy:{PIN}@sha256:"
+                            "c2b9910a73e79718479ceb41f100c564743300b913f922add361b2ad4b1f3291"})
         for service, pin in self.pins.items():
             self.assertTrue(lh.pin_ref(service).fullmatch(pin))
 

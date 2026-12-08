@@ -13,7 +13,7 @@
 # DEPLOY.md, last read at main f757911; its images follow `latest` (observability.sh), and the
 # revision is read from the images' provenance at deploy (deploy_role.py). The communications
 # [[app]] is from theOrg communications DEPLOY.md at beff7c55, its images pinned to that commit.
-# The living-ops [[app]] is from theOrg living-ops DEPLOY.md at 97cc077, its images pinned in compose.yml.
+# The living-ops [[app]] is from theOrg living-ops DEPLOY.md at 393fefc, its images pinned in compose.yml.
 # The workload-identity-agent [[app]] is the agent of theOrg's SPIRE (asyla #1745), from theOrg
 # workload-identity DEPLOY.md at main 08d7fb6e; its server is on d05.
 # external-access deploys d06's own tunnel `d06` (cloudflared-d06, running since 2026-11-10, no routes
@@ -150,7 +150,7 @@ pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
 start_env = ["COMMS_POSTGRES_PASSWORD", "COMMS_NATS_WEBHOOK_MQ_USERNAME", "COMMS_NATS_WEBHOOK_MQ_PASSWORD", "COMMS_CHAT_API_TOKEN", "COMMS_VIKUNJA_WEBHOOK_SECRET", "COMMS_CHAT_OIDC_CLIENT_SECRET"]
 start_env_optional = ["COMMS_MQ_USER_STAFF_WORKER_1_USERNAME", "COMMS_MQ_USER_STAFF_WORKER_1_PASSWORD", "COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_USERNAME", "COMMS_MQ_USER_STAFF_ALERT_TRIAGE_1_PASSWORD", "COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_USERNAME", "COMMS_MQ_USER_STAFF_DELIVERY_MANAGER_1_PASSWORD", "COMMS_MQ_USER_STAFF_QA_1_USERNAME", "COMMS_MQ_USER_STAFF_QA_1_PASSWORD"]
 
-# theOrg's Living Ops (d06/apps/living-ops, theOrg living-ops DEPLOY.md at 97cc077; asyla #1948,
+# theOrg's Living Ops (d06/apps/living-ops, theOrg living-ops DEPLOY.md at 393fefc; asyla #1948,
 # theOrg #1635): its collector reads Prometheus through Grafana, and its oauth2-proxy reads its own
 # secrets from OpenBao, each by its SPIFFE identity, so it comes after workload-identity-agent (whose
 # socket volume `up` needs; absent, it refuses and touches nothing). The images are pinned in
