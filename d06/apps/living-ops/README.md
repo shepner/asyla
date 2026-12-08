@@ -230,8 +230,8 @@ web serves behind sign-in). `verify` never uses it.
   is applied (d05 identity-platform at `cb177851`, then `configure`).
 - Done when oauth2-proxy and the web run on d06, an anonymous request is sent to Keycloak, and the
   route (#1637) works; then the operator's sign-in and a non-member's 403 are measured live.
-- d04's Gitea keep pattern names `97cc077` in this repo, and `044cc56` for the back-out
-  (`d04/apps/gitea/gitea.sh` `GITEA_THEORG_KEEP_PATTERN`), but Gitea's own rule is only what the
+- d04's Gitea keep pattern names `393fefc` in this repo, and `97cc077` for the back-out
+  (`d04/apps/gitea/gitea.sh` `GITEA_THEORG_KEEP_PATTERN`; `044cc56` stays too), but Gitea's own rule is only what the
   operator saves in its web page: until he saves the new whole field there (`d04/apps/gitea/README.md`, Registry retention),
   theOrg's cleanup rule deletes these images once they are 7 days old, and `gitea.sh verify` warns.
   d06 keeps what it pulled; a pull after that would fail.
