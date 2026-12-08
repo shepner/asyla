@@ -5,9 +5,12 @@ writes `data.json` every 60 s, the one-shot `hub-data` copy of the hub's files i
 structure from, `oauth2-proxy`, which reads its two secrets from OpenBao by its own SPIFFE identity
 and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
-`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `97cc077`
-(`97cc077e4243effa4ea2dfa12d04e8ca86fba31e`), for asyla #1948 (theOrg's hand-offs, theOrg #1947
-and #1635). theOrg's own `deploy.sh` does not run here.
+`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `393fefc`
+(`393fefc065fbe69f12eadc5a4654ce082b99caa5`, living-ops PR #15's merge, the blank-panels fix), for
+asyla #1948 (theOrg's hand-offs, theOrg #1947 and #1635). From `97cc077`, the pin before it, that
+commit changes only the page (`web/src.html`), its tests and CI, and DEPLOY.md's record of the
+deploy; `docker-compose.yml`, `scripts/`, the Dockerfiles, `nginx/`, `collector/` and
+`oauth2-proxy/` are unchanged. theOrg's own `deploy.sh` does not run here.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
   the collector, oauth2-proxy and the web pinned by theOrg's commit tag and registry digest, no
@@ -47,8 +50,9 @@ and `leaf-status` in `switch_env` (`scripts/app_switch.sh`).
   any other publication. oauth2-proxy's settings in compose.yml are addresses and names only
   (`https://vault.asyla.org`, issuer `https://id.asyla.org/realms/theorg`, redirect
   `https://living-ops.asyla.org/oauth2/callback`).
-- `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls` at `97cc077`, each by
-  the digest theOrg's publish-images run 35195 gave for that tag; `hub-docs-seed:latest` for
+- `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls` at `393fefc`, each by
+  the digest theOrg's publish-images run 35497 gave for that tag (each read back from the registry
+  with the pull token, 2026-12-08); `hub-docs-seed:latest` for
   hub-data, which `pull` takes anew on every deploy (DEPLOY.md's default). Pulls never log in and
   never write a credential: a throwaway `DOCKER_CONFIG` names only the helper, which hands Docker the
   `theorg-registry` token from the process environment (build_host.py `pull_token_env`
@@ -190,7 +194,7 @@ Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
 `living_ops_holder.py only` waits for both OK lines and exit 0 before d05 drops older image ids.
 
 Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from theOrg's
-`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077):
+`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077 and 393fefc):
 
 - `svid unavailable` and `HTTP <code>` are never in `docker logs`, as DEPLOY.md said; they are in
   `data.json` `live.errors` (e.g. `prometheus up: HTTP 403`). The log says `no JWT-SVID for
@@ -224,14 +228,17 @@ web serves behind sign-in). `verify` never uses it.
 
 ## Not yet true
 
-- Not deployed. The production steps (asyla #1948): merge, d05's holder table, d06's bootstrap,
-  `leaf-issue` and `leaf-schedule-install` (above, TLS leaf), `living_ops_holder.py deploy`, then
-  check the collector again after a `docker restart`. No deploy before theOrg #1634's Keycloak realm
-  is applied (d05 identity-platform at `cb177851`, then `configure`).
-- Done when oauth2-proxy and the web run on d06, an anonymous request is sent to Keycloak, and the
-  route (#1637) works; then the operator's sign-in and a non-member's 403 are measured live.
-- d04's Gitea keep pattern names `97cc077` in this repo, and `044cc56` for the back-out
-  (`d04/apps/gitea/gitea.sh` `GITEA_THEORG_KEEP_PATTERN`), but Gitea's own rule is only what the
+- `393fefc` is not deployed. d06 runs `97cc077`, the whole stack, since 2026-12-08 (asyla #1948's
+  deploy report): d05's holder table and identity-platform at `cb177851` with `configure`, d06's
+  bootstrap, `leaf-issue` and `leaf-schedule-install`, `living_ops_holder.py deploy` (verify passed,
+  and again after a `docker restart` of the collector), the route (#1637) and its CNAME. The
+  operator signed in and got the page and `data.json` with 200, but every panel blank: the page
+  threw on the image's empty ticket list, which `393fefc` fixes. Its deploy is steps 3 and 4 of
+  "A new theOrg commit" (above), then the operator's sign-in again, with the panels drawn.
+- A non-member's 403 is not measured live: the operator has no Keycloak account outside
+  `ops-viewer` (asyla #1948).
+- d04's Gitea keep pattern names `393fefc` in this repo, and `97cc077` for the back-out
+  (`d04/apps/gitea/gitea.sh` `GITEA_THEORG_KEEP_PATTERN`; `044cc56` stays too), but Gitea's own rule is only what the
   operator saves in its web page: until he saves the new whole field there (`d04/apps/gitea/README.md`, Registry retention),
   theOrg's cleanup rule deletes these images once they are 7 days old, and `gitea.sh verify` warns.
   d06 keeps what it pulled; a pull after that would fail.

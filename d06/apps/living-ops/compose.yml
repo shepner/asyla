@@ -1,5 +1,6 @@
-# asyla's copy of theOrg living-ops docker-compose.yml at 97cc077e4243effa4ea2dfa12d04e8ca86fba31e
-# (asyla #1948, theOrg #1635; theOrg living-ops DEPLOY.md at that commit), for d06. asyla's changes:
+# asyla's copy of theOrg living-ops docker-compose.yml at 393fefc065fbe69f12eadc5a4654ce082b99caa5
+# (PR #15's merge; the file is unchanged since 97cc077e4243effa4ea2dfa12d04e8ca86fba31e; asyla
+# #1948, theOrg #1635; theOrg living-ops DEPLOY.md at that commit), for d06. asyla's changes:
 #   - no `build:`: d06 runs the published images only;
 #   - the images are pinned here, not by REGISTRY, TAG, LIVING_OPS_COLLECTOR_IMAGE and
 #     LIVING_OPS_OAUTH2_PROXY_IMAGE: the collector, oauth2-proxy and the web by theOrg's commit tag
@@ -55,9 +56,9 @@ services:
     network_mode: none
 
   collector:
-    # theOrg living-ops 97cc077, publish-images run 35195; d05 lists this image's id for the
+    # theOrg living-ops 393fefc, publish-images run 35497; d05 lists this image's id for the
     # collector's SPIFFE ID (living_ops_holder.py). A new pin: README.md, A new theOrg commit.
-    image: gitea.asyla.org/theorg/living-ops-collector:97cc077e4243effa4ea2dfa12d04e8ca86fba31e@sha256:a00e76308eb6b61b243ec625e9cf098890f8bea9639d53e1d7324f6dd5bc6bcf
+    image: gitea.asyla.org/theorg/living-ops-collector:393fefc065fbe69f12eadc5a4654ce082b99caa5@sha256:9945d5c1c87947c70f5cc1204b2ee6bb5a642d6e13641b0d30637051ef8525e2
     container_name: living-ops-collector-1
     # An init as PID 1 (tini) forwards SIGTERM to the collector, which stops between cycles
     # (collect.py's handler) instead of being killed after the stop timeout.
@@ -107,9 +108,9 @@ services:
   # any file: the settings below are addresses and names only. Healthy once oauth2-proxy listens
   # (/ping); until the secrets are read nothing listens and the web does not start.
   oauth2-proxy:
-    # theOrg living-ops 97cc077, publish-images run 35195; d05 lists this image's id for
+    # theOrg living-ops 393fefc, publish-images run 35497; d05 lists this image's id for
     # oauth2-proxy's SPIFFE ID (living_ops_holder.py). A new pin: README.md, A new theOrg commit.
-    image: gitea.asyla.org/theorg/living-ops-oauth2-proxy:97cc077e4243effa4ea2dfa12d04e8ca86fba31e@sha256:a5c7f295b97e2228ff27927b7d3e34948c3c99c7d486c49ebb83da600991723f
+    image: gitea.asyla.org/theorg/living-ops-oauth2-proxy:393fefc065fbe69f12eadc5a4654ce082b99caa5@sha256:c2b9910a73e79718479ceb41f100c564743300b913f922add361b2ad4b1f3291
     container_name: living-ops-oauth2-proxy-1
     init: true
     environment:
@@ -138,9 +139,9 @@ services:
       - living-ops-net
 
   web:
-    # theOrg living-ops 97cc077, publish-images run 35195. living-ops.sh up refuses, touching no
+    # theOrg living-ops 393fefc, publish-images run 35497. living-ops.sh up refuses, touching no
     # container, until the TLS leaf is in living-ops-tls-certs (theOrg #1634): no self-signed fallback.
-    image: gitea.asyla.org/theorg/living-ops-nginx-tls:97cc077e4243effa4ea2dfa12d04e8ca86fba31e@sha256:9217c2c685a2f1b5c46cec60da03d850e52afc0afdbab6043dcd5376a96d5b8d
+    image: gitea.asyla.org/theorg/living-ops-nginx-tls:393fefc065fbe69f12eadc5a4654ce082b99caa5@sha256:737137a901e62610ddaf50807081de21580f36801d641f658446a9bca409363e
     container_name: living-ops-nginx-1
     volumes:
       # The TLS leaf for living-ops.asyla.org (cert.pem with its chain, key.pem, root_ca.crt), which

@@ -3,7 +3,7 @@
 
 The collector reads Prometheus through Grafana, and oauth2-proxy reads its two secrets from OpenBao,
 each with the JWT-SVID d06's SPIRE agent answers it (asyla #1948, theOrg #1635; theOrg living-ops
-DEPLOY.md at 97cc077). d05's SPIRE gives each its identity (HOLDERS: spiffe://theorg.asyla.org/d06/
+DEPLOY.md at 393fefc). d05's SPIRE gives each its identity (HOLDERS: spiffe://theorg.asyla.org/d06/
 living-ops/collector and .../oauth2-proxy) to the container of compose project living-ops, that
 service, on d06, and only while it runs an image whose id d05's hostid/image-digests.json lists for
 it. This script puts both ids there. Run on the workstation, from ~/local/asyla (the value comes
