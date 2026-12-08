@@ -139,7 +139,7 @@ A holder is a container that may have an identity. theOrg says which, in secrets
   `docker image inspect -f '{{.Id}}' IMAGE` prints them on the holder's host. **The script that updates a holder changes this file on d05, and nobody
   else does**: `holder-image add` with the new image, then it updates the holder, then `holder-image only`, which takes the old one out. For
   `emporia-collector` that is d06's observability `deploy_role.py`; for `mail-relay`, d06's communications `relay_holder.py`
-  (asyla #1861); for living-ops' `collector`, d06's living-ops `living_ops_holder.py` (asyla #1948). The holder's host has a new entry some 10 s after SPIRE's server.
+  (asyla #1861); for living-ops' `collector` and `oauth2-proxy`, d06's living-ops `living_ops_holder.py` (asyla #1948). The holder's host has a new entry some 10 s after SPIRE's server.
   A holder's first image in the file shuts out every other image, the running one too. `up` writes the file only if it is
   missing, because the repo's empty table would take the check off every holder. `status` says when the two differ, which is normal.
   A holder that is not in the file gets its identity by its compose labels alone. One that follows `latest` cannot be in it: pin it by digest first.
