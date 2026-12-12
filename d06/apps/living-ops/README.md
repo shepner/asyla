@@ -1,16 +1,17 @@
 # living-ops (d06)
 
-theOrg's Living Ops: a collector that reads Prometheus through Grafana by its SPIFFE identity and
-writes `data.json` every 60 s, the one-shot `hub-data` copy of the hub's files it reads its
-structure from, `oauth2-proxy`, which reads its two secrets from OpenBao by its own SPIFFE identity
-and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
+theOrg's Living Ops: a collector that reads Prometheus through Grafana, and theOrg's open tickets
+from Vikunja, by its SPIFFE identity and writes `data.json` every 60 s, the one-shot `hub-data` copy
+of the hub's files it reads its structure from, `oauth2-proxy`, which reads its two secrets from
+OpenBao by its own SPIFFE identity and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
-`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `393fefc`
-(`393fefc065fbe69f12eadc5a4654ce082b99caa5`, living-ops PR #15's merge, the blank-panels fix), for
-asyla #1948 (theOrg's hand-offs, theOrg #1947 and #1635). From `97cc077`, the pin before it, that
-commit changes only the page (`web/src.html`), its tests and CI, and DEPLOY.md's record of the
-deploy; `docker-compose.yml`, `scripts/`, the Dockerfiles, `nginx/`, `collector/` and
-`oauth2-proxy/` are unchanged. theOrg's own `deploy.sh` does not run here.
+`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `ac1e4af`
+(`ac1e4afbfdea17b8065314755011a0c8dc3387b7`, living-ops PR #17's merge, the open tickets), for
+asyla #1948 and #2192 (theOrg's hand-offs, theOrg #1947, #1635 and #1638). From `393fefc`, the pin
+before it, that commit adds the collector's ticket reader and the page's live tickets;
+`docker-compose.yml` gains the collector's `stop_grace_period` and four ticket settings (carried
+here), and `scripts/`, `nginx/` and `oauth2-proxy/` are unchanged. theOrg's own `deploy.sh`
+does not run here.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
   the collector, oauth2-proxy and the web pinned by theOrg's commit tag and registry digest, no
@@ -50,18 +51,18 @@ and `leaf-status` in `switch_env` (`scripts/app_switch.sh`).
   any other publication. oauth2-proxy's settings in compose.yml are addresses and names only
   (`https://vault.asyla.org`, issuer `https://id.asyla.org/realms/theorg`, redirect
   `https://living-ops.asyla.org/oauth2/callback`).
-- `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls` at `393fefc`, each by
-  the digest theOrg's publish-images run 35497 gave for that tag (each read back from the registry
-  with the pull token, 2026-12-08); `hub-docs-seed:latest` for
+- `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls` at `ac1e4af`, each by
+  the digest theOrg's publish-images run 37406 gave for that tag (each read from the registry by tag
+  through d03's login, 2026-12-12); `hub-docs-seed:latest` for
   hub-data, which `pull` takes anew on every deploy (DEPLOY.md's default). Pulls never log in and
   never write a credential: a throwaway `DOCKER_CONFIG` names only the helper, which hands Docker the
   `theorg-registry` token from the process environment (build_host.py `pull_token_env`
   `THEORG_REGISTRY_PULL_TOKEN`, here as `LIVING_OPS_REGISTRY_PULL_TOKEN`). `up` pulls only missing
   images.
 
-No secret is on the host, in a container's environment, or in asyla's hands: the collector's only
-credential is the JWT-SVID d06's SPIRE agent answers it at run time, and the ticket source is Null
-until theOrg #1638. oauth2-proxy's launcher (its image's entrypoint) logs in to OpenBao with its own
+No secret is on the host, in a container's environment, or in asyla's hands: the collector's
+credentials are the JWT-SVIDs d06's SPIRE agent answers it at run time and, in its memory only, the
+read-only Vikunja token it reads from OpenBao with one (below, Tickets). oauth2-proxy's launcher (its image's entrypoint) logs in to OpenBao with its own
 JWT-SVID, reads the Keycloak client secret and the cookie secret, revokes its token and hands
 oauth2-proxy its config on stdin; asyla handles neither secret.
 
@@ -71,7 +72,8 @@ Two holders, each tied to its image:
 
 - The collector calls Grafana's datasource proxy (`https://grafana.asyla.org`, datasource
   `prom-reporting`) with a JWT-SVID for `spiffe://theorg.asyla.org/d06/living-ops/collector`;
-  Grafana maps that ID to Viewer (theOrg #1946).
+  Grafana maps that ID to Viewer (theOrg #1946). With another one, for the audience `openbao`, it
+  logs in to OpenBao (role `spiffe-living-ops-collector`) for its Vikunja reader token.
 - oauth2-proxy logs in to OpenBao with a JWT-SVID for
   `spiffe://theorg.asyla.org/d06/living-ops/oauth2-proxy` (role `spiffe-living-ops-oauth2-proxy`).
 
@@ -194,7 +196,7 @@ Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
 `living_ops_holder.py only` waits for both OK lines and exit 0 before d05 drops older image ids.
 
 Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from theOrg's
-`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077 and 393fefc):
+`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc and ac1e4af):
 
 - `svid unavailable` and `HTTP <code>` are never in `docker logs`, as DEPLOY.md said; they are in
   `data.json` `live.errors` (e.g. `prometheus up: HTTP 403`). The log says `no JWT-SVID for
@@ -202,10 +204,28 @@ Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from 
   followed by a recovery only warns; a last SVID line that is a miss fails.
 - `sources.prometheus` is `real` when any one query succeeded, so verify also fails on a 401 or 403
   among the errors.
-- `live.errors` always holds `tickets: no ticket reader configured ...` (the Null source): shown,
-  never a failure.
+- A `tickets: ...` line in `live.errors` is shown, never a failure: theOrg's ticket reader says
+  `status 403`, never `HTTP 403`, so tickets cannot fail a deploy. So verify does not prove tickets:
+  read `sources.tickets` too (below, Tickets).
 - `living-ops-data` survives a recreate, so an old `data.json` proves nothing: its `generated_at`
   must be at or after the container's start (compared at whole seconds).
+
+## Tickets (asyla #2192, theOrg #1638)
+
+The collector reads the open tickets of Vikunja project 212 (`Hubs/theOrg`) every 120 s as
+`svc-living-ops-reader`, with a read-only token that theOrg ticketing's configure writes to OpenBao
+and the collector reads there itself. Its settings are the four in `compose.yml` (`VIKUNJA_URL`,
+`VIKUNJA_PROJECT_ID`, `TICKETS_INTERVAL`, `OPENBAO_ADDR`). Only ids, status, topic label, first
+assignee, priority and times leave the process, never a title. To see what it read, on d06:
+
+```bash
+docker exec living-ops-collector-1 python3 -c 'import json; d=json.load(open("/data/data.json"))["live"]; print(d["generated_at"], d["sources"], d["errors"])'
+```
+
+`'tickets': 'real'` is the goal; otherwise the reason is in the errors (theOrg living-ops DEPLOY.md,
+Reading the tickets, has the table). After a fix it may take 10 minutes to try again. **The way
+off:** `VIKUNJA_URL: ""` in `compose.yml`, then deploy; tickets are unavailable and nothing else
+changes.
 
 ## The route (asyla #1637)
 
@@ -228,17 +248,17 @@ web serves behind sign-in). `verify` never uses it.
 
 ## Not yet true
 
-- `393fefc` is not deployed. d06 runs `97cc077`, the whole stack, since 2026-12-08 (asyla #1948's
-  deploy report): d05's holder table and identity-platform at `cb177851` with `configure`, d06's
-  bootstrap, `leaf-issue` and `leaf-schedule-install`, `living_ops_holder.py deploy` (verify passed,
-  and again after a `docker restart` of the collector), the route (#1637) and its CNAME. The
-  operator signed in and got the page and `data.json` with 200, but every panel blank: the page
-  threw on the image's empty ticket list, which `393fefc` fixes. Its deploy is steps 3 and 4 of
-  "A new theOrg commit" (above), then the operator's sign-in again, with the panels drawn.
+- `ac1e4af` is not deployed. d06 runs `393fefc`, the whole stack, with tickets unavailable (read on
+  d06, 2026-12-12). Its deploy is asyla #2192, in theOrg living-ops DEPLOY.md's order ("Turning
+  ticket reading on (#1638)"): theOrg ticketing's configure writes the reader's token, d05 takes the
+  new `spiffe-roles.json`, then steps 3 and 4 of "A new theOrg commit" (above), and `data.json`'s
+  `sources.tickets` must be `real`. Shown before it: a container on d06 reaches `vikunja.asyla.org`
+  (401 without a token) and `vault.asyla.org` (200), certificates trusted (the running collector,
+  2026-12-12T16:17Z).
 - A non-member's 403 is not measured live: the operator has no Keycloak account outside
   `ops-viewer` (asyla #1948).
-- d04's Gitea keep pattern names `393fefc` in this repo, and `97cc077` for the back-out
-  (`d04/apps/gitea/gitea.sh` `GITEA_THEORG_KEEP_PATTERN`; `044cc56` stays too), but Gitea's own rule is only what the
-  operator saves in its web page: until he saves the new whole field there (`d04/apps/gitea/README.md`, Registry retention),
+- d04's Gitea keep pattern names `ac1e4af` in this repo, and `393fefc` for the back-out
+  (`d04/apps/gitea/gitea.sh` `GITEA_THEORG_KEEP_PATTERN`; `97cc077` and `044cc56` stay too), but
+  Gitea's own rule is only what the operator saves in its web page: until he saves the new whole field there (`d04/apps/gitea/README.md`, Registry retention),
   theOrg's cleanup rule deletes these images once they are 7 days old, and `gitea.sh verify` warns.
   d06 keeps what it pulled; a pull after that would fail.

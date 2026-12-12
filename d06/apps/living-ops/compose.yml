@@ -1,6 +1,6 @@
-# asyla's copy of theOrg living-ops docker-compose.yml at 393fefc065fbe69f12eadc5a4654ce082b99caa5
-# (PR #15's merge; the file is unchanged since 97cc077e4243effa4ea2dfa12d04e8ca86fba31e; asyla
-# #1948, theOrg #1635; theOrg living-ops DEPLOY.md at that commit), for d06. asyla's changes:
+# asyla's copy of theOrg living-ops docker-compose.yml at ac1e4afbfdea17b8065314755011a0c8dc3387b7
+# (PR #17's merge: the open tickets from Vikunja; asyla #2192, theOrg #1638; theOrg living-ops
+# DEPLOY.md at that commit), for d06. asyla's changes:
 #   - no `build:`: d06 runs the published images only;
 #   - the images are pinned here, not by REGISTRY, TAG, LIVING_OPS_COLLECTOR_IMAGE and
 #     LIVING_OPS_OAUTH2_PROXY_IMAGE: the collector, oauth2-proxy and the web by theOrg's commit tag
@@ -11,10 +11,11 @@
 #     command's environment, through a throwaway DOCKER_CONFIG (living-ops.sh pull), so a pull by
 #     compose `up` itself would have no login. The start is `pull up` (d06/host.toml), and `pull`
 #     takes hub-docs-seed:latest anew on every deploy, as `pull_policy: always` did;
-#   - no variables: GRAFANA_URL, GRAFANA_PROMETHEUS_UID, oauth2-proxy's OPENBAO_ADDR and
-#     LIVING_OPS_OIDC_ISSUER, and the web's address and port are written out (LIVING_OPS_GRAFANA_URL,
-#     LIVING_OPS_GRAFANA_PROMETHEUS_UID, LIVING_OPS_OPENBAO_ADDR, LIVING_OPS_OIDC_ISSUER,
-#     LIVING_OPS_LISTEN, LIVING_OPS_PORT, HUB_DOCS_SEED_IMAGE dropped), so nothing in d06's
+#   - no variables: GRAFANA_URL, GRAFANA_PROMETHEUS_UID, VIKUNJA_URL, the collector's and
+#     oauth2-proxy's OPENBAO_ADDR, LIVING_OPS_OIDC_ISSUER, and the web's address and port are written
+#     out (LIVING_OPS_GRAFANA_URL, LIVING_OPS_GRAFANA_PROMETHEUS_UID, LIVING_OPS_VIKUNJA_URL,
+#     LIVING_OPS_OPENBAO_ADDR, LIVING_OPS_OIDC_ISSUER, LIVING_OPS_LISTEN, LIVING_OPS_PORT,
+#     HUB_DOCS_SEED_IMAGE dropped), so nothing in d06's
 #     environment moves them. The web publishes 443 on d06's LAN address 10.0.0.65, port 3042, and
 #     nowhere else: DEPLOY.md's d06 values, behind oauth2-proxy's sign-in (operator: "SSO only").
 # Everything else is theOrg's: the container names, the fixed volume names, the external
@@ -26,7 +27,9 @@
 # the page and that file. Production, on d06 (theOrg decisions living-ops-on-d06 and
 # living-ops-production-on-d06, operator 2026-12-07), deployed by asyla at a commit theOrg names.
 # No credential is stored: the collector reads Prometheus through Grafana with the JWT-SVID d06's
-# SPIRE agent answers it (collector/svid.py), and the ticket source is Null until theOrg #1638.
+# SPIRE agent answers it (collector/svid.py), and theOrg's open tickets from Vikunja with a read-only
+# token it reads from OpenBao as the same identity, in memory only (collector/ticket_source.py, theOrg
+# #1638). asyla handles no secret for it either.
 # People sign in through Keycloak: oauth2-proxy answers the edge's nginx auth_request, and reads its
 # two secrets from OpenBao at start by its own SPIFFE identity (oauth2-proxy/launcher.py, the
 # image's entrypoint, hands oauth2-proxy its config on stdin; theOrg decisions
@@ -56,19 +59,29 @@ services:
     network_mode: none
 
   collector:
-    # theOrg living-ops 393fefc, publish-images run 35497; d05 lists this image's id for the
+    # theOrg living-ops ac1e4af, publish-images run 37406; d05 lists this image's id for the
     # collector's SPIFFE ID (living_ops_holder.py). A new pin: README.md, A new theOrg commit.
-    image: gitea.asyla.org/theorg/living-ops-collector:393fefc065fbe69f12eadc5a4654ce082b99caa5@sha256:9945d5c1c87947c70f5cc1204b2ee6bb5a642d6e13641b0d30637051ef8525e2
+    image: gitea.asyla.org/theorg/living-ops-collector:ac1e4afbfdea17b8065314755011a0c8dc3387b7@sha256:8cbcc73c61a597c13747e4f55ba01907e6ba5bc1f8526b3e5b6f587665a91898
     container_name: living-ops-collector-1
     # An init as PID 1 (tini) forwards SIGTERM to the collector, which stops between cycles
     # (collect.py's handler) instead of being killed after the stop timeout.
     init: true
+    # A cycle under way ends first: 115 s at most with every source timing out (six Prometheus queries
+    # of 10 s, tickets 20 s, topology 20 s, structure 15 s), normally far less.
+    stop_grace_period: 120s
     environment:
       # reporting's backend through Grafana's datasource proxy (verified TLS, system roots), with the
       # collector's JWT-SVID (audience grafana only) as Authorization: Bearer; Grafana maps its SPIFFE ID to
       # Viewer (theOrg #1946). Never PROMETHEUS_URL here: with both set the collector refuses.
       GRAFANA_URL: https://grafana.asyla.org
       GRAFANA_PROMETHEUS_UID: prom-reporting
+      # theOrg's open tickets (theOrg #1638): Vikunja project 212 (Hubs/theOrg), read every 120 s with the
+      # token of svc-living-ops-reader, which the collector reads from OpenBao itself. The way off:
+      # VIKUNJA_URL: "", then deploy; tickets are unavailable, and nothing else changes.
+      VIKUNJA_URL: https://vikunja.asyla.org
+      VIKUNJA_PROJECT_ID: "212"
+      TICKETS_INTERVAL: "120"
+      OPENBAO_ADDR: https://vault.asyla.org
       # The SPIRE agent's Workload API socket, in the directory mounted below.
       SPIFFE_ENDPOINT_SOCKET: unix:/run/spire/agent/public/api.sock
       # The hub files hub-data copied (structure: systems, placement, checks, roles)
@@ -108,9 +121,9 @@ services:
   # any file: the settings below are addresses and names only. Healthy once oauth2-proxy listens
   # (/ping); until the secrets are read nothing listens and the web does not start.
   oauth2-proxy:
-    # theOrg living-ops 393fefc, publish-images run 35497; d05 lists this image's id for
+    # theOrg living-ops ac1e4af, publish-images run 37406; d05 lists this image's id for
     # oauth2-proxy's SPIFFE ID (living_ops_holder.py). A new pin: README.md, A new theOrg commit.
-    image: gitea.asyla.org/theorg/living-ops-oauth2-proxy:393fefc065fbe69f12eadc5a4654ce082b99caa5@sha256:c2b9910a73e79718479ceb41f100c564743300b913f922add361b2ad4b1f3291
+    image: gitea.asyla.org/theorg/living-ops-oauth2-proxy:ac1e4afbfdea17b8065314755011a0c8dc3387b7@sha256:3d895cacd8403a23d3af9e3ce26d629a3956ac70dddeae77af4e58f6645232b5
     container_name: living-ops-oauth2-proxy-1
     init: true
     environment:
@@ -139,9 +152,9 @@ services:
       - living-ops-net
 
   web:
-    # theOrg living-ops 393fefc, publish-images run 35497. living-ops.sh up refuses, touching no
+    # theOrg living-ops ac1e4af, publish-images run 37406. living-ops.sh up refuses, touching no
     # container, until the TLS leaf is in living-ops-tls-certs (theOrg #1634): no self-signed fallback.
-    image: gitea.asyla.org/theorg/living-ops-nginx-tls:393fefc065fbe69f12eadc5a4654ce082b99caa5@sha256:737137a901e62610ddaf50807081de21580f36801d641f658446a9bca409363e
+    image: gitea.asyla.org/theorg/living-ops-nginx-tls:ac1e4afbfdea17b8065314755011a0c8dc3387b7@sha256:6f81b2b8d65c91c5322895223d48aecc3e0526ca8cbaa2bb6d943404a05f983d
     container_name: living-ops-nginx-1
     volumes:
       # The TLS leaf for living-ops.asyla.org (cert.pem with its chain, key.pem, root_ca.crt), which

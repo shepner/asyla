@@ -152,6 +152,7 @@ data "$T/data-good.json" "2026-12-07T14:00:31Z" real "[$TICKETS_ERR]"
 data "$T/data-same-second.json" "2026-12-07T14:00:00Z" real "[$TICKETS_ERR]"
 data "$T/data-stale.json" "2026-12-07T13:59:00Z" real "[$TICKETS_ERR]"
 data "$T/data-403.json" "2026-12-07T14:00:31Z" real "[\"prometheus up: HTTP 403\", $TICKETS_ERR]"
+data "$T/data-tickets-403.json" "2026-12-07T14:00:31Z" real '["tickets: OpenBao login: status 403"]'
 data "$T/data-svid.json" "2026-12-07T14:00:31Z" real "[\"prometheus backlog: svid unavailable\", $TICKETS_ERR]"
 data "$T/data-unavail.json" "2026-12-07T14:00:31Z" unavailable "[$TICKETS_ERR]"
 : > "$T/logs-none"
@@ -161,7 +162,7 @@ cp "$T/logs-miss" "$T/logs-recovered"
 echo "2026-12-07 14:01:02,000 INFO JWT-SVID for Grafana fetched again" >> "$T/logs-recovered"
 cp "$T/logs-recovered" "$T/logs-missed-again"
 echo "2026-12-07 14:05:02,000 WARNING no JWT-SVID for Grafana: SVID fetch: TimeoutError" >> "$T/logs-missed-again"
-# theOrg oauth2-proxy/launcher.py at 393fefc (unchanged since 97cc077): its format and its line once it has the secrets.
+# theOrg oauth2-proxy/launcher.py at ac1e4af (unchanged since 97cc077): its format and its line once it has the secrets.
 printf '%s\n' "2026-12-07 14:00:06,000 living-ops-oauth2-proxy launcher: secrets read from OpenBao as role spiffe-living-ops-oauth2-proxy; starting oauth2-proxy with its config on stdin" > "$T/proxy-good"
 printf '%s\n' "2026-12-07 14:00:06,000 living-ops-oauth2-proxy launcher: no secrets yet, trying again (every 60 s at most): OpenBao auth/spiffe/login (role spiffe-living-ops-oauth2-proxy): HTTP 403" > "$T/proxy-none"
 
@@ -189,12 +190,12 @@ UP="docker compose up -d --no-build --force-recreate"
 LEAF_RUN="docker run --rm --pull never --network none -v living-ops-tls-certs:/tls:ro --entrypoint sh $WEB_IMG -c "
 
 # ---- the images compose.yml pins (read above): the stub needs all four
-P='393fefc065fbe69f12eadc5a4654ce082b99caa5'
-if [ "$COLL_IMG" = "gitea.asyla.org/theorg/living-ops-collector:$P@sha256:9945d5c1c87947c70f5cc1204b2ee6bb5a642d6e13641b0d30637051ef8525e2" ] \
-    && [ "$PROXY_IMG" = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:$P@sha256:c2b9910a73e79718479ceb41f100c564743300b913f922add361b2ad4b1f3291" ] \
-    && [ "$WEB_IMG" = "gitea.asyla.org/theorg/living-ops-nginx-tls:$P@sha256:737137a901e62610ddaf50807081de21580f36801d641f658446a9bca409363e" ] \
+P='ac1e4afbfdea17b8065314755011a0c8dc3387b7'
+if [ "$COLL_IMG" = "gitea.asyla.org/theorg/living-ops-collector:$P@sha256:8cbcc73c61a597c13747e4f55ba01907e6ba5bc1f8526b3e5b6f587665a91898" ] \
+    && [ "$PROXY_IMG" = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:$P@sha256:3d895cacd8403a23d3af9e3ce26d629a3956ac70dddeae77af4e58f6645232b5" ] \
+    && [ "$WEB_IMG" = "gitea.asyla.org/theorg/living-ops-nginx-tls:$P@sha256:6f81b2b8d65c91c5322895223d48aecc3e0526ca8cbaa2bb6d943404a05f983d" ] \
     && [ "$SEED_IMG" = gitea.asyla.org/theorg/hub-docs-seed:latest ]; then
-  ok "compose.yml pins the collector, oauth2-proxy and the web at theOrg 393fefc by the handed digests; hub-data is hub-docs-seed:latest"
+  ok "compose.yml pins the collector, oauth2-proxy and the web at theOrg ac1e4af by the handed digests; hub-data is hub-docs-seed:latest"
 else bad "compose.yml's images" "$COLL_IMG | $PROXY_IMG | $WEB_IMG | $SEED_IMG"; fi
 if [ "$(grep -cE '^      - "?[0-9.]*:?[0-9]+:[0-9]+"?$' "$APP_DIR/compose.yml")" = 1 ] \
     && grep -qxF '      - "10.0.0.65:3042:443"' "$APP_DIR/compose.yml" && ! grep -qE '^ +build:' "$APP_DIR/compose.yml" \
@@ -208,6 +209,17 @@ if awk '/^  living-ops-tls-certs:$/ {f=1; next} f && /^  [a-z]/ {exit} f && /^  
     && ! grep -qF 'OPENBAO_SPIFFE_ROLE' "$APP_DIR/compose.yml"; then
   ok "living-ops-tls-certs is external; oauth2-proxy's OpenBao, issuer and redirect are theOrg's d06 values (launcher's default role)"
 else bad "compose.yml's TLS volume and oauth2-proxy settings"; fi
+
+# The collector's ticket settings (theOrg #1638), in its own block: the project number quoted, no token anywhere.
+COLL_BLOCK="$(awk '/^  collector:$/ {f=1; next} f && /^  [a-z]/ {exit} f' "$APP_DIR/compose.yml")"
+if grep -qxF '    stop_grace_period: 120s' <<< "$COLL_BLOCK" \
+    && grep -qxF '      VIKUNJA_URL: https://vikunja.asyla.org' <<< "$COLL_BLOCK" \
+    && grep -qxF '      VIKUNJA_PROJECT_ID: "212"' <<< "$COLL_BLOCK" \
+    && grep -qxF '      TICKETS_INTERVAL: "120"' <<< "$COLL_BLOCK" \
+    && grep -qxF '      OPENBAO_ADDR: https://vault.asyla.org' <<< "$COLL_BLOCK" \
+    && ! grep -qiE '^ +[A-Z_]*(TOKEN|SECRET|PASSWORD)[A-Z_]*:' "$APP_DIR/compose.yml"; then
+  ok "the collector reads project 212's tickets from Vikunja every 120 s by theOrg's settings; compose.yml names no token"
+else bad "the collector's ticket settings" "$COLL_BLOCK"; fi
 
 # ---- up
 if run_lo up STUB_NO_SOCKET=1; then bad "up without the socket volume is refused"
@@ -293,6 +305,10 @@ if run_lo verify && has "$OUT" "$VERIFY_OK" && has "$OUT" "$VERIFY_PROXY_OK" && 
     && ! has "$OUT" "$STATEMARK" && ! has "$OUT" "[WARN]" && ! has "$OUT" "[ERROR]"; then
   ok "verify passes: collector, oauth2-proxy, web on 10.0.0.65:3042 only, the gate shut against the leaf's root; the Location never printed"
 else bad "verify passes" "$OUT // $LOG"; fi
+if run_lo verify STUB_DATA_JSON="$T/data-tickets-403.json" && has "$OUT" "$VERIFY_OK" \
+    && has "$OUT" "data.json error: tickets: OpenBao login: status 403" && ! has "$OUT" "[ERROR]"; then
+  ok "verify shows a refused ticket read (theOrg's 'status 403') and passes: tickets never fail a deploy"
+else bad "a refused ticket read does not fail verify" "$OUT"; fi
 if run_lo verify STUB_DATA_JSON="$T/data-same-second.json" && has "$OUT" "$VERIFY_OK"; then
   ok "verify takes a data.json of the start's own second (generated_at is whole seconds)"
 else bad "verify takes a data.json of the start's own second" "$OUT"; fi

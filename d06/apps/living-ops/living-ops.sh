@@ -5,8 +5,8 @@
 # SPIFFE identity and answers the edge's sign-in check, and the TLS edge (web) that serves the page
 # on 10.0.0.65:3042 only, behind that sign-in.
 # From theOrg living-ops DEPLOY.md, docker-compose.yml, scripts/deploy.sh and scripts/smoke.sh at
-# 393fefc (393fefc065fbe69f12eadc5a4654ce082b99caa5, PR #15's merge; docker-compose.yml and scripts/
-# unchanged since 97cc077); asyla's changes are listed at the top of compose.yml.
+# ac1e4af (ac1e4afbfdea17b8065314755011a0c8dc3387b7, PR #17's merge; scripts/ unchanged since
+# 97cc077); asyla's changes are listed at the top of compose.yml.
 # Usage: living-ops.sh [switch ...]: pull|images|up|down|verify; switches can be combined
 # (`pull up verify`). `logs [SERVICE]` and `image-id SERVICE` (the id of the image here that
 # compose.yml names for it: d05 lists the collector's and oauth2-proxy's, living_ops_holder.py)
@@ -17,7 +17,8 @@
 # (LIVING_OPS_REGISTRY_PULL_TOKEN, build_host.py pull_token_env) and Docker through
 # docker-credential-living-ops-env in a throwaway DOCKER_CONFIG; the collector's and oauth2-proxy's
 # identities are the JWT-SVIDs d06's SPIRE agent answers them at run time, and oauth2-proxy's
-# launcher (its image's entrypoint) reads its secrets from OpenBao in-process: nothing here sees them.
+# launcher (its image's entrypoint) reads its secrets from OpenBao in-process, as the collector does
+# its Vikunja reader token (theOrg #1638): nothing here sees them.
 # `up` refuses, touching no container, until the TLS leaf for living-ops.asyla.org is in volume
 # living-ops-tls-certs (theOrg #1634): there is no self-signed fallback.
 # The TLS leaf (theOrg identity-platform DEPLOY.md, "Production on d06: Living Ops' TLS leaf
@@ -97,10 +98,10 @@ VERIFY_OK="[INFO] collector reads Prometheus through Grafana by its SPIFFE ident
 # from OpenBao by it); living_ops_holder.py waits for it before d05 drops oauth2-proxy's older ids.
 VERIFY_PROXY_OK="[INFO] oauth2-proxy read its secrets from OpenBao by its SPIFFE identity"
 # oauth2-proxy's launcher's line once it has its secrets (theOrg oauth2-proxy/launcher.py at
-# 393fefc, unchanged since 97cc077; DEPLOY.md, The launcher's flow): fixed text, no value.
+# ac1e4af, unchanged since 97cc077; DEPLOY.md, The launcher's flow): fixed text, no value.
 PROXY_READ_LINE="secrets read from OpenBao as role spiffe-living-ops-oauth2-proxy"
 # The collector's log lines about its JWT-SVID (theOrg collector/svid.py GrafanaSvid.token at
-# 393fefc, unchanged since 044cc56): a miss is logged once per reason, a recovery once.
+# ac1e4af, unchanged since 044cc56): a miss is logged once per reason, a recovery once.
 SVID_LINE="JWT-SVID for Grafana"
 SVID_MISS="no JWT-SVID for Grafana"
 
