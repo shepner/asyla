@@ -230,6 +230,34 @@ check_nats_users() {
   fi
 }
 
+# Refuses to drop a worker's login unasked: an omitted optional pair (d06/host.toml
+# start_env_optional) would leave its user out of users.conf without a word. Every user of the
+# users.conf of the last start but the first (index 0, webhook-mq, which START_ENV requires) must
+# have a pair here. No users.conf (a first start) passes. After check_nats_users, which sets
+# NATS_PREFIXES. Prints user and variable names only.
+check_nats_users_kept() {
+  local users="$APP_ROOT/nats-runtime/users.conf" line user p un q var kept dropped=0
+  # The line prepare_nats writes; \$ is the literal $ of its reference.
+  local re='^ *\{ user: ("([^"\\]|\\.)*"), password: \$NATS_PW_[1-9][0-9]* \}$'
+  [ -f "$users" ] || return 0
+  while IFS= read -r line; do
+    [[ "$line" =~ $re ]] || continue
+    user="${BASH_REMATCH[1]}"
+    kept=false
+    for p in "${NATS_PREFIXES[@]}"; do
+      un="${p}_USERNAME"
+      nats_quote q "${!un}"
+      if [ "$q" = "$user" ]; then kept=true; fi
+    done
+    if ! $kept; then
+      var="$(printf '%s' "${user:1:${#user}-2}" | LC_ALL=C tr 'a-z' 'A-Z' | LC_ALL=C tr -c 'A-Z0-9' '_')"
+      echo "[ERROR] NATS user $user has a login now and no pair in this environment: COMMS_MQ_USER_${var}_USERNAME and COMMS_MQ_USER_${var}_PASSWORD are missing, so this start would drop it. Pass them; to drop the user on purpose, delete its line from $users first. Nothing was started or stopped" >&2
+      dropped=1
+    fi
+  done < "$users" || return
+  return "$dropped"
+}
+
 # Writes $APP_ROOT/nats-runtime/users.conf (atomically: a temp file in the same directory, then a
 # rename) and the override, and exports NATS_PW_<i>. USERS_CHANGED=true when users.conf changed.
 # check_nats_users refuses first.
@@ -1080,7 +1108,8 @@ usage() {
   echo "             (pulls missing images first), the mail relay last, waited for as the rest (it signs" >&2
   echo "             in by its SPIFFE identity; makes the volume $SOCKET_VOLUME when it is absent);" >&2
   echo "             refused unless ${START_ENV[*]}" >&2
-  echo "             are in the environment (from OpenBao at deploy; in no file asyla writes)" >&2
+  echo "             are in the environment (from OpenBao at deploy; in no file asyla writes), and unless" >&2
+  echo "             every worker users.conf names has its COMMS_MQ_USER_* pair there; checked before any switch" >&2
   echo "  down     - Stop and remove the containers" >&2
   echo "  restart  - Down then up (checks the environment first, as up)" >&2
   echo "  verify   - chat-api /health and chat_smoke.py, nats /healthz, anonymous refused on 4222 and 8080," >&2
@@ -1131,6 +1160,18 @@ if [ "$1" = "relay-arm" ]; then
   fi
   do_relay_arm
 fi
+
+# A start is refused before the first switch runs (a `pull` before it, too).
+for cmd in "$@"; do
+  case "$cmd" in
+    up|restart)
+      require_env "${START_ENV[@]}"
+      check_nats_users || exit 1
+      check_nats_users_kept || exit 1
+      break
+      ;;
+  esac
+done
 
 for cmd in "$@"; do
   if ! run_cmd "$cmd"; then

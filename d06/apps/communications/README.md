@@ -5,7 +5,8 @@ exporter, chat-api with its PostgreSQL message store, the Vikunja webhook bridge
 and the stack's vector. asyla deploys it here from theOrg communications `docker-compose.yml` and
 `DEPLOY.md` at `beff7c55` (`beff7c55c9880facd23a1c289f667de5c1692795`, the #40 merge, 2026-11-09),
 the commit the asyla hub backlog item "d06: deploy theOrg communications at beff7c55" names. The
-images are pinned to a later commit, `5e3aaea6` (below, Images and the tag pin). theOrg's own deploy does not target d06.
+images are pinned to a later commit, `5e3aaea6` (below, Images and the tag pin).
+theOrg's own deploy does not target d06.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
   no cloudflared, `container_name` dropped except vector's (theOrg's `vector-http.toml` excludes
@@ -157,6 +158,14 @@ looks for users), and a webhook-mq user name or password with a character outsid
 (chat-api percent-encodes both into its NATS URL and nats-py does not decode them, theOrg
 `1d961052`; the vault's value is `token_urlsafe`). When `users.conf` changes while nats runs, nats is recreated: a reload
 re-reads the file but not the environment that holds the passwords.
+
+The workers' pairs are optional at deploy (`start_env_optional`), so a pair left out would drop that
+worker's login without a word. `up` and `restart` therefore refuse, before any switch of the call
+runs (a `pull` before them too), when `users.conf` names a worker with no pair in the environment.
+The message names the variables, made from the user name: `staff-qa-1` gives
+`COMMS_MQ_USER_STAFF_QA_1_USERNAME` and `_PASSWORD`. To drop a worker on purpose, delete its line
+from `/mnt/docker/Communications/nats-runtime/users.conf` first, then start. With only `webhook-mq`
+in the file, or no file (a first start), nothing is refused.
 
 The design was proven in a Docker lab before it was written (session notes, 2026-11-10): "20/20
 PASS, nats 2.10.29, built from beff7c55 Dockerfile.nats ... entrypoint has_users accepts references

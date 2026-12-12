@@ -3,7 +3,8 @@
 # the start values, the NATS users.conf (names and $NATS_PW_<i> references only), each password
 # pre-quoted as a NATS string in nats's environment and named (not valued) in the generated
 # override, the mq-user pairs and their refusals (a `#` or `/` in a name; a webhook-mq value that
-# is not URL-safe, refused by `up` and by `restart` before its down), nats recreated only when
+# is not URL-safe, refused by `up` and by `restart` before its down; a worker users.conf names and
+# this start's environment does not), nats recreated only when
 # users.conf changed while it ran, the start order, vector left out when observability's
 # network is missing, and webhook-to-mq-vikunja kept off ticketing's network (with a warning) when
 # that is missing. Then `import PATH` (C4 P2) against a real rsync: a good backup, as a directory
@@ -181,14 +182,38 @@ START6=("${START5[@]}" COMMS_CHAT_OIDC_CLIENT_SECRET="$V_OIDC")
 run_up() {
   local rc
   : > "$T/log"
+  # shellcheck disable=SC2086  # CS_CMD: one switch or more, split on purpose
   OUT="$(env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" \
     STUB_COMPOSE_RELAY_IMAGE="$RELAY_IMG" STUB_COMPOSE_VECTOR_IMAGE="$VECTOR_IMG" "$@" \
-    bash "$T/app/communications.sh" "${CS_CMD:-up}" 2>&1)"
+    bash "$T/app/communications.sh" ${CS_CMD:-up} 2>&1)"
   rc=$?
   LOG="$(cat "$T/log")"
   return "$rc"
 }
 has() { grep -qF -- "$2" <<< "$1"; }
+# A worker users.conf names, without its pair: each start is refused before any compose call (also
+# `pull up`, before its pull), names the missing variable, prints no password and changes nothing.
+# refuses_drop <variable prefix> <the worker's password> [NAME=value ...]
+refuses_drop() {
+  local var="$1" pw="$2" cmd was
+  shift 2
+  was="$(cat "$USERS")"
+  for cmd in up restart "pull up"; do
+    if CS_CMD="$cmd" run_up "${START6[@]}" STUB_RUNNING=1 "$@"; then bad "$cmd without $var's pair is refused"
+    elif ! has "$OUT" "${var}_USERNAME" || ! has "$OUT" "${var}_PASSWORD"; then bad "$cmd names the missing $var" "$OUT"
+    elif has "$LOG" "compose" || [ "$(cat "$USERS")" != "$was" ]; then bad "$cmd without $var's pair changes nothing" "$LOG"
+    elif has "$OUT" "$pw" || has "$OUT" "$V_MQ" || has "$OUT" "NATS_PW_"; then bad "$cmd without $var's pair prints no password and no users.conf line"
+    else ok "$cmd without $var's pair is refused before any compose call, naming it; users.conf unchanged"; fi
+  done
+}
+# The documented way to drop workers: their lines deleted from users.conf, then up.
+drop_workers() {
+  grep -v 'NATS_PW_[1-9]' "$USERS" > "$T/users.new"
+  mv "$T/users.new" "$USERS"
+  if run_up "${START6[@]}" && ! grep -q 'NATS_PW_[1-9]' "$USERS" && grep -qF '"webhook-mq"' "$USERS"; then
+    ok "with its line deleted from users.conf a worker is dropped: up starts with webhook-mq alone"
+  else bad "with its line deleted from users.conf a worker is dropped" "$OUT"; fi
+}
 
 # 1. No start values: refused before any compose call.
 if run_up; then bad "up without the start values is refused"; else
@@ -244,7 +269,9 @@ if run_up "${START6[@]}" COMMS_MQ_USER_QA_USERNAME=staff-qa 'COMMS_MQ_USER_QA_PA
     && has "$LOG" 'ENV NATS_PW_1="a$b\\c\"d"'; then
   ok "a value with \\, \" and \$ is pre-quoted for nats"
 else bad "a value with \\, \" and \$ is pre-quoted for nats" "$(grep '^ENV' <<< "$LOG")"; fi
-run_up "${START6[@]}" >/dev/null || bad "back to webhook-mq alone" "$OUT"
+# 4b. The same start without staff-qa's pair would drop its login.
+refuses_drop COMMS_MQ_USER_STAFF_QA 'a$b\c"d'
+drop_workers
 
 # 5. An mq-user pair added while nats runs: two users, sorted after webhook-mq; nats recreated.
 if run_up "${START6[@]}" STUB_RUNNING=1 COMMS_MQ_USER_QA_USERNAME=staff-qa COMMS_MQ_USER_QA_PASSWORD="$V_QA"; then
@@ -253,6 +280,14 @@ if run_up "${START6[@]}" STUB_RUNNING=1 COMMS_MQ_USER_QA_USERNAME=staff-qa COMMS
     ok "an mq-user pair becomes NATS_PW_1; nats is recreated because users.conf changed while it ran"
   else bad "an mq-user pair becomes NATS_PW_1; nats is recreated" "$OUT"; fi
 else bad "up with an mq-user pair starts" "$OUT"; fi
+# 5b. The pair of another worker does not stand in for staff-qa's; beside staff-qa's it is added.
+refuses_drop COMMS_MQ_USER_STAFF_QA "$V_QA" COMMS_MQ_USER_W_USERNAME='staff "w"' COMMS_MQ_USER_W_PASSWORD="$V_QA"
+BOTH=(COMMS_MQ_USER_QA_USERNAME=staff-qa COMMS_MQ_USER_QA_PASSWORD="$V_QA" COMMS_MQ_USER_W_USERNAME='staff "w"' COMMS_MQ_USER_W_PASSWORD="$V_QA")
+# Twice: the second start compares a name that is escaped in users.conf.
+if run_up "${START6[@]}" "${BOTH[@]}" && run_up "${START6[@]}" "${BOTH[@]}" && has "$OUT" "users.conf unchanged"; then
+  ok "up with every worker's pair starts, again too (a name with a quote in it)"
+else bad "up with every worker's pair starts, again too (a name with a quote in it)" "$OUT"; fi
+drop_workers
 
 # 6. Refusals: a half pair, a repeated name, an empty mq password. users.conf is left as it was.
 before="$(cat "$USERS")"
