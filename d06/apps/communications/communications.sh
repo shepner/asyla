@@ -43,12 +43,13 @@ BACKUP_DIR="$DOCKER_D1/Communications/mirror"
 # copied from here, a copy owned by this user with the same owner-only modes.
 STAGE_DIR="$APP_ROOT/mirror-stage"
 
-# One tag for every communications image: the theOrg commit the hand-off names (beff7c55). The
-# registry lost the bare-sha tag (asyla #1372), and theOrg republished the same commit as the dated
-# tag below (publish-images run 28646, theOrg #1373; operator 2026-11-24 "Republish beff7c55,
-# dated"). Pin another by hand with COMMS_TAG_OVERRIDE=<a published theOrg tag>, then
+# One tag for nats, chat-api, webhook-to-mq and backup: theOrg communications PR 63's merge (theOrg
+# #1031), read in the registry on 2026-12-12. A push to theOrg's main publishes the bare sha; only a
+# scheduled or hand-started publish adds -YYYYMMDD, as the tag before this one has (the back-out):
+# beff7c55c9880facd23a1c289f667de5c1692795-20261126 (asyla #1372, theOrg #1373). Both are in d04's
+# Gitea keep pattern. Pin another by hand with COMMS_TAG_OVERRIDE=<a published theOrg tag>, then
 # `backup update up verify` with it.
-COMMS_TAG="${COMMS_TAG_OVERRIDE:-beff7c55c9880facd23a1c289f667de5c1692795-20261126}"
+COMMS_TAG="${COMMS_TAG_OVERRIDE:-5e3aaea6e456c839a7750bc406398cb27b654591}"
 REGISTRY="gitea.asyla.org"
 # Where the theOrg images are named from. COMMS_REGISTRY_OVERRIDE is for a lab only (locally built
 # images under another prefix: README.md, Lab); the deploy never sets it.
