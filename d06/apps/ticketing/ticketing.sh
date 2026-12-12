@@ -14,7 +14,10 @@
 # only a replica); sso-plan shows, read-only, both versions and what an up would change.
 # operator-disable and operator-enable retire, or bring back, the operator's local Vikunja account
 # `shepner` (asyla #1693; theOrg ticketing DEPLOY.md "Retiring the operator's local account", step 2);
-# operator-status is their read-only check.
+# operator-status is their read-only check. operator-delete (step 3) deletes that account for good,
+# with the empty projects it owns: undone only by a restore, which loses every ticket change since
+# the backup (README.md). It passes `--confirm` to Vikunja, so nothing is typed on the host: the
+# operator's approval of the exact command takes the place of the typed confirmation.
 # Data under /mnt/docker/Ticketing; backup = theOrg's one-shot backup image into
 # /mnt/docker/Ticketing/backup, then a mirror of that to /mnt/nas/data1/docker/Ticketing/mirror.
 # Start order and commands: theOrg ticketing DEPLOY.md (main 041215a, the #19 merge), "Start order".
@@ -530,6 +533,20 @@ VIKUNJA_CLI_DIR="/app/vikunja"
 # (user_identities). Never the subject, email or password hash: they are not selected.
 # "unreadable NAME" on a database or file error. Tables and columns of Vikunja v2.8.0
 # (pkg/user/user.go; theOrg ticketing_configure.py left-alone reads the same).
+# For operator-delete, more argv: a user id, then (read back only) six id bounds, one each for
+# users, projects, tasks, webhooks, api_tokens and task_assignees, then the ids of the projects the
+# user owned. Then, whatever the count of names, it also prints one line "rows<TAB>COUNT x6<TAB>BOUND
+# x6<TAB>THERE<TAB>LEFT": the rows of each table with an id up to its bound (by default the highest id
+# now), trashed ones included, how many users have that user id, and how many of those projects are
+# still there, whoever owns them now. Of webhooks, API tokens and task assignments only the other
+# users' are counted there; the user id's own are in one more line, "held<TAB>WEBHOOKS<TAB>TOKENS<TAB>
+# ASSIGNMENTS". Whose they are is the column Vikunja's delete goes by (v2.8.0 pkg/models/user_delete.go
+# relatedEntities): webhooks.created_by_id, api_tokens.owner_id, task_assignees.user_id (webhooks.go
+# L71, api_tokens.go L68, task_assignees.go L35). The bounds keep a ticket filed between two reads out
+# of the comparison: the ids are AUTOINCREMENT, so a new row is always above them. And one line for
+# each project the user id owns, trashed ones included: "project<TAB>ID<TAB>PARENT<TAB>tasks<TAB>child
+# projects<TAB>user shares<TAB>team shares<TAB>link shares<TAB>title" (a word of the title with an @ in
+# it is masked).
 ACCOUNT_READ='
 import os, shutil, sqlite3, sys, tempfile
 db = sys.argv[2] if len(sys.argv) > 2 else "/db/vikunja.db"
@@ -569,8 +586,37 @@ def read(c):
                     count("SELECT count(*) FROM users WHERE bot_owner_id = ?"),
                     count("SELECT count(*) FROM user_identities WHERE user_id = ?")]
             print("\t".join(str(v) for v in [uid, name, issuer or "-", status or 0] + held))
+        if len(sys.argv) > 5:
+            rows_and_projects(c, int(sys.argv[5]), [int(v) for v in sys.argv[6:12]], [int(v) for v in sys.argv[12:]])
     finally:
         c.close()
+
+def rows_and_projects(c, uid, bounds, owned):
+    tables = ("users", "projects", "tasks")
+    of_user = (("webhooks", "created_by_id"), ("api_tokens", "owner_id"), ("task_assignees", "user_id"))
+    if len(bounds) != 6:
+        bounds = [c.execute("SELECT coalesce(max(id), 0) FROM " + t).fetchone()[0]
+                  for t in tables + tuple(t for t, column in of_user)]
+    kept = [c.execute("SELECT count(*) FROM " + t + " WHERE id <= ?", (m,)).fetchone()[0]
+            for t, m in zip(tables, bounds)]
+    kept += [c.execute("SELECT count(*) FROM " + t + " WHERE id <= ? AND " + column + " IS NOT ?", (m, uid)).fetchone()[0]
+             for (t, column), m in zip(of_user, bounds[3:])]
+    there = c.execute("SELECT count(*) FROM users WHERE id = ?", (uid,)).fetchone()[0]
+    left = sum(c.execute("SELECT count(*) FROM projects WHERE id = ?", (p,)).fetchone()[0] for p in owned)
+    print("\t".join(str(v) for v in ["rows"] + kept + bounds + [there, left]))
+    own = [c.execute("SELECT count(*) FROM " + t + " WHERE " + column + " = ?", (uid,)).fetchone()[0] for t, column in of_user]
+    print("\t".join(str(v) for v in ["held"] + own))
+    for pid, parent, title in c.execute(
+            "SELECT id, coalesce(parent_project_id, 0), title FROM projects WHERE owner_id = ? ORDER BY id",
+            (uid,)).fetchall():
+        def count(table, column):
+            return c.execute("SELECT count(*) FROM " + table + " WHERE " + column + " = ?", (pid,)).fetchone()[0]
+        held = [count("tasks", "project_id"), count("projects", "parent_project_id"),
+                count("users_projects", "project_id"), count("team_projects", "project_id"),
+                count("link_shares", "project_id")]
+        words = "".join(ch if ch.isprintable() else " " for ch in title or "").split()
+        shown = " ".join("[address]" if "@" in w else w for w in words)
+        print("\t".join(str(v) for v in ["project", pid, parent] + held + [shown or "-"]))
 
 def main():
     wal = db + "-wal"
@@ -608,32 +654,48 @@ status_name() {
   esac
 }
 
+# Runs ACCOUNT_READ in the running vikunja container for OPERATOR_LOCAL_USER, with any more argv
+# given: its output in ACCT_OUT, the count of accounts with that name in ACCT_COUNT. Returns 1 with
+# an ERROR when there is no count.
+read_vikunja_accounts() {
+  ACCT_OUT="" ACCT_COUNT=""
+  if ! ACCT_OUT="$(run_compose exec -T vikunja python -c "$ACCOUNT_READ" "$OPERATOR_LOCAL_USER" "$@")"; then
+    echo "[ERROR] could not read Vikunja's users in the vikunja container (is vikunja running? \`ticketing.sh verify\`)" >&2
+    return 1
+  fi
+  ACCT_COUNT="${ACCT_OUT%%$'\n'*}"
+  case "$ACCT_COUNT" in
+    unreadable*) echo "[ERROR] reading Vikunja's users failed (${ACCT_COUNT#unreadable }); the read changed nothing" >&2; return 1 ;;
+    ''|*[!0-9]*) echo "[ERROR] the users read gave no count; the read changed nothing" >&2; return 1 ;;
+  esac
+}
+
 # Sets ACCT_ID, ACCT_NAME, ACCT_ISSUER, ACCT_STATUS and ACCT_HOLDS (owned projects, users_projects,
 # team_members, owned bots, linked identities) from ACCOUNT_READ in the running vikunja container,
 # and prints them as two [ACCOUNT] lines. Returns 1 with an ERROR unless exactly one account is named
 # OPERATOR_LOCAL_USER (case folded), with that exact name and issuer `local`.
 read_operator_account() {
-  local out first row extra v owned shares teams bots idents
+  read_vikunja_accounts || return 1
+  parse_operator_account
+}
+
+# read_operator_account's second half, on what read_vikunja_accounts last read.
+parse_operator_account() {
+  local row extra v owned shares teams bots idents
   ACCT_ID="" ACCT_NAME="" ACCT_ISSUER="" ACCT_STATUS="" ACCT_HOLDS="" ACCT_BOTS="" ACCT_IDENTITIES=""
-  if ! out="$(run_compose exec -T vikunja python -c "$ACCOUNT_READ" "$OPERATOR_LOCAL_USER")"; then
-    echo "[ERROR] could not read Vikunja's users in the vikunja container (is vikunja running? \`ticketing.sh verify\`)" >&2
-    return 1
-  fi
-  first="${out%%$'\n'*}"
-  case "$first" in
+  ACCT_OWNED="" ACCT_TEAMS=""
+  case "$ACCT_COUNT" in
     1) ;;
     0) echo "[ERROR] no Vikunja account named $OPERATOR_LOCAL_USER" >&2; return 1 ;;
-    unreadable*) echo "[ERROR] reading Vikunja's users failed (${first#unreadable }); nothing changed" >&2; return 1 ;;
-    ''|*[!0-9]*) echo "[ERROR] the users read gave no count; nothing changed" >&2; return 1 ;;
-    *) echo "[ERROR] $first Vikunja accounts are named $OPERATOR_LOCAL_USER (case folded), not one; nothing changed" >&2; return 1 ;;
+    *) echo "[ERROR] $ACCT_COUNT Vikunja accounts are named $OPERATOR_LOCAL_USER (case folded), not one; nothing changed" >&2; return 1 ;;
   esac
-  row="$(sed -n 2p <<< "$out")"
+  row="$(sed -n 2p <<< "$ACCT_OUT")"
   IFS=$'\t' read -r ACCT_ID ACCT_NAME ACCT_ISSUER ACCT_STATUS owned shares teams bots idents extra <<< "$row"
   for v in "$ACCT_ID" "$ACCT_STATUS" "$owned" "$shares" "$teams" "$bots" "$idents"; do
     case "$v" in ''|*[!0-9]*) echo "[ERROR] the users read gave an unexpected line; nothing changed" >&2; return 1 ;; esac
   done
   [ -z "${extra:-}" ] || { echo "[ERROR] the users read gave an unexpected line; nothing changed" >&2; return 1; }
-  ACCT_BOTS="$bots" ACCT_IDENTITIES="$idents"
+  ACCT_BOTS="$bots" ACCT_IDENTITIES="$idents" ACCT_OWNED="$owned" ACCT_TEAMS="$teams"
   ACCT_HOLDS="owned projects $owned, users_projects $shares, team_members $teams, owned bots $bots, linked identities $idents"
   echo "[ACCOUNT] user id $ACCT_ID, username $ACCT_NAME, issuer $ACCT_ISSUER, status $ACCT_STATUS ($(status_name "$ACCT_STATUS"))"
   echo "[ACCOUNT] holds: $ACCT_HOLDS"
@@ -722,6 +784,195 @@ do_operator_change() {
   echo "[INFO] $OPERATOR_LOCAL_USER (user id $ACCT_ID) is now $(status_name "$want") (status $want); what it holds is unchanged"
 }
 
+# Returns 1 unless `backup` left a good copy newer than 24 hours and that copy passes now. Nothing
+# new is recorded: theOrg's backup image writes backup/STATUS ("OK <UTC ISO time>") last, do_backup
+# then runs its `verify` and mirrors only a copy that passes, and the mirror's .backup-status says
+# whether that copy finished. Here: STATUS is OK and under 24 hours old, the mirror (what `restore`
+# reads) finished and holds the same STATUS, and theOrg's `verify` (STATUS, every sha256, SQLite
+# integrity, a scratch restore) passes again, with STATUS the same line after it (a backup that
+# started meanwhile swaps the copy). Prints where the copy is and when it was taken.
+BACKUP_MAX_AGE_S=86400
+require_fresh_backup() {
+  local file="$APP_ROOT/backup/STATUS" line taken at now age
+  line="$(head -1 "$file" 2>/dev/null)" || line=""
+  case "$line" in
+    "OK "*) taken="${line#OK }" ;;
+    *) echo "[ERROR] $file is not OK (no completed backup); nothing changed" >&2; return 1 ;;
+  esac
+  at="$(date -u -d "$taken" +%s 2>/dev/null)" || at=""
+  now="$(date +%s)" || now=""
+  case "$at" in ''|*[!0-9]*) echo "[ERROR] $file has no time that can be read; nothing changed" >&2; return 1 ;; esac
+  case "$now" in ''|*[!0-9]*) echo "[ERROR] could not read this host's clock; nothing changed" >&2; return 1 ;; esac
+  age=$((now - at))
+  if [ "$age" -lt 0 ] || [ "$age" -ge "$BACKUP_MAX_AGE_S" ]; then
+    echo "[ERROR] the backup in $APP_ROOT/backup was taken $taken, not within the last 24 hours; run \`ticketing.sh backup\` first; nothing changed" >&2
+    return 1
+  fi
+  case "$(head -1 "$BACKUP_DIR/.backup-status" 2>/dev/null)" in
+    OK*) ;;
+    *) echo "[ERROR] the mirror $BACKUP_DIR (what \`restore\` reads) is not complete; nothing changed" >&2; return 1 ;;
+  esac
+  if [ "$(head -1 "$BACKUP_DIR/STATUS" 2>/dev/null)" != "$line" ]; then
+    echo "[ERROR] the mirror $BACKUP_DIR (what \`restore\` reads) does not hold the copy taken $taken; nothing changed" >&2
+    return 1
+  fi
+  if ! run_compose --profile ops run --rm backup verify; then
+    echo "[ERROR] the backup in $APP_ROOT/backup does not pass theOrg's verify; nothing changed" >&2
+    return 1
+  fi
+  if [ "$(head -1 "$file" 2>/dev/null)" != "$line" ]; then
+    echo "[ERROR] $file changed during the check (a backup is running?); nothing changed" >&2
+    return 1
+  fi
+  echo "[BACKUP] $APP_ROOT/backup, mirrored to $BACKUP_DIR: taken $taken ($((age / 60)) min ago), verified now"
+}
+
+# Sets, from the "rows" and "held" lines of the last read_vikunja_accounts given a user id:
+# ROWS_USERS, ROWS_PROJECTS, ROWS_TASKS, and the other users' ROWS_WEBHOOKS, ROWS_TOKENS and
+# ROWS_ASSIGNS; ROWS_BOUNDS (six ids), ROWS_THERE and ROWS_LEFT; the user id's own HELD_WEBHOOKS,
+# HELD_TOKENS and HELD_ASSIGNS; and ROWS_TEXT, the six counts with their bounds in words.
+parse_rows() {
+  local row tag extra extra2 v b1 b2 b3 b4 b5 b6
+  ROWS_USERS="" ROWS_PROJECTS="" ROWS_TASKS="" ROWS_WEBHOOKS="" ROWS_TOKENS="" ROWS_ASSIGNS=""
+  ROWS_BOUNDS=() ROWS_THERE="" ROWS_LEFT="" ROWS_TEXT="" HELD_WEBHOOKS="" HELD_TOKENS="" HELD_ASSIGNS=""
+  row="$(grep $'^rows\t' <<< "$ACCT_OUT")" || row=""
+  IFS=$'\t' read -r tag ROWS_USERS ROWS_PROJECTS ROWS_TASKS ROWS_WEBHOOKS ROWS_TOKENS ROWS_ASSIGNS \
+    b1 b2 b3 b4 b5 b6 ROWS_THERE ROWS_LEFT extra <<< "$row"
+  row="$(grep $'^held\t' <<< "$ACCT_OUT")" || row=""
+  IFS=$'\t' read -r tag HELD_WEBHOOKS HELD_TOKENS HELD_ASSIGNS extra2 <<< "$row"
+  for v in "$ROWS_USERS" "$ROWS_PROJECTS" "$ROWS_TASKS" "$ROWS_WEBHOOKS" "$ROWS_TOKENS" "$ROWS_ASSIGNS" \
+    "$b1" "$b2" "$b3" "$b4" "$b5" "$b6" "$ROWS_THERE" "$ROWS_LEFT" "$HELD_WEBHOOKS" "$HELD_TOKENS" "$HELD_ASSIGNS"; do
+    case "$v" in ''|*[!0-9]*) echo "[ERROR] the users read gave no counts of users, projects, tasks, webhooks, API tokens and task assignments" >&2; return 1 ;; esac
+  done
+  [ -z "${extra:-}${extra2:-}" ] || { echo "[ERROR] the users read gave unexpected counts" >&2; return 1; }
+  ROWS_BOUNDS=("$b1" "$b2" "$b3" "$b4" "$b5" "$b6")
+  ROWS_TEXT="users $ROWS_USERS (ids up to $b1), projects $ROWS_PROJECTS (up to $b2), tasks $ROWS_TASKS (up to $b3)"
+  ROWS_TEXT="$ROWS_TEXT; other users' webhooks $ROWS_WEBHOOKS (up to $b4), API tokens $ROWS_TOKENS (up to $b5), task assignments $ROWS_ASSIGNS (up to $b6)"
+}
+
+# Prints each project OPERATOR_LOCAL_ID owns, puts their ids in OWNED_IDS, and returns 1 unless all
+# are empty: no task, no child project, no share. Vikunja v2.8.0 deletes an owned project with everything in it only when it has no
+# user or team share (pkg/models/user_delete.go L94-L138) and no parent (L183-L191: "deleted with
+# their parent"); one with a share or a parent would stay, owned by a user who is gone.
+check_owned_projects() {
+  local tag id parent tasks children users teams links title v seen=0 good=true
+  OWNED_IDS=()
+  while IFS=$'\t' read -r tag id parent tasks children users teams links title; do
+    [ "$tag" = project ] || continue
+    for v in "$id" "$parent" "$tasks" "$children" "$users" "$teams" "$links"; do
+      case "$v" in ''|*[!0-9]*) echo "[ERROR] the projects read gave an unexpected line; nothing changed" >&2; return 1 ;; esac
+    done
+    seen=$((seen + 1))
+    OWNED_IDS+=("$id")
+    echo "[PROJECT] id $id, title \"$title\", tasks $tasks (child projects $children, user shares $users, team shares $teams, link shares $links, parent $parent)"
+    if [ "$tasks" != 0 ] || [ "$children" != 0 ] || [ "$users" != 0 ] || [ "$teams" != 0 ] || [ "$links" != 0 ] || [ "$parent" != 0 ]; then
+      echo "[ERROR] project $id is not an empty, unshared, top-level project: move what it holds elsewhere and end its shares first; nothing changed" >&2
+      good=false
+    fi
+  done <<< "$ACCT_OUT"
+  if [ "$seen" != "$ACCT_OWNED" ]; then
+    echo "[ERROR] $OPERATOR_LOCAL_USER owns $ACCT_OWNED project(s) but $seen were read; nothing changed" >&2
+    return 1
+  fi
+  [ "$good" = true ]
+}
+
+# operator-delete: DEPLOY.md "Retiring the operator's local account", step 3. Not reversible but by
+# a restore (README.md). Production only, on the serving host, and only for the one local user
+# OPERATOR_LOCAL_USER with id OPERATOR_LOCAL_ID that operator-disable left disabled, with no owned
+# bot, linked identity, team, webhook, API token or task assignment (the delete would remove the last
+# three with it), owning only empty projects, and with a fresh verified backup. Already gone is a no-op. The account is read again after the backup check, right before the delete, and must
+# be as first read. The delete is by id: `vikunja user delete ID --now --confirm` (v2.8.0
+# pkg/cmd/user.go L422-L489): without --now it deletes nothing and only asks the user by mail,
+# without --confirm it waits for a typed answer. Its output is passed on with anything like an email
+# address masked. Then the read back, counting only rows that existed before: fails unless the id and
+# the name are gone, users fell by one, projects by the number owned with none of those owned left,
+# and tasks and the other users' webhooks, API tokens and task assignments by none. No row with an id
+# up to the bounds can be new, so that is every other one of them still there. What it compares with
+# is printed before the delete, for a delete or read back that fails: a rerun then finds the account
+# gone and compares nothing.
+do_operator_delete() {
+  local read_args=(/db/vikunja.db /dev/shm /proc/self/mounts "$OPERATOR_LOCAL_ID")
+  local first owned users projects tasks webhooks tokens assigns bounds good=true
+  local rerun="a rerun proves only that the account is gone, not that nothing else was lost: compare with the [INFO] before: lines printed above"
+  if is_replica; then
+    echo "[ERROR] operator-delete deletes production's Vikunja account; never on a replica" >&2
+    return 1
+  fi
+  require_serving_host "not deleting the account" "only the host that serves it holds the live Vikunja"
+  read_vikunja_accounts "${read_args[@]}" || return 1
+  parse_rows || return 1
+  if [ "$ACCT_COUNT" = 0 ]; then
+    if [ "$ROWS_THERE" != 0 ]; then
+      echo "[ERROR] no Vikunja account is named $OPERATOR_LOCAL_USER, but user id $OPERATOR_LOCAL_ID exists under another name; nothing changed" >&2
+      return 1
+    fi
+    echo "[INFO] $OPERATOR_LOCAL_USER (user id $OPERATOR_LOCAL_ID) is already gone; nothing to do"
+    return 0
+  fi
+  parse_operator_account || return 1
+  if [ "$ACCT_ID" != "$OPERATOR_LOCAL_ID" ]; then
+    echo "[ERROR] $OPERATOR_LOCAL_USER is user id $ACCT_ID, not $OPERATOR_LOCAL_ID (read 2026-12-07); nothing changed" >&2
+    return 1
+  fi
+  echo "[ACCOUNT] also holds: webhooks $HELD_WEBHOOKS, API tokens $HELD_TOKENS, task assignments $HELD_ASSIGNS"
+  if [ "$ACCT_STATUS" != 2 ]; then
+    echo "[ERROR] status $ACCT_STATUS ($(status_name "$ACCT_STATUS")): operator-delete deletes a disabled account only (operator-disable first); nothing changed" >&2
+    return 1
+  fi
+  if [ "$ACCT_BOTS" != 0 ] || [ "$ACCT_IDENTITIES" != 0 ] || [ "$ACCT_TEAMS" != 0 ]; then
+    echo "[ERROR] owned bots $ACCT_BOTS, linked identities $ACCT_IDENTITIES, team_members $ACCT_TEAMS: all must be 0 before a delete; nothing changed" >&2
+    return 1
+  fi
+  if [ "$HELD_WEBHOOKS" != 0 ] || [ "$HELD_TOKENS" != 0 ] || [ "$HELD_ASSIGNS" != 0 ]; then
+    echo "[ERROR] webhooks $HELD_WEBHOOKS, API tokens $HELD_TOKENS, task assignments $HELD_ASSIGNS: all must be 0 before a delete, which would remove them; nothing changed" >&2
+    return 1
+  fi
+  check_owned_projects || return 1
+  require_fresh_backup || return 1
+
+  first="$(grep -v $'^rows\t' <<< "$ACCT_OUT")"
+  read_vikunja_accounts "${read_args[@]}" || return 1
+  parse_rows || return 1
+  if [ "$(grep -v $'^rows\t' <<< "$ACCT_OUT")" != "$first" ]; then
+    echo "[ERROR] $OPERATOR_LOCAL_USER or a project it owns changed during the checks; nothing changed here, run it again" >&2
+    return 1
+  fi
+  owned="$ACCT_OWNED" users="$ROWS_USERS" projects="$ROWS_PROJECTS" tasks="$ROWS_TASKS" bounds=("${ROWS_BOUNDS[@]}")
+  webhooks="$ROWS_WEBHOOKS" tokens="$ROWS_TOKENS" assigns="$ROWS_ASSIGNS"
+  echo "[INFO] before: $ROWS_TEXT"
+  echo "[INFO] before: ids of the $owned project(s) $OPERATOR_LOCAL_USER owns, to be gone after: ${OWNED_IDS[*]-}"
+  echo "[INFO] $VIKUNJA_CLI user delete $OPERATOR_LOCAL_ID --now --confirm"
+  if ! run_compose exec -T -w "$VIKUNJA_CLI_DIR" vikunja "$VIKUNJA_CLI" user delete "$OPERATOR_LOCAL_ID" --now --confirm 2>&1 \
+    | sed -E 's/[^[:space:]]+@[^[:space:]]+/[address]/g'; then
+    echo "[ERROR] vikunja user delete $OPERATOR_LOCAL_ID failed; run operator-delete again to see whether the account is still there" >&2
+    echo "[ERROR] if it is gone, $rerun" >&2
+    return 1
+  fi
+
+  if ! read_vikunja_accounts "${read_args[@]}" "${bounds[@]}" ${OWNED_IDS[@]+"${OWNED_IDS[@]}"} || ! parse_rows; then
+    echo "[ERROR] the delete ran but could not be read back; run operator-delete again (it says when the account is gone) and \`ticketing.sh verify\`" >&2
+    echo "[ERROR] $rerun" >&2
+    return 1
+  fi
+  echo "[INFO] after: $ROWS_TEXT"
+  [ "$ROWS_THERE" = 0 ] || { echo "[ERROR] user id $OPERATOR_LOCAL_ID is still there after the delete" >&2; good=false; }
+  [ "$ACCT_COUNT" = 0 ] || { echo "[ERROR] $ACCT_COUNT account(s) named $OPERATOR_LOCAL_USER after the delete, not 0" >&2; good=false; }
+  [ "$ROWS_USERS" = $((users - 1)) ] || { echo "[ERROR] users went from $users to $ROWS_USERS, not down by 1" >&2; good=false; }
+  [ "$ROWS_PROJECTS" = $((projects - owned)) ] || { echo "[ERROR] projects went from $projects to $ROWS_PROJECTS, not down by the $owned it owned" >&2; good=false; }
+  [ "$ROWS_LEFT" = 0 ] || { echo "[ERROR] $ROWS_LEFT of the $owned project(s) it owned are still there (${OWNED_IDS[*]-})" >&2; good=false; }
+  [ "$ROWS_TASKS" = "$tasks" ] || { echo "[ERROR] tasks went from $tasks to $ROWS_TASKS, not unchanged" >&2; good=false; }
+  [ "$ROWS_WEBHOOKS" = "$webhooks" ] || { echo "[ERROR] other users' webhooks went from $webhooks to $ROWS_WEBHOOKS, not unchanged" >&2; good=false; }
+  [ "$ROWS_TOKENS" = "$tokens" ] || { echo "[ERROR] other users' API tokens went from $tokens to $ROWS_TOKENS, not unchanged" >&2; good=false; }
+  [ "$ROWS_ASSIGNS" = "$assigns" ] || { echo "[ERROR] other users' task assignments went from $assigns to $ROWS_ASSIGNS, not unchanged" >&2; good=false; }
+  if [ "$good" != true ]; then
+    echo "[ERROR] the read back after the delete is not as expected; $rerun" >&2
+    echo "[ERROR] find out what went before restoring: a restore loses every change made since the backup. If one is needed, do it before the next backup replaces the copy (README.md, the operator-delete restore)" >&2
+    return 1
+  fi
+  echo "[INFO] $OPERATOR_LOCAL_USER (user id $OPERATOR_LOCAL_ID) is deleted, with the $owned project(s) it owned. Compared before and after: the counts of users, projects, tasks, and other users' webhooks, API tokens and task assignments; none of them went but the account and its project(s)"
+}
+
 run_cmd() {
   local cmd="$1"
   case "$cmd" in
@@ -779,6 +1030,9 @@ run_cmd() {
     operator-enable)
       do_operator_change enable
       ;;
+    operator-delete)
+      do_operator_delete
+      ;;
     *)
       return 1
       ;;
@@ -820,6 +1074,15 @@ usage() {
   echo "  operator-enable  - The reverse (--enable): the same host, account and id checks; re-enables a disabled" >&2
   echo "              account only (already active: nothing to do); reads it back: fails unless still user id" >&2
   echo "              $OPERATOR_LOCAL_ID, active, and what it holds is unchanged" >&2
+  echo "  operator-delete  - CANNOT BE UNDONE but by a restore that loses every ticket change since the backup" >&2
+  echo "              (README.md): delete $OPERATOR_LOCAL_USER, its shares and the empty projects it owns (vikunja user" >&2
+  echo "              delete ID --now --confirm; DEPLOY.md, step 3). --confirm skips Vikunja's typed question: the" >&2
+  echo "              operator's approval of this exact command replaces it." >&2
+  echo "              Same host, account and id checks; refused unless it is disabled, has no owned bot, linked" >&2
+  echo "              identity, team, webhook, API token or task assignment, owns only empty, unshared projects (each" >&2
+  echo "              is printed), and \`backup\` left a copy under 24 h old that passes verify now. Already gone:" >&2
+  echo "              nothing to do. Reads back: fails unless the account and its projects are gone and every other" >&2
+  echo "              user, project, task, webhook, API token and task assignment is there" >&2
   echo "  logs      - Follow logs (optionally for one service)" >&2
 }
 

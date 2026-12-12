@@ -81,6 +81,61 @@ theOrg's own `deploy.yml` does not target d06.
     check after the step, done by hand.
   - `... operator-enable`: the reverse (`--enable`), on a disabled account only, with the same
     read-back (user id 27, status 0, holdings unchanged).
+  - `... operator-delete` (DEPLOY.md step 3): deletes the account for good. **It cannot be undone**
+    but by the restore below. It runs `vikunja user delete 27 --now --confirm`, by id only.
+    `--confirm` skips Vikunja's typed question, as `app_switch.sh` has no terminal: the operator's
+    approval of this exact command replaces the typed confirmation.
+    - It removes (Vikunja v2.8.0 [`user_delete.go`](https://github.com/go-vikunja/vikunja/blob/v2.8.0/pkg/models/user_delete.go#L197-L240)):
+      the user, the projects it owns with all in them, and its shares, assignments, subscriptions,
+      reactions, favourites, saved filters, API tokens, webhooks and sessions. A user whose default
+      project was one of those then has none. Tasks, comments and attachments it made in other
+      people's projects stay, but then show no creator or author (inference from the source: the row
+      they name is gone).
+    - It is refused on a replica and unless `vikunja.asyla.org` resolves to this host; unless the
+      account is the one local `shepner`, id 27, status 2 (disabled), with no owned bot, linked
+      identity, team, webhook, API token or task assignment (the last three are printed as `also
+      holds`); unless every project it owns has 0 tasks, 0 child projects, no parent and no
+      user, team or link share (each one's id, title and task count is printed first); and unless
+      there is a verified backup under 24 hours old. That is: `backup/STATUS` is `OK` with that time,
+      the NAS mirror finished and holds the same copy, and theOrg's `verify` passes again now. Its
+      path and time are printed. The account is read again just before the delete and must not have
+      changed.
+    - It then reads back, and fails unless id 27, the name and every project it owned are gone and
+      every other user, project and task from before, and every other user's webhook, API token and
+      task assignment, is still there. Already gone: it says so, exit 0.
+    - Keep its output. The `[INFO] before:` lines are what the read back compares with: each count
+      with the highest id it covers, and the ids of the owned projects. When the delete or the read
+      back fails, a rerun proves only that the account is gone, not that nothing else was lost:
+      compare with those lines.
+    - Do not start it near the nightly backup (03:45 Chicago): no lock is taken against a backup.
+    - Take a backup right before it, so that a restore loses little. From `~/local/asyla`:
+      `python3 tools/host_maintenance_run.py --task backup --hosts d06 --apps ticketing` (`backup` is
+      not in `switch_env`).
+  - To undo operator-delete, restore the last backup in place. **This in-place use is untested**:
+    `restore` was written for a rebuilt host, and it refuses a `db/` that is not empty, hence the
+    first `mv`. `backup/files` has a root-only `.tmp` that rsync would probably fail on (inference
+    from its modes), hence the second. **It loses every ticket, comment and other change made since
+    that backup**, and Vikunja is down meanwhile, so first find out what went. Do it before the next
+    nightly backup (03:45 Chicago), which replaces `backup/` and the mirror with the state after the
+    delete; later, only a NAS snapshot has the account. Do not start it near 03:45 either: no lock is
+    taken against a backup. On d06:
+
+    ```sh
+    ~/scripts/d06/apps/ticketing/ticketing.sh down
+    mv /mnt/docker/Ticketing/db /mnt/docker/Ticketing/db.replaced
+    mv /mnt/docker/Ticketing/backup /mnt/docker/Ticketing/backup.replaced
+    ~/scripts/d06/apps/ticketing/ticketing.sh restore
+    ```
+
+    `restore` copies the mirror to `backup/` and verifies it first. If that verify fails, the
+    fallback is `backup.replaced`, the copy operator-delete verified: move the failed `backup/` away,
+    move `backup.replaced` back to `backup`, create an empty `backup/SEED` (then `restore` takes that
+    copy as it stands and does not read the mirror) and run `restore` again. Also untested.
+
+    Then start it from the workstation by the normal deploy, `scripts/build_host.py d06 build --only
+    apps --app ticketing --apply`, under `credentials.py exec` with `THEORG_REGISTRY_PULL_TOKEN` and
+    the three `TICKETING_*_DEX_CLIENT_SECRET` names. Keep the two `.replaced` folders until the
+    result is checked.
 - Images: pulled with the `theorg-registry` read:package token, which the workstation hands over
   at use (build_host.py `pull_token_env`, as `TICKETING_REGISTRY_PULL_TOKEN`); see `ticketing.sh`.
 - Data: `/mnt/docker/Ticketing/{db,mcp-data,backup,vector}`. `db` is the system of record.
