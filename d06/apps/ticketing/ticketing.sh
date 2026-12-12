@@ -14,7 +14,10 @@
 # only a replica); sso-plan shows, read-only, both versions and what an up would change.
 # operator-disable and operator-enable retire, or bring back, the operator's local Vikunja account
 # `shepner` (asyla #1693; theOrg ticketing DEPLOY.md "Retiring the operator's local account", step 2);
-# operator-status is their read-only check.
+# operator-status is their read-only check. operator-delete (step 3) deletes that account for good,
+# with the empty projects it owns: undone only by a restore, which loses every ticket change since
+# the backup (README.md). It passes `--confirm` to Vikunja, so nothing is typed on the host: the
+# operator's approval of the exact command takes the place of the typed confirmation.
 # Data under /mnt/docker/Ticketing; backup = theOrg's one-shot backup image into
 # /mnt/docker/Ticketing/backup, then a mirror of that to /mnt/nas/data1/docker/Ticketing/mirror.
 # Start order and commands: theOrg ticketing DEPLOY.md (main 041215a, the #19 merge), "Start order".
@@ -530,14 +533,15 @@ VIKUNJA_CLI_DIR="/app/vikunja"
 # (user_identities). Never the subject, email or password hash: they are not selected.
 # "unreadable NAME" on a database or file error. Tables and columns of Vikunja v2.8.0
 # (pkg/user/user.go; theOrg ticketing_configure.py left-alone reads the same).
-# For operator-delete, four more argv: a user id, then (read back only) three id bounds, one each for
-# users, projects and tasks. Then, whatever the count of names, it also prints one line
-# "rows<TAB>USERS<TAB>PROJECTS<TAB>TASKS<TAB>BOUND x3<TAB>THERE": the rows of each table with an id
-# up to its bound (by default the highest id now), trashed ones included, and how many users have that
-# user id. The bounds keep a ticket filed between two reads out of the comparison: the ids are
+# For operator-delete, more argv: a user id, then (read back only) three id bounds, one each for
+# users, projects and tasks, then the ids of the projects the user owned. Then, whatever the count of
+# names, it also prints one line "rows<TAB>USERS<TAB>PROJECTS<TAB>TASKS<TAB>BOUND x3<TAB>THERE<TAB>LEFT":
+# the rows of each table with an id up to its bound (by default the highest id now), trashed ones
+# included, how many users have that user id, and how many of those projects are still there, whoever
+# owns them now. The bounds keep a ticket filed between two reads out of the comparison: the ids are
 # AUTOINCREMENT, so a new row is always above them. And one line for each project the user id owns,
 # trashed ones included: "project<TAB>ID<TAB>PARENT<TAB>tasks<TAB>child projects<TAB>user shares<TAB>team
-# shares<TAB>link shares<TAB>title".
+# shares<TAB>link shares<TAB>title" (a word of the title with an @ in it is masked).
 ACCOUNT_READ='
 import os, shutil, sqlite3, sys, tempfile
 db = sys.argv[2] if len(sys.argv) > 2 else "/db/vikunja.db"
@@ -578,18 +582,19 @@ def read(c):
                     count("SELECT count(*) FROM user_identities WHERE user_id = ?")]
             print("\t".join(str(v) for v in [uid, name, issuer or "-", status or 0] + held))
         if len(sys.argv) > 5:
-            rows_and_projects(c, int(sys.argv[5]), [int(v) for v in sys.argv[6:9]])
+            rows_and_projects(c, int(sys.argv[5]), [int(v) for v in sys.argv[6:9]], [int(v) for v in sys.argv[9:]])
     finally:
         c.close()
 
-def rows_and_projects(c, uid, bounds):
+def rows_and_projects(c, uid, bounds, owned):
     tables = ("users", "projects", "tasks")
     if len(bounds) != 3:
         bounds = [c.execute("SELECT coalesce(max(id), 0) FROM " + t).fetchone()[0] for t in tables]
     kept = [c.execute("SELECT count(*) FROM " + t + " WHERE id <= ?", (m,)).fetchone()[0]
             for t, m in zip(tables, bounds)]
     there = c.execute("SELECT count(*) FROM users WHERE id = ?", (uid,)).fetchone()[0]
-    print("\t".join(str(v) for v in ["rows"] + kept + bounds + [there]))
+    left = sum(c.execute("SELECT count(*) FROM projects WHERE id = ?", (p,)).fetchone()[0] for p in owned)
+    print("\t".join(str(v) for v in ["rows"] + kept + bounds + [there, left]))
     for pid, parent, title in c.execute(
             "SELECT id, coalesce(parent_project_id, 0), title FROM projects WHERE owner_id = ? ORDER BY id",
             (uid,)).fetchall():
@@ -598,7 +603,8 @@ def rows_and_projects(c, uid, bounds):
         held = [count("tasks", "project_id"), count("projects", "parent_project_id"),
                 count("users_projects", "project_id"), count("team_projects", "project_id"),
                 count("link_shares", "project_id")]
-        shown = " ".join("".join(ch if ch.isprintable() else " " for ch in title or "").split())
+        words = "".join(ch if ch.isprintable() else " " for ch in title or "").split()
+        shown = " ".join("[address]" if "@" in w else w for w in words)
         print("\t".join(str(v) for v in ["project", pid, parent] + held + [shown or "-"]))
 
 def main():
@@ -648,8 +654,8 @@ read_vikunja_accounts() {
   fi
   ACCT_COUNT="${ACCT_OUT%%$'\n'*}"
   case "$ACCT_COUNT" in
-    unreadable*) echo "[ERROR] reading Vikunja's users failed (${ACCT_COUNT#unreadable }); nothing changed" >&2; return 1 ;;
-    ''|*[!0-9]*) echo "[ERROR] the users read gave no count; nothing changed" >&2; return 1 ;;
+    unreadable*) echo "[ERROR] reading Vikunja's users failed (${ACCT_COUNT#unreadable }); the read changed nothing" >&2; return 1 ;;
+    ''|*[!0-9]*) echo "[ERROR] the users read gave no count; the read changed nothing" >&2; return 1 ;;
   esac
 }
 
@@ -810,35 +816,37 @@ require_fresh_backup() {
   echo "[BACKUP] $APP_ROOT/backup, mirrored to $BACKUP_DIR: taken $taken ($((age / 60)) min ago), verified now"
 }
 
-# Sets ROWS_USERS, ROWS_PROJECTS, ROWS_TASKS, ROWS_BOUNDS (three ids) and ROWS_THERE from the "rows"
-# line of the last read_vikunja_accounts given a user id.
+# Sets ROWS_USERS, ROWS_PROJECTS, ROWS_TASKS, ROWS_BOUNDS (three ids), ROWS_THERE and ROWS_LEFT from
+# the "rows" line of the last read_vikunja_accounts given a user id.
 parse_rows() {
   local row tag extra v b1 b2 b3
-  ROWS_USERS="" ROWS_PROJECTS="" ROWS_TASKS="" ROWS_BOUNDS=() ROWS_THERE=""
+  ROWS_USERS="" ROWS_PROJECTS="" ROWS_TASKS="" ROWS_BOUNDS=() ROWS_THERE="" ROWS_LEFT=""
   row="$(grep $'^rows\t' <<< "$ACCT_OUT")" || row=""
-  IFS=$'\t' read -r tag ROWS_USERS ROWS_PROJECTS ROWS_TASKS b1 b2 b3 ROWS_THERE extra <<< "$row"
-  for v in "$ROWS_USERS" "$ROWS_PROJECTS" "$ROWS_TASKS" "$b1" "$b2" "$b3" "$ROWS_THERE"; do
+  IFS=$'\t' read -r tag ROWS_USERS ROWS_PROJECTS ROWS_TASKS b1 b2 b3 ROWS_THERE ROWS_LEFT extra <<< "$row"
+  for v in "$ROWS_USERS" "$ROWS_PROJECTS" "$ROWS_TASKS" "$b1" "$b2" "$b3" "$ROWS_THERE" "$ROWS_LEFT"; do
     case "$v" in ''|*[!0-9]*) echo "[ERROR] the users read gave no counts of users, projects and tasks" >&2; return 1 ;; esac
   done
   [ -z "${extra:-}" ] || { echo "[ERROR] the users read gave unexpected counts" >&2; return 1; }
   ROWS_BOUNDS=("$b1" "$b2" "$b3")
 }
 
-# Prints each project OPERATOR_LOCAL_ID owns and returns 1 unless all are empty: no task, no child
-# project, no share. Vikunja v2.8.0 deletes an owned project with everything in it only when it has no
+# Prints each project OPERATOR_LOCAL_ID owns, puts their ids in OWNED_IDS, and returns 1 unless all
+# are empty: no task, no child project, no share. Vikunja v2.8.0 deletes an owned project with everything in it only when it has no
 # user or team share (pkg/models/user_delete.go L94-L138) and no parent (L183-L191: "deleted with
 # their parent"); one with a share or a parent would stay, owned by a user who is gone.
 check_owned_projects() {
   local tag id parent tasks children users teams links title v seen=0 good=true
+  OWNED_IDS=()
   while IFS=$'\t' read -r tag id parent tasks children users teams links title; do
     [ "$tag" = project ] || continue
     for v in "$id" "$parent" "$tasks" "$children" "$users" "$teams" "$links"; do
       case "$v" in ''|*[!0-9]*) echo "[ERROR] the projects read gave an unexpected line; nothing changed" >&2; return 1 ;; esac
     done
     seen=$((seen + 1))
+    OWNED_IDS+=("$id")
     echo "[PROJECT] id $id, title \"$title\", tasks $tasks (child projects $children, user shares $users, team shares $teams, link shares $links, parent $parent)"
     if [ "$tasks" != 0 ] || [ "$children" != 0 ] || [ "$users" != 0 ] || [ "$teams" != 0 ] || [ "$links" != 0 ] || [ "$parent" != 0 ]; then
-      echo "[ERROR] project $id is not an empty, unshared, top-level project: move or share out what it holds first; nothing changed" >&2
+      echo "[ERROR] project $id is not an empty, unshared, top-level project: move what it holds elsewhere and end its shares first; nothing changed" >&2
       good=false
     fi
   done <<< "$ACCT_OUT"
@@ -858,7 +866,9 @@ check_owned_projects() {
 # pkg/cmd/user.go L422-L489): without --now it deletes nothing and only asks the user by mail,
 # without --confirm it waits for a typed answer. Its output is passed on with anything like an email
 # address masked. Then the read back, counting only rows that existed before: fails unless the id and
-# the name are gone, users fell by one, projects by the number owned, and tasks by none.
+# the name are gone, users fell by one, projects by the number owned with none of those owned left,
+# and tasks by none. No row with an id up to the bounds can be new, so that is every other user,
+# project and task still there.
 do_operator_delete() {
   local read_args=(/db/vikunja.db /dev/shm /proc/self/mounts "$OPERATOR_LOCAL_ID")
   local first owned users projects tasks bounds good=true
@@ -909,7 +919,7 @@ do_operator_delete() {
     return 1
   fi
 
-  if ! read_vikunja_accounts "${read_args[@]}" "${bounds[@]}" || ! parse_rows; then
+  if ! read_vikunja_accounts "${read_args[@]}" "${bounds[@]}" ${OWNED_IDS[@]+"${OWNED_IDS[@]}"} || ! parse_rows; then
     echo "[ERROR] the delete ran but could not be read back; run operator-delete again (it says when the account is gone) and \`ticketing.sh verify\`" >&2
     return 1
   fi
@@ -918,6 +928,7 @@ do_operator_delete() {
   [ "$ACCT_COUNT" = 0 ] || { echo "[ERROR] $ACCT_COUNT account(s) named $OPERATOR_LOCAL_USER after the delete, not 0" >&2; good=false; }
   [ "$ROWS_USERS" = $((users - 1)) ] || { echo "[ERROR] users went from $users to $ROWS_USERS, not down by 1" >&2; good=false; }
   [ "$ROWS_PROJECTS" = $((projects - owned)) ] || { echo "[ERROR] projects went from $projects to $ROWS_PROJECTS, not down by the $owned it owned" >&2; good=false; }
+  [ "$ROWS_LEFT" = 0 ] || { echo "[ERROR] $ROWS_LEFT of the $owned project(s) it owned are still there (${OWNED_IDS[*]-})" >&2; good=false; }
   [ "$ROWS_TASKS" = "$tasks" ] || { echo "[ERROR] tasks went from $tasks to $ROWS_TASKS, not unchanged" >&2; good=false; }
   if [ "$good" != true ]; then
     echo "[ERROR] the read back after the delete is not as expected: before anything else, and before the next backup replaces the copy, see README.md, the operator-delete restore" >&2
@@ -1028,11 +1039,13 @@ usage() {
   echo "              account only (already active: nothing to do); reads it back: fails unless still user id" >&2
   echo "              $OPERATOR_LOCAL_ID, active, and what it holds is unchanged" >&2
   echo "  operator-delete  - CANNOT BE UNDONE but by a restore that loses every ticket change since the backup" >&2
-  echo "              (README.md): delete $OPERATOR_LOCAL_USER (vikunja user delete ID --now --confirm; DEPLOY.md, step 3)." >&2
+  echo "              (README.md): delete $OPERATOR_LOCAL_USER, its shares and the empty projects it owns (vikunja user" >&2
+  echo "              delete ID --now --confirm; DEPLOY.md, step 3). --confirm skips Vikunja's typed question: the" >&2
+  echo "              operator's approval of this exact command replaces it." >&2
   echo "              Same host, account and id checks; refused unless it is disabled, has no owned bot, linked" >&2
   echo "              identity or team, owns only empty, unshared projects (each is printed), and \`backup\` left a" >&2
   echo "              copy under 24 h old that passes verify now. Already gone: nothing to do. Reads back: fails" >&2
-  echo "              unless the account is gone, users fell by 1, projects by those it owned, and no task went" >&2
+  echo "              unless the account and its projects are gone and every other user, project and task is there" >&2
   echo "  logs      - Follow logs (optionally for one service)" >&2
 }
 
