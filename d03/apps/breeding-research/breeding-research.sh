@@ -1,5 +1,5 @@
 #!/bin/bash
-# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore [FILE]|dbcheck [FILE]|dbmigrate|dbstatus|dbload]
+# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore [FILE]|dbcheck [FILE]|dbmigrate|dbstatus|dbload|dbreadonly]
 # Image: gitea.asyla.org/personal/breeding-research:latest (its CI publishes it from main and
 # rebuilds it weekly). up and restart pull it only when it is not on this host, so a running app
 # never moves to a new image by itself (host-maintenance's rollback re-tags the old image, then runs
@@ -9,6 +9,7 @@
 # build_host.py over SSH stdin), else the running container's own (pg_password); up, restart,
 # rebuild and refresh refuse without one. backup pg_dumps it into pgdump/ (the live pg-data/ never
 # goes into the mirror); dbrestore loads a dump, dbcheck restore-tests one in a throwaway container.
+# dbreadonly makes the read-only login a desktop client uses (dbclient_from_workstation.sh).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,6 +56,7 @@ PG_SERVICE="postgres"
 PG_CONTAINER="breeding-research-postgres"
 PG_DB="breeding_research"
 PG_USER="breeding_research"
+PG_RO_USER="breeding_research_ro"
 PG_DATA="$APP_ROOT/pg-data"
 PG_DUMP_DIR="$APP_ROOT/pgdump"
 PG_DUMP="$PG_DUMP_DIR/$PG_DB.dump"
@@ -190,6 +192,9 @@ pg_dump_readable() {
 # snapshot; local socket, no password) into pgdump/breeding_research.dump.partial (owner-only),
 # checked with pg_restore --list, then moved into place. One dump is kept: the NAS's ZFS snapshots of
 # the mirror hold its history. A failure removes the .partial and leaves the last good dump.
+# --no-acl: pg_dump does not carry roles, and a GRANT to one the target lacks (PG_RO_USER on a
+# rebuilt host or in dbcheck's container) would fail pg_restore --exit-on-error. dbreadonly makes
+# the only grants there are. dbrestore and dbcheck pass --no-acl too, for a dump made without it.
 do_pg_dump() {
   local part="$PG_DUMP.partial"
   if ! pg_running; then
@@ -198,7 +203,7 @@ do_pg_dump() {
   fi
   (umask 077 && mkdir -p "$PG_DUMP_DIR") || return 1
   rm -f "$part"
-  if ! (umask 077 && run_compose exec -T "$PG_SERVICE" pg_dump -U "$PG_USER" -d "$PG_DB" -Fc </dev/null >"$part"); then
+  if ! (umask 077 && run_compose exec -T "$PG_SERVICE" pg_dump -U "$PG_USER" -d "$PG_DB" -Fc --no-acl </dev/null >"$part"); then
     rm -f "$part"
     echo "[ERROR] pg_dump of $PG_DB failed; $PG_DUMP is the last good one" >&2
     return 1
@@ -229,7 +234,9 @@ do_backup() {
 # error (pg_restore --single-transaction --exit-on-error): a failed restore changes nothing.
 # Refused while the database has a user table, unless RESTORE_FORCE=1, which replaces them (--clean
 # --if-exists; the NAS snapshots keep older dumps). The app is stopped meanwhile and started again
-# if it was running. Needs no password (local socket).
+# if it was running. Needs no password (local socket). PG_RO_USER's access needs nothing afterwards
+# in the same cluster (its default privileges cover the tables pg_restore creates); a new cluster has
+# no such role until dbreadonly runs again, and dbrestore says so.
 do_dbrestore() {
   local file="${1:-$PG_DUMP}" n app_id rc=0 clean=()
   if [ ! -s "$file" ]; then
@@ -252,7 +259,7 @@ do_dbrestore() {
   app_id="$(run_compose ps -q --status running breeding-research 2>/dev/null </dev/null)" || app_id=""
   if [ -n "$app_id" ]; then run_compose stop breeding-research </dev/null || return 1; fi
   echo "[INFO] dbrestore: $file -> $PG_DB${clean[0]:+ (RESTORE_FORCE=1: replacing $n table(s))}"
-  run_compose exec -T "$PG_SERVICE" pg_restore -U "$PG_USER" -d "$PG_DB" --single-transaction --exit-on-error \
+  run_compose exec -T "$PG_SERVICE" pg_restore -U "$PG_USER" -d "$PG_DB" --no-acl --single-transaction --exit-on-error \
     ${clean[@]+"${clean[@]}"} <"$file" || rc=$?
   if [ -n "$app_id" ]; then run_compose start breeding-research </dev/null || rc=1; fi
   if [ "$rc" -ne 0 ]; then
@@ -260,6 +267,9 @@ do_dbrestore() {
     return 1
   fi
   echo "[INFO] dbrestore: done, $(pg_sql "SELECT count(*) FROM ($PG_TABLES_SQL) t") user table(s)"
+  if [ "$(pg_sql "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname = '$PG_RO_USER'")" = 0 ]; then
+    echo "[INFO] dbrestore: no $PG_RO_USER role here (a dump carries none): a desktop client needs dbreadonly again (dbclient_from_workstation.sh setup)"
+  fi
 }
 
 # The expected table list and row counts, from the dump itself: pg_restore's SQL script has one
@@ -308,7 +318,7 @@ do_dbcheck() {
   done
   if ! docker exec "$name" pg_isready -q -h 127.0.0.1 -U "$PG_USER" -d "$PG_DB" </dev/null; then
     echo "[ERROR] dbcheck: $name was not ready in ${PG_WAIT_S}s" >&2; rc=1
-  elif ! docker exec -i "$name" pg_restore -U "$PG_USER" -d "$PG_DB" --single-transaction --exit-on-error <"$file"; then
+  elif ! docker exec -i "$name" pg_restore -U "$PG_USER" -d "$PG_DB" --no-acl --single-transaction --exit-on-error <"$file"; then
     echo "[ERROR] dbcheck: $file does not restore" >&2; rc=1
   elif ! want="$(docker exec -i "$name" pg_restore -f - <"$file" | dump_table_counts)"; then
     echo "[ERROR] dbcheck: could not read the tables and rows $file holds" >&2; rc=1
@@ -378,6 +388,89 @@ do_dbload() {
   run_compose exec -T -w /app "$APP_SERVICE" python scripts/pg_load.py --tar -
 }
 
+# dbreadonly: creates or updates PG_RO_USER, the read-only login for a desktop client (README.md,
+# Desktop client). Its password is one line on this script's stdin (dbclient_from_workstation.sh
+# setup sends it), then goes to psql on stdin by the printf builtin, as a psql variable: never argv,
+# a file or a log.
+# The session turns statement logging off first, since Postgres logs the text of a failed statement,
+# and VERBOSITY terse keeps psql from quoting it. Idempotent, in one transaction; a re-run sets the
+# password given and undoes any setting the role changed for itself (RESET ALL).
+# What keeps it read-only is its rights, not default_transaction_read_only (any session can turn
+# that off): SELECT on public's tables and views, now and (default privileges) as PG_USER creates
+# them, and nothing else. Three rights every role has by default are taken from PUBLIC, because
+# with them it could still write: temporary tables, CREATE in public, and making large objects. The
+# owner is a superuser, so the app is unaffected. Not pg_read_all_data, which would also let it read
+# pg_authid (the owner's password verifier).
+# idle_in_transaction_session_timeout: a client left in an open transaction would otherwise hold its
+# table locks and block dbmigrate and dbrestore.
+PG_RO_SQL="\\set VERBOSITY terse
+SET log_min_error_statement = 'panic';
+SET log_statement = 'none';
+SET log_min_duration_statement = -1;
+SET log_min_duration_sample = -1;
+SET log_transaction_sample_rate = 0;
+BEGIN;
+SELECT 'CREATE ROLE $PG_RO_USER' WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '$PG_RO_USER') \\gexec
+ALTER ROLE $PG_RO_USER WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 10 PASSWORD :'ro_login';
+ALTER ROLE $PG_RO_USER RESET ALL;
+ALTER ROLE $PG_RO_USER IN DATABASE $PG_DB RESET ALL;
+ALTER ROLE $PG_RO_USER SET default_transaction_read_only = on;
+ALTER ROLE $PG_RO_USER SET statement_timeout = '60s';
+ALTER ROLE $PG_RO_USER SET idle_in_transaction_session_timeout = '5min';
+REVOKE TEMPORARY ON DATABASE $PG_DB FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pg_catalog.lo_creat(integer), pg_catalog.lo_create(oid), pg_catalog.lo_from_bytea(oid, bytea) FROM PUBLIC;
+GRANT CONNECT ON DATABASE $PG_DB TO $PG_RO_USER;
+GRANT USAGE ON SCHEMA public TO $PG_RO_USER;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO $PG_RO_USER;
+ALTER DEFAULT PRIVILEGES FOR ROLE $PG_USER IN SCHEMA public GRANT SELECT ON TABLES TO $PG_RO_USER;
+COMMIT;
+"
+# Its effective rights, as Postgres sees them: "readable|relations|writable or creatable things".
+PG_RO_CHECK_SQL="WITH rel AS (
+  SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f'))
+SELECT (SELECT count(*) FROM rel WHERE has_table_privilege('$PG_RO_USER', oid, 'SELECT')),
+  (SELECT count(*) FROM rel),
+  (SELECT count(*) FROM rel WHERE has_table_privilege('$PG_RO_USER', oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'))
+  + (SELECT count(*) FROM pg_catalog.pg_namespace WHERE has_schema_privilege('$PG_RO_USER', oid, 'CREATE'))
+  + (SELECT count(*) FROM pg_catalog.pg_database WHERE datname = '$PG_DB' AND has_database_privilege('$PG_RO_USER', oid, 'CREATE, TEMPORARY'))
+  + (SELECT count(*) FROM pg_catalog.pg_auth_members WHERE member = '$PG_RO_USER'::regrole)"
+do_dbreadonly() {
+  local v="" got readable total extra
+  if [ -t 0 ]; then
+    echo "[ERROR] dbreadonly reads $PG_RO_USER's password on stdin (dbclient_from_workstation.sh setup sends it); stdin is a terminal" >&2
+    return 1
+  fi
+  IFS= read -r v || true
+  case "$v" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
+      echo "[ERROR] dbreadonly: the password on stdin has a character outside A-Za-z0-9._~-; nothing changed" >&2
+      return 1 ;;
+  esac
+  if [ "${#v}" -lt 24 ]; then
+    echo "[ERROR] dbreadonly: the password on stdin is missing or shorter than 24 characters; nothing changed" >&2
+    return 1
+  fi
+  if ! pg_running; then
+    echo "[ERROR] dbreadonly: $PG_CONTAINER is not running (start it: up)" >&2
+    return 1
+  fi
+  if ! printf "\\\\set ro_login '%s'\\n%s" "$v" "$PG_RO_SQL" \
+      | run_compose exec -T "$PG_SERVICE" psql -X -q -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" -f - >/dev/null; then
+    echo "[ERROR] dbreadonly: psql failed; the transaction rolled back, nothing changed" >&2
+    return 1
+  fi
+  v=""
+  got="$(pg_sql "$PG_RO_CHECK_SQL")" || return 1
+  IFS='|' read -r readable total extra <<<"$got"
+  if [ "$readable" != "$total" ] || [ "$extra" != 0 ]; then
+    echo "[ERROR] dbreadonly: $PG_RO_USER reads $readable of $total tables and views and has $extra right(s) beyond reading; do not use it until that is understood" >&2
+    return 1
+  fi
+  echo "[INFO] dbreadonly: $PG_RO_USER reads all $total tables and views of $PG_DB and can write none (password set, not printed)"
+}
+
 do_update() {
   if use_registry_pull; then
     echo "[INFO] Pulling $BREEDING_RESEARCH_IMAGE"
@@ -443,16 +536,19 @@ run_cmd() {
     dbmigrate) do_dbmigrate ;;
     dbstatus) do_dbstatus ;;
     dbload) do_dbload ;;
+    # The desktop client's read-only login; its password is on stdin.
+    dbreadonly) do_dbreadonly ;;
     logs) run_compose logs -f ;;
     *) echo "[ERROR] Unknown: $1" >&2; usage; return 2 ;;
   esac
 }
 
 usage() {
-  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload ..." >&2
+  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly ..." >&2
   echo "       $0 dbrestore FILE | dbcheck FILE   (a dump other than $PG_DUMP; RESTORE_FORCE=1 dbrestore replaces existing tables)" >&2
   echo "       $0 dbmigrate | dbstatus   (apply | list the app image's schema migrations)" >&2
   echo "       $0 dbload < EXPORT.tar    (load a tar of an export directory; dbload_from_workstation.sh EXPORT_DIR sends one)" >&2
+  echo "       $0 dbreadonly   (create or update $PG_RO_USER, password on stdin; dbclient_from_workstation.sh setup sends it)" >&2
 }
 
 if [ $# -eq 0 ]; then

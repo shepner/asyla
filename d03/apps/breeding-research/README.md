@@ -35,7 +35,8 @@ or `BREEDING_RESEARCH_SRC` (a clone of the private repo needs a read credential 
 
 `breeding-research-postgres` (`postgres:16.16-bookworm`, pinned by digest in `compose.yml`) is the
 central breed database (personal breeding-research plan central-breed-db, phase 1): role and
-database `breeding_research`, data in `/mnt/docker/breeding-research/pg-data`, no host port. The app
+database `breeding_research`, data in `/mnt/docker/breeding-research/pg-data`, no host port (a desktop client uses a tunnel and a
+read-only login: below, Desktop client). The app
 reaches it on `breeding_research_net` through `DATABASE_URL`
 (`postgresql://breeding_research:<password>@breeding-research-postgres:5432/breeding_research`),
 which `breeding-research.sh` builds; compose gets both values by name only.
@@ -59,7 +60,8 @@ the new value and deploy.
   `pg_restore --list`, then moves it into place; then the usual mirror to
   `/mnt/nas/data1/docker/breeding-research/mirror`, without the live `pg-data/`. One dump is kept;
   the NAS's ZFS snapshots of the mirror hold the history. A failed dump leaves the last good one, in
-  `pgdump/` and in the mirror, and `backup` exits 1.
+  `pgdump/` and in the mirror, and `backup` exits 1. The dump is made and restored with `--no-acl`:
+  it carries no roles, and a grant to a role the target lacks fails `--exit-on-error`.
 - `dbrestore [FILE]` loads a dump (default `pgdump/breeding_research.dump`) into the running
   container in one transaction (`--single-transaction --exit-on-error`: a failure changes nothing).
   Refused while the database has a user table, unless `RESTORE_FORCE=1` (`--clean --if-exists`). The
@@ -71,6 +73,55 @@ the new value and deploy.
   `pg-data` empty with a dump present, starts postgres alone and runs `dbrestore` before the app
   starts, so the app never starts on an empty database. Deleting `pg-data` by hand does the same on
   the next `up`.
+
+### Desktop client (read-only)
+
+`dbclient_from_workstation.sh` (in this directory, run on the Mac) gives TablePlus or DBeaver
+read-only access through SSH, with no port opened on d03.
+
+Every time:
+
+1. Open the tunnel, and leave its window open (Ctrl-C closes it):
+   `~/local/asyla/projects/asyla-hosts/d03/apps/breeding-research/dbclient_from_workstation.sh`
+2. Connect the client to host `127.0.0.1`, port `15432`, user `breeding_research_ro`, database
+   `breeding_research`. The client's own SSH option stays off.
+
+The first time, put the password on the clipboard (nothing is printed), paste it into the client,
+then clear the clipboard with `pbcopy </dev/null`:
+
+```bash
+cd ~/local/asyla && python3 core/tools/credentials.py exec BREEDING_RESEARCH_RO_PASSWORD -- \
+  projects/asyla-hosts/d03/apps/breeding-research/dbclient_from_workstation.sh copy-password
+```
+
+While it is there, clipboard managers and Universal Clipboard can see it. TablePlus keeps a saved
+password in the macOS Keychain ([its docs](https://docs.tableplus.com/gui-tools/manage-connections)).
+In DBeaver leave "Save password" off, since credentials do not go in files (hub SEC-7) and where it
+keeps them has not been checked.
+
+- The tunnel goes to the container's address, read from d03 at each start. A recreated container
+  (the weekly `refresh`, `restart`) can get a new one: if the client stops connecting, close the
+  tunnel and start it again. A busy local port is refused; `tunnel 15433` uses another.
+- The login (`dbreadonly`): `SELECT` on every table and view in `public`, including those later
+  migrations create, and nothing else; at most 10 connections, 60 s per statement, 5 min idle in an
+  open transaction (which would otherwise block `dbmigrate`). Its sessions start read-only, but what
+  prevents writes is the missing rights, since any session can turn that setting off. The role can
+  change its own password and settings, as any Postgres role can; `setup` puts them back.
+- `setup` creates or updates the login, with the password from OpenBao on ssh's stdin. Run it once,
+  after a password change, and after Postgres starts on an empty `pg-data` (a rebuilt host):
+  `dbrestore` brings back the data but not the role, and says so. A `dbrestore` into the same
+  Postgres keeps the login working.
+
+```bash
+cd ~/local/asyla && python3 core/tools/credentials.py exec BREEDING_RESEARCH_RO_PASSWORD -- \
+  projects/asyla-hosts/d03/apps/breeding-research/dbclient_from_workstation.sh setup
+```
+
+To remove it, as the owner in `psql`: `DROP OWNED BY breeding_research_ro; DROP ROLE
+breeding_research_ro;` (it owns nothing, so this drops only its grants).
+
+Tests: `scripts/tests/test_breeding_research_dbclient_sh.sh` (offline) and
+`scripts/tests/test_breeding_research_readonly_pg.sh` (a throwaway Postgres; needs a running docker).
 
 ### Schema and data load (BigQuery export)
 

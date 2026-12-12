@@ -5,8 +5,9 @@
 # Postgres (the central breed DB; personal breeding-research plan central-breed-db, milestone 1):
 # data in /mnt/docker/breeding-research/pg-data, its pg_dump in pgdump/ (breeding-research.sh
 # backup; dbcheck restore-tests it). No host port: the app reaches it as
-# breeding-research-postgres:5432 on breeding_research_net, nothing else does. No password in a
-# file: breeding-research.sh sets POSTGRES_PASSWORD and DATABASE_URL in compose's environment from
+# breeding-research-postgres:5432 on breeding_research_net; a desktop client reaches it only through
+# an SSH tunnel, with a read-only login (dbclient_from_workstation.sh). No password in a file:
+# breeding-research.sh sets POSTGRES_PASSWORD and DATABASE_URL in compose's environment from
 # BREEDING_RESEARCH_PG_PASSWORD (OpenBao, build_host.py start_env; else the running container's).
 
 networks:
