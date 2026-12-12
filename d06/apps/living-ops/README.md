@@ -224,8 +224,11 @@ docker exec living-ops-collector-1 python3 -c 'import json; d=json.load(open("/d
 
 `'tickets': 'real'` is the goal; otherwise the reason is in the errors (theOrg living-ops DEPLOY.md,
 Reading the tickets, has the table). After a fix it may take 10 minutes to try again. **The way
-off:** `VIKUNJA_URL: ""` in `compose.yml`, then deploy; tickets are unavailable and nothing else
-changes.
+off:** set `VIKUNJA_URL: ""` in `compose.yml` (and in the check of it in
+`scripts/tests/test_living_ops_sh.sh`), merge, install master on d06 (`build_host.py d06 build --only
+bootstrap --apply`), then `living_ops_holder.py deploy`. Without the install the deploy runs d06's old
+file, passes, and leaves tickets on: it tells an old tree by the image pins only, which do not change
+here. Afterwards tickets are unavailable and nothing else changes.
 
 ## The route (asyla #1637)
 
