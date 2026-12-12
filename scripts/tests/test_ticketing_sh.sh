@@ -78,7 +78,9 @@ case "$*" in
     [ -z "${STUB_DELETE_FAIL:-}" ] || { echo "cannot delete op@example.invalid now" >&2; exit 1; }
     for id in "$@"; do case "$id" in ''|*[!0-9]*) ;; *) break ;; esac; done
     sql "${STUB_DELETE_SQL-DELETE FROM tasks WHERE project_id IN (SELECT id FROM projects WHERE owner_id = $id);
-      DELETE FROM projects WHERE owner_id = $id; DELETE FROM users_projects WHERE user_id = $id; DELETE FROM users WHERE id = $id;}
+      DELETE FROM projects WHERE owner_id = $id; DELETE FROM users_projects WHERE user_id = $id;
+      DELETE FROM webhooks WHERE created_by_id = $id; DELETE FROM api_tokens WHERE owner_id = $id;
+      DELETE FROM task_assignees WHERE user_id = $id; DELETE FROM users WHERE id = $id;}
       ${STUB_DELETE_ALSO:-}"
     echo "User op@example.invalid deleted successfully." ;;
   *"run --rm backup verify"*) eval "${STUB_VERIFY_DO:-}" ;;
@@ -519,6 +521,12 @@ CREATE TABLE team_projects (id INTEGER PRIMARY KEY AUTOINCREMENT, team_id INTEGE
 CREATE TABLE link_shares (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT, project_id INTEGER);
 CREATE TABLE team_members (id INTEGER PRIMARY KEY AUTOINCREMENT, team_id INTEGER, user_id INTEGER);
 CREATE TABLE user_identities (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, issuer TEXT, subject TEXT);
+CREATE TABLE webhooks (id INTEGER PRIMARY KEY AUTOINCREMENT, target_url TEXT, project_id INTEGER, created_by_id INTEGER);
+CREATE TABLE api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT, owner_id INTEGER);
+CREATE TABLE task_assignees (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, user_id INTEGER);
+INSERT INTO webhooks VALUES (3, 'https://hook.example.invalid', 1, 54), (5, 'https://hook.example.invalid', 168, 60);
+INSERT INTO api_tokens VALUES (2, 'HASHVALUE', 54);
+INSERT INTO task_assignees VALUES (7, 1, 54), (8, 2, 60);
 INSERT INTO users VALUES (27, 'shepner', 'op@example.invalid', 'HASHVALUE', 2, 'local', 'SUBJECTVALUE', NULL),
   (54, 'stephen', 'op@example.invalid', NULL, 0, 'https://id.example.invalid', 'SUB2', NULL), (60, 'bot-x', NULL, NULL, 0, 'local', NULL, 54);
 INSERT INTO projects VALUES (1, 'Homelab', 54, NULL), (168, 'Money', 54, 0), (175, 'Inbox', 27, NULL), (275, 'Inbox', 54, NULL);
@@ -530,6 +538,11 @@ del_run() { STUB_NOW="${STUB_NOW:-$NOW}" STUB_IP=10.0.0.65 STUB_RESOLVES=10.0.0.
 deletes() { grep -c ' user delete ' "$T/log"; }
 leaks() { echo "$OUT" | grep -qE 'HASHVALUE|SUBJECTVALUE|SUB2|example\.invalid|LINKHASH'; }
 INBOX='[PROJECT] id 175, title "Inbox", tasks 0 (child projects 0, user shares 0, team shares 0, link shares 0, parent 0)'
+OTHERS="other users' webhooks 2 (up to 5), API tokens 1 (up to 2), task assignments 2 (up to 8)"
+BEFORE="[INFO] before: users 3 (ids up to 60), projects 4 (up to 275), tasks 3 (up to 9); $OTHERS"
+AFTER="[INFO] after: users 2 (ids up to 60), projects 3 (up to 275), tasks 3 (up to 9); $OTHERS"
+BEFORE_IDS='[INFO] before: ids of the 1 project(s) shepner owns, to be gone after: 175'
+RERUN='a rerun proves only that the account is gone, not that nothing else was lost: compare with the [INFO] before: lines printed above'
 
 # Success: read, the backup's verify, read again, the delete by id, the read back with the bounds and
 # the owned project's id.
@@ -543,17 +556,17 @@ exec -T vikunja python -c PROBE"
 reads="$(grep '^READARGS' "$T/log")"
 wantreads="READARGS shepner /db/vikunja.db /dev/shm /proc/self/mounts 27
 READARGS shepner /db/vikunja.db /dev/shm /proc/self/mounts 27
-READARGS shepner /db/vikunja.db /dev/shm /proc/self/mounts 27 60 275 9 175"
+READARGS shepner /db/vikunja.db /dev/shm /proc/self/mounts 27 60 275 9 5 2 8 175"
 [ "$rc" -eq 0 ] && [ "$seq" = "$want" ] && [ "$reads" = "$wantreads" ] \
   && ! grep -E "$writes_re" "$T/log" | grep -qv 'run --rm backup verify$' \
   && ok "operator-delete on d06: read, verify the backup, read again, user delete 27 --now --confirm, read back; nothing else" \
   || bad "operator-delete calls" "rc=$rc; [$seq] [$reads]; $OUT"
 echo "$OUT" | grep -qxF "$INBOX" \
   && echo "$OUT" | grep -qxF "[BACKUP] $BK, mirrored to $MIRROR: taken $TAKEN (60 min ago), verified now" \
-  && echo "$OUT" | grep -qxF '[INFO] before: users 3, projects 4, tasks 3' \
-  && echo "$OUT" | grep -qxF '[INFO] after, of those rows: users 2, projects 3, tasks 3' \
-  && echo "$OUT" | grep -qF 'shepner (user id 27) is deleted, with the 1 project(s) it owned' \
-  && ok "operator-delete prints the project it owns, the backup's path and time, and the counts before and after" \
+  && echo "$OUT" | grep -qxF '[ACCOUNT] also holds: webhooks 0, API tokens 0, task assignments 0' \
+  && echo "$OUT" | grep -qxF "$BEFORE" && echo "$OUT" | grep -qxF "$BEFORE_IDS" && echo "$OUT" | grep -qxF "$AFTER" \
+  && echo "$OUT" | grep -qF "shepner (user id 27) is deleted, with the 1 project(s) it owned. Compared before and after: the counts of users, projects, tasks, and other users' webhooks, API tokens and task assignments" \
+  && ok "operator-delete prints what it holds, the project it owns, the backup's path and time, the values before and after, and what was compared" \
   || bad "operator-delete output" "$OUT"
 ! leaks && echo "$OUT" | grep -qF 'User [address] deleted successfully.' \
   && ok "operator-delete prints no email, subject or hash (the CLI's address is masked)" || bad "operator-delete leaks" "$OUT"
@@ -561,18 +574,20 @@ echo "$OUT" | grep -qxF "$INBOX" \
 rm "$BK/STATUS"; del_run; rc=$?
 [ "$rc" -eq 0 ] && [ "$(deletes)" -eq 0 ] && echo "$OUT" | grep -qF 'shepner (user id 27) is already gone; nothing to do' \
   && ! grep -q 'backup verify' "$T/log" && ok "operator-delete when already gone: says so, exit 0, no delete" || bad "operator-delete no-op" "rc=$rc; $OUT"
-# Two owned projects; none; a ticket, project and user added while it runs; a backup one second under 24 h.
+# Two owned projects; none; a row added to each compared table while it runs; a backup one second under 24 h.
 del_ok() {   # del_ok LABEL GREP [SQL]
   del_db "${3:-}"; del_run; rc=$?
   [ "$rc" -eq 0 ] && [ "$(deletes)" -eq 1 ] && echo "$OUT" | grep -qF "$2" && ! leaks \
     && ok "operator-delete, $1: deleted" || bad "operator-delete $1" "rc=$rc; $OUT"
 }
 del_ok "two empty owned projects" "with the 2 project(s) it owned" "INSERT INTO projects VALUES (300, 'Mail op@example.invalid', 27, NULL);"
-echo "$OUT" | grep -qF '[PROJECT] id 300, title "Mail [address]", tasks 0 ' && grep -q '^READARGS .* 27 60 300 9 175 300$' "$T/log" \
+echo "$OUT" | grep -qF '[PROJECT] id 300, title "Mail [address]", tasks 0 ' && grep -q '^READARGS .* 27 60 300 9 5 2 8 175 300$' "$T/log" \
+  && echo "$OUT" | grep -qxF '[INFO] before: ids of the 2 project(s) shepner owns, to be gone after: 175 300' \
   && ok "operator-delete: each owned project printed (an address in a title masked) and looked for after" || bad "operator-delete two projects" "$OUT"
 del_ok "no owned project" "with the 0 project(s) it owned" "DELETE FROM projects WHERE id = 175;"
-STUB_DELETE_ALSO="INSERT INTO tasks (title, project_id) VALUES ('new', 1); INSERT INTO projects (title, owner_id) VALUES ('new', 54); INSERT INTO users (username) VALUES ('new');" \
-  del_ok "a ticket, a project and a user added meanwhile" "users 2, projects 3, tasks 3"
+STUB_DELETE_ALSO="INSERT INTO tasks (title, project_id) VALUES ('new', 1); INSERT INTO projects (title, owner_id) VALUES ('new', 54); INSERT INTO users (username) VALUES ('new');
+  INSERT INTO webhooks (created_by_id) VALUES (54); INSERT INTO api_tokens (owner_id) VALUES (54); INSERT INTO task_assignees (task_id, user_id) VALUES (9, 54);" \
+  del_ok "a ticket, project, user, webhook, token and assignment added meanwhile" "$AFTER"
 STUB_NOW=$((AT + 86399)) del_ok "a backup one second under 24 hours old" "taken $TAKEN (1439 min ago)"
 
 # Refusals before any read: a replica, and a host the name does not resolve to.
@@ -587,7 +602,8 @@ STUB_NOW=$NOW STUB_IP=10.0.0.65 run d06 operator-delete; rc=$?
 [ "$rc" -ne 0 ] && echo "$OUT" | grep -q 'does not resolve' && [ ! -s "$T/log" ] \
   && ok "operator-delete where the name does not resolve: refused" || bad "operator-delete unresolved" "rc=$rc; $OUT"
 
-# Refusals after the read. Each: no `user delete` call, and user 27 and every project still there.
+# Refusals after the read. Each: a non-zero exit, no `user delete` call, GREP in the output, and no
+# email, subject or hash in it.
 del_refused_now() {   # del_refused_now LABEL GREP, on the database and backup as they are
   del_run; rc=$?
   [ "$rc" -ne 0 ] && [ "$(deletes)" -eq 0 ] && echo "$OUT" | grep -qF "$2" && ! leaks \
@@ -604,6 +620,15 @@ done
 del_refused "an owned bot" "owned bots 1, linked identities 0, team_members 0: all must be 0" "UPDATE users SET bot_owner_id = 27 WHERE id = 60;"
 del_refused "a linked identity" "owned bots 0, linked identities 1, team_members 0: all must be 0" "INSERT INTO user_identities VALUES (1, 27, 'https://id.example.invalid', 'SUB2');"
 del_refused "a team membership" "owned bots 0, linked identities 0, team_members 1: all must be 0" "INSERT INTO team_members VALUES (1, 9, 27);"
+# What the delete would remove with the account: one of each is printed with it, then refused.
+del_holds() {   # del_holds LABEL COUNTS SQL
+  del_refused "$1" "[ERROR] $2: all must be 0 before a delete, which would remove them; nothing changed" "$3"
+  echo "$OUT" | grep -qxF "[ACCOUNT] also holds: $2" && ! grep -q 'backup verify' "$T/log" || bad "operator-delete holds line, $1" "$OUT"
+}
+del_holds "a webhook it made" "webhooks 1, API tokens 0, task assignments 0" "INSERT INTO webhooks VALUES (9, 'https://hook.example.invalid', 1, 27);"
+del_holds "an API token" "webhooks 0, API tokens 1, task assignments 0" "INSERT INTO api_tokens VALUES (9, 'HASHVALUE', 27);"
+del_holds "a task assignment" "webhooks 0, API tokens 0, task assignments 1" "INSERT INTO task_assignees VALUES (9, 9, 27);"
+del_refused "a table that cannot be read" "gave no counts of users, projects, tasks, webhooks, API tokens and task assignments" "DROP TABLE webhooks;"
 # An owned project that is not empty: its line is printed first, then the refusal.
 del_project() {   # del_project LABEL LINE SQL
   del_refused "an owned project with $1" "project 175 is not an empty, unshared, top-level project" "$3"
@@ -637,15 +662,27 @@ del_db; STUB_VERIFY_DO="echo 'OK 2026-12-11T10:50:00Z' > '$BK/STATUS'" del_refus
 # The account or a project changed between the two reads.
 del_db; STUB_VERIFY_DO="sql \"INSERT INTO tasks VALUES (10, 'd', 175);\"" del_refused_now "a task filed in its project during the checks" "changed during the checks"
 del_db; STUB_VERIFY_DO="sql 'UPDATE users SET status = 0 WHERE id = 27;'" del_refused_now "re-enabled during the checks" "changed during the checks"
+del_db; STUB_VERIFY_DO="sql 'INSERT INTO task_assignees VALUES (9, 9, 27);'" del_refused_now "assigned a task during the checks" "changed during the checks"
 
-# The delete fails, or the read back is not as expected: one delete call, a non-zero exit, no "is deleted".
+# The delete fails, or the read back is not as expected: one delete call, a non-zero exit, no "is
+# deleted", and the values to compare with printed, with what a rerun does not prove.
 del_fails() {   # del_fails LABEL GREP
   del_db; del_run; rc=$?
   [ "$rc" -ne 0 ] && [ "$(deletes)" -eq 1 ] && echo "$OUT" | grep -qF "$2" && ! echo "$OUT" | grep -q 'is deleted, with' && ! leaks \
+    && echo "$OUT" | grep -qxF "$BEFORE" && echo "$OUT" | grep -qxF "$BEFORE_IDS" && echo "$OUT" | grep '^\[ERROR\] ' | grep -qF "$RERUN" \
     && ok "operator-delete, $1: fails" || bad "operator-delete $1" "rc=$rc; deletes $(deletes); $OUT"
 }
+RESTORE_LAST='[ERROR] find out what went before restoring: a restore loses every change made since the backup.'
 STUB_DELETE_FAIL=1 del_fails "whose CLI call fails" "vikunja user delete 27 failed"
 echo "$OUT" | grep -qxF 'cannot delete [address] now' && ok "operator-delete: a failing CLI's output is passed on, masked" || bad "operator-delete cli output" "$OUT"
+[ "$(echo "$OUT" | sed '/^cannot delete/,$d' | grep -cxF -e "$BEFORE" -e "$BEFORE_IDS")" -eq 2 ] && echo "$OUT" | grep -qxF "[ERROR] if it is gone, $RERUN" \
+  && ok "operator-delete: the values to compare with are printed before the delete runs" || bad "operator-delete values first" "$OUT"
+STUB_DELETE_ALSO="DELETE FROM webhooks WHERE id = 5;" del_fails "after which another user's webhook is gone" "[ERROR] other users' webhooks went from 2 to 1, not unchanged"
+echo "$OUT" | grep -qF "$RESTORE_LAST" && echo "$OUT" | grep -qxF "[ERROR] the read back after the delete is not as expected; $RERUN" \
+  && ok "operator-delete: a read back that fails says to find out what went before restoring" || bad "operator-delete restore wording" "$OUT"
+STUB_DELETE_ALSO="DELETE FROM api_tokens WHERE id = 2;" del_fails "after which another user's API token is gone" "[ERROR] other users' API tokens went from 1 to 0, not unchanged"
+STUB_DELETE_ALSO="DELETE FROM task_assignees WHERE id = 7; INSERT INTO task_assignees (task_id, user_id) VALUES (1, 60);" \
+  del_fails "after which another user's task assignment is gone and a new one made" "[ERROR] other users' task assignments went from 2 to 1, not unchanged"
 STUB_DELETE_SQL="" del_fails "that deleted nothing" "user id 27 is still there after the delete"
 STUB_DELETE_ALSO="UPDATE users SET username = 'shepner' WHERE id = 54;" del_fails "after which the name is still there" "1 account(s) named shepner after the delete, not 0"
 STUB_DELETE_ALSO="DELETE FROM users WHERE id = 60;" del_fails "after which another user is gone" "users went from 3 to 1, not down by 1"
@@ -789,6 +826,12 @@ CREATE TABLE team_projects (project_id INTEGER);
 CREATE TABLE link_shares (project_id INTEGER);
 CREATE TABLE team_members (user_id INTEGER);
 CREATE TABLE user_identities (user_id INTEGER);
+CREATE TABLE webhooks (id INTEGER PRIMARY KEY AUTOINCREMENT, created_by_id INTEGER);
+CREATE TABLE api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER);
+CREATE TABLE task_assignees (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER);
+INSERT INTO webhooks VALUES (4, 54), (6, 27);
+INSERT INTO api_tokens VALUES (3, 27);
+INSERT INTO task_assignees VALUES (1, 54), (2, 54), (8, 27);
 INSERT INTO users VALUES (27, 'shepner', 2, 'local', NULL), (54, 'stephen', 0, 'x', NULL);
 INSERT INTO projects VALUES (1, 'Home', 54, 0), (2, 'A	b
 c op@example.invalid', 27, 1), (3, NULL, 27, NULL), (4, 'Sub', 54, 2);
@@ -803,12 +846,12 @@ for suffix in ("", "-wal"):
 w.close()
 PY
 got="$(python3 -c "$code" shepner "$T/db6/vikunja.db" "$T/shm" "$T/mounts" 27)"
-[ "$got" = "$(printf '1\n27\tshepner\tlocal\t2\t2\t0\t0\t0\t0\nrows\t2\t4\t3\t54\t4\t7\t1\t0\nproject\t2\t1\t2\t1\t1\t2\t0\tA b c [address]\nproject\t3\t0\t0\t0\t0\t0\t1\t-')" ] \
+[ "$got" = "$(printf '1\n27\tshepner\tlocal\t2\t2\t0\t0\t0\t0\nrows\t2\t4\t3\t1\t0\t2\t54\t4\t7\t6\t3\t8\t1\t0\nheld\t1\t1\t1\nproject\t2\t1\t2\t1\t1\t2\t0\tA b c [address]\nproject\t3\t0\t0\t0\t0\t0\t1\t-')" ] \
   && [ -z "$(ls -A "$T/shm")" ] && [ "$(ls -A "$T/db6" | tr '\n' ' ')" = "vikunja.db vikunja.db-wal " ] \
-  && ok "ACCOUNT_READ with a user id: the rows, the highest ids, and each owned project's tasks, children and shares" \
+  && ok "ACCOUNT_READ with a user id: the rows (others' webhooks, tokens and assignments), the highest ids, its own, and each owned project's tasks, children and shares" \
   || bad "ACCOUNT_READ rows" "[$got]"
-got="$(python3 -c "$code" nobody "$T/db6/vikunja.db" "$T/shm" "$T/mounts" 99 27 3 2 2 3 88)"
-[ "$got" = "$(printf '0\nrows\t1\t3\t2\t27\t3\t2\t0\t2')" ] \
+got="$(python3 -c "$code" nobody "$T/db6/vikunja.db" "$T/shm" "$T/mounts" 99 27 3 2 5 3 1 2 3 88)"
+[ "$got" = "$(printf '0\nrows\t1\t3\t2\t1\t1\t1\t27\t3\t2\t5\t3\t1\t0\t2\nheld\t0\t0\t0')" ] \
   && ok "ACCOUNT_READ with bounds and project ids: rows up to each bound, the user gone, 2 of the 3 projects left" \
   || bad "ACCOUNT_READ bounds" "[$got]"
 got="$(python3 -c "$code" shepner "$T/db1/missing.db")"
