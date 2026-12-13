@@ -5,7 +5,7 @@ exporter, chat-api with its PostgreSQL message store, the Vikunja webhook bridge
 and the stack's vector. asyla deploys it here from theOrg communications `docker-compose.yml` and
 `DEPLOY.md` at `beff7c55` (`beff7c55c9880facd23a1c289f667de5c1692795`, the #40 merge, 2026-11-09),
 the commit the asyla hub backlog item "d06: deploy theOrg communications at beff7c55" names. The
-images are pinned to a later commit, `5e3aaea6` (below, Images and the tag pin).
+images are pinned to a later commit, `bb6554cd` (below, Images and the tag pin).
 theOrg's own deploy does not target d06.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
@@ -63,11 +63,11 @@ theOrg's own deploy does not target d06.
 
 `gitea.asyla.org/theorg/communications-{nats,chat-api,webhook-to-mq,backup}`, all at one tag
 (vector has its own, below):
-`COMMS_TAG` in `communications.sh`, `5e3aaea6e456c839a7750bc406398cb27b654591`: theOrg
-communications PR 63's merge (theOrg #1031). The tag is the bare sha, as a push to theOrg's main
-publishes it. The tag before it, `beff7c55c9880facd23a1c289f667de5c1692795-20261126`, is the
-back-out: that commit republished as a dated tag after the registry lost the bare-sha tag (asyla
-#1372, theOrg #1373, publish-images run 28646). d04's Gitea keep pattern names both
+`COMMS_TAG` in `communications.sh`, `bb6554cd1d3b9c87300410dc776be7554983a12b`: theOrg
+communications PR 64's merge (theOrg #1031): the Home page's links for Vikunja, Gitea and Grafana
+start the Keycloak sign-in by themselves. The tag is the bare sha, as a push to theOrg's main
+publishes it. The tag before it, `5e3aaea6e456c839a7750bc406398cb27b654591` (PR 63's merge), is the
+back-out. d04's Gitea keep pattern names both
 (`d04/apps/gitea/gitea.sh`). Merge a new pin and deploy it the same day: once d06 has the new
 script, `backup` needs the new backup image, and the nightly run has no pull token to get it.
 Unlike ticketing this does not follow `latest`: the hand-off names a commit. Pin another by hand with `COMMS_TAG_OVERRIDE=<a theOrg sha whose images are published>` in the call's

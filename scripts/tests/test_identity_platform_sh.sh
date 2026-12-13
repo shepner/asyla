@@ -569,6 +569,17 @@ keep_line="$(grep -E '^GITEA_THEORG_KEEP_PATTERN=' "$REPO/d04/apps/gitea/gitea.s
   && ok "compose.keycloak-spiffe.yml: keycloak-spiffe pinned by tag and digest; its tag and the script's IDENTITY_PLATFORM_TAG default both in gitea.sh's theOrg keep pattern" \
   || bad "override image pin" "[$O_IMG] [$tag_script]"
 grep -q 'IDENTITY_PLATFORM_TAG' <<< "$OKC" && bad "override image uses \${IDENTITY_PLATFORM_TAG}" || ok "compose.keycloak-spiffe.yml: the image names no \${IDENTITY_PLATFORM_TAG} (a hand pin cannot move it)"
+# keycloak-configure's pin is its own too (theOrg #1031), in compose.yml and, for check-mail-off's
+# image check, in the script: one text, whose tag Gitea's keep pattern must hold.
+CONF_IMG="$(sed -nE 's/^    image: (.*identity-platform-keycloak-configure:.*)$/\1/p' "$SRC/compose.yml")"
+[[ $CONF_IMG =~ ^gitea\.asyla\.org/theorg/identity-platform-keycloak-configure:([0-9a-f]{40})@sha256:[0-9a-f]{64}$ ]] \
+  && grep -qF "|${BASH_REMATCH[1]}|" <<< "$keep_line" \
+  && ok "compose.yml: keycloak-configure pinned by its own tag and digest (no \${IDENTITY_PLATFORM_TAG}); its tag in gitea.sh's theOrg keep pattern" \
+  || bad "keycloak-configure image pin" "[$CONF_IMG]"
+conf_script="$(sed -nE 's/^KEYCLOAK_CONFIGURE_IMAGE="(.*)"$/\1/p' "$SRC/identity-platform.sh")"
+[ -n "$CONF_IMG" ] && [ "${conf_script/#\$REGISTRY/gitea.asyla.org}" = "$CONF_IMG" ] \
+  && ok "identity-platform.sh's KEYCLOAK_CONFIGURE_IMAGE equals compose.yml's keycloak-configure image" \
+  || bad "KEYCLOAK_CONFIGURE_IMAGE differs from compose.yml's" "[$conf_script] [$CONF_IMG]"
 # Every compose call names both files, compose.yml first (COMPOSE_F); no call names compose.yml alone.
 grep -qxF 'COMPOSE_F=(-f "$SCRIPT_DIR/compose.yml" -f "$SCRIPT_DIR/compose.keycloak-spiffe.yml")' "$SRC/identity-platform.sh" \
   && ! grep -vE '^[[:space:]]*#' "$SRC/identity-platform.sh" | grep -qE 'COMPOSE_FILE|docker compose -f ' \
@@ -2801,8 +2812,8 @@ mo_setup() {   # mo_setup realm|without-realm: ro_setup's markers (configured re
 }
 mo_state() { ls -A "$ROOT/cutover-state" | grep -vxF .lock; cat "$ROOT/cutover-state/"* 2>/dev/null; }
 # Before the run, the image check: `docker image inspect` of compose.yml's keycloak-configure image.
-MO_INSPECT="docker image inspect gitea.asyla.org/theorg/identity-platform-keycloak-configure:$(sed -nE 's/^IDENTITY_PLATFORM_TAG="\$\{IDENTITY_PLATFORM_TAG_OVERRIDE:-([0-9a-f]{40})\}"$/\1/p' "$SRC/identity-platform.sh")"
-grep -qE ':[0-9a-f]{40}$' <<< "$MO_INSPECT" || bad "check-mail-off image name" "no IDENTITY_PLATFORM_TAG read from the script: $MO_INSPECT"
+MO_INSPECT="docker image inspect $CONF_IMG"
+grep -qE ':[0-9a-f]{40}@sha256:[0-9a-f]{64}$' <<< "$MO_INSPECT" || bad "check-mail-off image name" "no keycloak-configure image read from compose.yml: $MO_INSPECT"
 mo_calls_ok() {   # mo_calls_ok MODE: that mode's calls; no secret name in any call's env; the run's stdin exactly one line
   local want n f
   if [ "$1" = realm ]; then

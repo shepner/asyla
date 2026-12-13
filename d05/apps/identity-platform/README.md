@@ -56,6 +56,14 @@ run 35400. The four tags were read in the registry on 2026-12-08, each an OCI in
 keycloak-configure `sha256:8c88f1ef…3b02b`, openldap `sha256:aaebf822…0d699`, openldap-backup
 `sha256:06b7d901…5906d`, keycloak-backup `sha256:7746e159…7cf`. keycloak-spiffe and the cutover
 bundle stay at `2c9beed9`.
+Since theOrg #1031 keycloak-configure has **its own pin**, tag and digest, in `compose.yml` and as
+`KEYCLOAK_CONFIGURE_IMAGE` in `identity-platform.sh` (a test compares them): `da1d0ca0`
+(`da1d0ca01dd8751f996cdaac9b76de941215da21`, PR 120's merge). `IDENTITY_PLATFORM_TAG` stays at
+`cb177851` for openldap and the two backup images, so a change of the realm's settings recreates
+no container and the nightly backup needs no new image. From `cb177851` to `da1d0ca0` the one file
+that differs in the image, compiled bytecode aside, is `keycloak_realm.py` (registry read
+2026-12-13): it sets how long a sign-in lasts ("Deploying the sign-in length" below).
+`IDENTITY_PLATFORM_TAG_OVERRIDE` does not move this pin.
 
 This folder is **M1** (agreed with theOrg): `up` creates the two networks, pulls the six images
 (keycloak-spiffe in place of upstream keycloak, which compose.yml still names),
@@ -174,8 +182,9 @@ one-shots (backups, keycloak-configure) are never started by `up`.
   `POSTGRES_PASSWORD` is gone from `compose.yml`, and only `compose.keycloak-db-init.yml`, used by
   `init-db` alone, names it. Every one-shot that takes a value (keycloak-configure) takes it on
   stdin, as theOrg's merged main since `5dd8de6` (PR #88), and the keycloak-backup runs (backup, the restores, the
-  count checks) take none: they use keycloak-db's socket. The image tag is pinned to `cb177851`
-  (`IDENTITY_PLATFORM_TAG` in `identity-platform.sh`; keycloak-spiffe's own pin stays `2c9beed9`). Images are pulled with the theorg-registry token the
+  count checks) take none: they use keycloak-db's socket. openldap and the two backup images are pinned to `cb177851`
+  (`IDENTITY_PLATFORM_TAG` in `identity-platform.sh`); two images have their own pin, tag and
+  digest: keycloak-spiffe stays `2c9beed9`, keycloak-configure is `da1d0ca0`. Images are pulled with the theorg-registry token the
   workstation hands over at use (`pull_token_env`, as `IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN`)
   through `docker-credential-identity-platform-env`, under a throwaway `DOCKER_CONFIG`.
 - Data: `/mnt/docker/IdentityPlatform/{ca,keycloak-db}` in M1. The system of record stays on the
@@ -464,6 +473,63 @@ is run alone from the workstation, with the operator's approval of that command:
   `living-ops` and the two OpenBao entries stay (inference: `e2f17119`'s `apply` does not name the
   client and never deletes one). `e2f17119` stays in Gitea's keep pattern, so its images stay
   pullable.
+
+### Deploying the sign-in length (theOrg #1031)
+
+keycloak-configure at `da1d0ca0` sets realm theorg's sign-in to 9 hours idle and 12 hours at most
+(`ssoSessionIdleTimeout` 32400, `ssoSessionMaxLifespan` 43200), no "remember me", and no separate
+limit for each tool. Only `configure` writes these; merging and building change nothing in the
+realm. Each command is run alone from the workstation, with the operator's approval of that command:
+
+1. **Before 2026-12-20**: the operator saves theOrg's keep pattern in Gitea's UI (the whole field,
+   `GITEA_THEORG_KEEP_PATTERN` in `d04/apps/gitea/gitea.sh`; it has `da1d0ca0`).
+2. A backup, then merge, then the bootstrap:
+
+   ```bash
+   cd ~/local/asyla && python3 tools/host_maintenance_run.py --task backup --hosts d05 --apps identity-platform
+   ```
+
+   ```bash
+   cd ~/local/asyla && python3 core/tools/credentials.py exec ASYLA_HOSTS_DEPLOY_USER ASYLA_HOSTS_DEPLOY_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --only bootstrap --apply
+   ```
+3. **The apps build, before `configure`**: it pulls the new image. `configure` has no registry
+   login and does not check that the image is here, so run first it would remove its markers and
+   then fail (inference, not tried). Expected recreate: none (the three services' compose config
+   hashes are the same with and without this change).
+
+   ```bash
+   cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --apply --only apps --app identity-platform
+   ```
+4. **`configure`, twice.** The first run logs `session settings changed: ssoSessionIdleTimeout OLD
+   -> 32400, ...`: keep that line, it holds the values before. The second logs no such line, which
+   shows that the realm has the new values:
+
+   ```bash
+   cd ~/local/asyla && python3 core/tools/credentials.py exec IDP_LDAP_ADMIN_PASSWORD IDP_DEPLOY_DEX_CLIENT_SECRET -- projects/asyla-hosts/scripts/app_switch.sh d05 identity-platform configure IDP_LDAP_ADMIN_PASSWORD IDP_DEPLOY_DEX_CLIENT_SECRET
+   ```
+
+   As on every re-run, it also syncs roles and groups from LDAP and puts back any setting it names
+   that was changed by hand in the admin console. With mail on, `check-reset-off` and
+   `check-mail-off` fail by design ("Mail on" below): do not run them.
+5. Then `build_host.py d05 verify` (read-only), and a person signs in and opens two tools:
+
+   ```bash
+   cd ~/local/asyla && python3 projects/asyla-hosts/scripts/build_host.py d05 verify
+   ```
+
+- **How to undo the session values. Pinning the old image again does not restore them**, with or
+  without another `configure`: `cb177851`'s `keycloak_realm.py` does not set them, so it writes
+  back what it finds, and 9 and 12 hours stay. Reverting this change alone therefore undoes only
+  the pin. To go back, the values must be set:
+  1. theOrg publishes a keycloak-configure whose `REALM_SESSION` names the old values,
+     `ssoSessionIdleTimeout` 1800 and `ssoSessionMaxLifespan` 36000, with both keys kept (theOrg
+     identity-platform `DEPLOY.md`, "Rolling back"). 1800 and 36000 are Keycloak 26.8.2's defaults
+     and what d05 is expected to have had (inference: they were not read); step 4's first log line
+     is the record.
+  2. asyla pins that image here (`compose.yml`, `KEYCLOAK_CONFIGURE_IMAGE`, Gitea's keep pattern)
+     and runs steps 2 to 5 again; the first `configure` must log the two values going back.
+
+  Lower limits end every sign-in already past them: those people sign in again.
 
 ## Keycloak through SecretSpec (theOrg #1716)
 
