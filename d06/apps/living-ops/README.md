@@ -5,12 +5,13 @@ from Vikunja, by its SPIFFE identity and writes `data.json` every 60 s, the one-
 of the hub's files it reads its structure from, `oauth2-proxy`, which reads its two secrets from
 OpenBao by its own SPIFFE identity and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
-`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `ac1e4af`
-(`ac1e4afbfdea17b8065314755011a0c8dc3387b7`, living-ops PR #17's merge, the open tickets), for
-asyla #1948 and #2192 (theOrg's hand-offs, theOrg #1947, #1635 and #1638). From `393fefc`, the pin
-before it, that commit adds the collector's ticket reader and the page's live tickets;
-`docker-compose.yml` gains the collector's `stop_grace_period` and four ticket settings (carried
-here), and `scripts/`, `nginx/` and `oauth2-proxy/` are unchanged. theOrg's own `deploy.sh`
+`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `f4a3654`
+(`f4a365403e4aea0b8563d9097af9d191b795bde8`, living-ops PR #18's merge, the Staff harness debugger),
+for asyla #1948, #2192 and #2209 (theOrg's hand-offs, theOrg #1947, #1635 and #1638). From
+`ac1e4af` (the open tickets), the pin before it, that commit changes the page, its build and its
+tests only: the Staff harness debugger takes the Memory Constellation's place, and
+`docker-compose.yml`, `DEPLOY.md`, `scripts/`, `nginx/`, `collector/` and `oauth2-proxy/` are
+unchanged. theOrg's own `deploy.sh`
 does not run here.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
@@ -51,9 +52,9 @@ and `leaf-status` in `switch_env` (`scripts/app_switch.sh`).
   any other publication. oauth2-proxy's settings in compose.yml are addresses and names only
   (`https://vault.asyla.org`, issuer `https://id.asyla.org/realms/theorg`, redirect
   `https://living-ops.asyla.org/oauth2/callback`).
-- `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls` at `ac1e4af`, each by
-  the digest theOrg's publish-images run 37406 gave for that tag (each read from the registry by tag
-  through d03's login, 2026-12-12); `hub-docs-seed:latest` for
+- `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls` at `f4a3654`, each by
+  the digest theOrg's publish-images run 37665 gave for that tag (each read from the registry by tag
+  through d03's login, 2026-12-13); `hub-docs-seed:latest` for
   hub-data, which `pull` takes anew on every deploy (DEPLOY.md's default). Pulls never log in and
   never write a credential: a throwaway `DOCKER_CONFIG` names only the helper, which hands Docker the
   `theorg-registry` token from the process environment (build_host.py `pull_token_env`
@@ -196,7 +197,7 @@ Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
 `living_ops_holder.py only` waits for both OK lines and exit 0 before d05 drops older image ids.
 
 Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from theOrg's
-`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc and ac1e4af):
+`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af and f4a3654):
 
 - `svid unavailable` and `HTTP <code>` are never in `docker logs`, as DEPLOY.md said; they are in
   `data.json` `live.errors` (e.g. `prometheus up: HTTP 403`). The log says `no JWT-SVID for
@@ -253,10 +254,12 @@ web serves behind sign-in). `verify` never uses it.
 
 ## Not yet true
 
+- `f4a3654` is not deployed: d06 runs `ac1e4af` (2026-12-13). Its deploy is asyla #2209, steps 3 and 4
+  above.
 - A non-member's 403 is not measured live: the operator has no Keycloak account outside
   `ops-viewer` (asyla #1948).
-- d04's Gitea keep pattern names `ac1e4af` in this repo, and `393fefc` for the back-out
-  (`d04/apps/gitea/gitea.sh` `GITEA_THEORG_KEEP_PATTERN`; `97cc077` and `044cc56` stay too), but
+- d04's Gitea keep pattern names `f4a3654` in this repo, and `ac1e4af` for the back-out
+  (`d04/apps/gitea/gitea.sh` `GITEA_THEORG_KEEP_PATTERN`; `393fefc`, `97cc077` and `044cc56` stay too), but
   Gitea's own rule is only what the operator saves in its web page: until he saves the new whole field there (`d04/apps/gitea/README.md`, Registry retention),
   theOrg's cleanup rule deletes these images once they are 7 days old, and `gitea.sh verify` warns.
   d06 keeps what it pulled; a pull after that would fail.

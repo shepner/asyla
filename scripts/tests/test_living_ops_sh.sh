@@ -162,7 +162,7 @@ cp "$T/logs-miss" "$T/logs-recovered"
 echo "2026-12-07 14:01:02,000 INFO JWT-SVID for Grafana fetched again" >> "$T/logs-recovered"
 cp "$T/logs-recovered" "$T/logs-missed-again"
 echo "2026-12-07 14:05:02,000 WARNING no JWT-SVID for Grafana: SVID fetch: TimeoutError" >> "$T/logs-missed-again"
-# theOrg oauth2-proxy/launcher.py at ac1e4af (unchanged since 97cc077): its format and its line once it has the secrets.
+# theOrg oauth2-proxy/launcher.py at f4a3654 (unchanged since 97cc077): its format and its line once it has the secrets.
 printf '%s\n' "2026-12-07 14:00:06,000 living-ops-oauth2-proxy launcher: secrets read from OpenBao as role spiffe-living-ops-oauth2-proxy; starting oauth2-proxy with its config on stdin" > "$T/proxy-good"
 printf '%s\n' "2026-12-07 14:00:06,000 living-ops-oauth2-proxy launcher: no secrets yet, trying again (every 60 s at most): OpenBao auth/spiffe/login (role spiffe-living-ops-oauth2-proxy): HTTP 403" > "$T/proxy-none"
 
@@ -190,12 +190,12 @@ UP="docker compose up -d --no-build --force-recreate"
 LEAF_RUN="docker run --rm --pull never --network none -v living-ops-tls-certs:/tls:ro --entrypoint sh $WEB_IMG -c "
 
 # ---- the images compose.yml pins (read above): the stub needs all four
-P='ac1e4afbfdea17b8065314755011a0c8dc3387b7'
-if [ "$COLL_IMG" = "gitea.asyla.org/theorg/living-ops-collector:$P@sha256:8cbcc73c61a597c13747e4f55ba01907e6ba5bc1f8526b3e5b6f587665a91898" ] \
-    && [ "$PROXY_IMG" = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:$P@sha256:3d895cacd8403a23d3af9e3ce26d629a3956ac70dddeae77af4e58f6645232b5" ] \
-    && [ "$WEB_IMG" = "gitea.asyla.org/theorg/living-ops-nginx-tls:$P@sha256:6f81b2b8d65c91c5322895223d48aecc3e0526ca8cbaa2bb6d943404a05f983d" ] \
+P='f4a365403e4aea0b8563d9097af9d191b795bde8'
+if [ "$COLL_IMG" = "gitea.asyla.org/theorg/living-ops-collector:$P@sha256:11bba84356388a942eefb68b7f95f05055d98e671cf9e4d4c57458916e9981f8" ] \
+    && [ "$PROXY_IMG" = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:$P@sha256:60e8aba717aac6408008849593c9e8c68de4600aee4bf2124ed82f89e775ae0e" ] \
+    && [ "$WEB_IMG" = "gitea.asyla.org/theorg/living-ops-nginx-tls:$P@sha256:a9ef2b0583b0d8639be6779ca9787ca90ce17b2dcef1b58c6a910b534d61bd25" ] \
     && [ "$SEED_IMG" = gitea.asyla.org/theorg/hub-docs-seed:latest ]; then
-  ok "compose.yml pins the collector, oauth2-proxy and the web at theOrg ac1e4af by the handed digests; hub-data is hub-docs-seed:latest"
+  ok "compose.yml pins the collector, oauth2-proxy and the web at theOrg f4a3654 by the handed digests; hub-data is hub-docs-seed:latest"
 else bad "compose.yml's images" "$COLL_IMG | $PROXY_IMG | $WEB_IMG | $SEED_IMG"; fi
 if [ "$(grep -cE '^      - "?[0-9.]*:?[0-9]+:[0-9]+"?$' "$APP_DIR/compose.yml")" = 1 ] \
     && grep -qxF '      - "10.0.0.65:3042:443"' "$APP_DIR/compose.yml" && ! grep -qE '^ +build:' "$APP_DIR/compose.yml" \

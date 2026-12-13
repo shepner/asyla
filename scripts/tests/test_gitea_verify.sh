@@ -71,7 +71,8 @@ PY
 # it). The eighteenth is d06's communications at theOrg communications PR 63's merge (theOrg #1031);
 # the second stays for its back-out (KEEP_1031 with it). The nineteenth is d06's living-ops at theOrg
 # living-ops PR #17's merge, the open tickets (theOrg #1638, asyla #2192); the seventeenth stays for
-# its back-out.
+# its back-out (KEEP_2192 with it). The twentieth is d06's living-ops at theOrg living-ops PR #18's
+# merge, the Staff harness debugger (asyla #2209); the nineteenth stays for its back-out.
 PINS_1126='aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51'
 PINS_1203="$PINS_1126|10b25f3905dd3240cf9651773a17b8d41eb29adb"
 KEEP_1203="($PINS_1203"'|hostid-[0-9]{8}(\.[0-9]+)?)'
@@ -115,7 +116,10 @@ COMMS_PIN=5e3aaea6e456c839a7750bc406398cb27b654591
 PINS_1031="$PINS_1948B|$COMMS_PIN"
 KEEP_1031="($PINS_1031"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 LIVING_OPS_TICKETS_PIN=ac1e4afbfdea17b8065314755011a0c8dc3387b7
-PINS="$PINS_1031|$LIVING_OPS_TICKETS_PIN"
+PINS_2192="$PINS_1031|$LIVING_OPS_TICKETS_PIN"
+KEEP_2192="($PINS_2192"'|hostid-[0-9]{8}(\.[0-9]+)?)'
+LIVING_OPS_HARNESS_PIN=f4a365403e4aea0b8563d9097af9d191b795bde8
+PINS="$PINS_2192|$LIVING_OPS_HARNESS_PIN"
 KEEP="($PINS"'|hostid-[0-9]{8}(\.[0-9]+)?)'
 cat > "$T/sqlite_stub.py" <<'PY'
 import sqlite3, sys
@@ -248,8 +252,8 @@ run_gitea 1 0 verify
 check "verify prints the three cleanup rules and the cron keys, no warning" \
   '[ "$RC" -eq 0 ] && grep -qF "1|theOrg|1|container|0|7|'"'\$KEEP'|''"'" <<<"$OUT" && grep -qF "2|asyla|1|container|0|7|" <<<"$OUT" && grep -qF "3|personal|1|container|0|7|" <<<"$OUT" && grep -qF "Cleanup rules for theOrg, asyla, personal as in the README" <<<"$OUT" && grep -qF "[INFO] app.ini [cron.cleanup_packages]: RUN_AT_START = false, SCHEDULE = 10 3 * * * as in the README" <<<"$OUT" && ! grep -q "WARN" <<<"$OUT"'
 
-# 7a. The change-over (asyla #2192, theOrg #1638): theOrg's rule is still the one with communications'
-#     5e3aaea6, without d06's new living-ops pin. verify warns for theOrg only, prints the pattern to
+# 7a. The change-over (asyla #2209): theOrg's rule is still the one saved for communications'
+#     5e3aaea6, without d06's last two living-ops pins. verify warns for theOrg only, prints the pattern to
 #     set, and still exits 0.
 make_db "update package_cleanup_rule set keep_pattern = '$KEEP_1031' where id = 1;"
 run_gitea 1 0 verify
@@ -258,15 +262,15 @@ check "verify warns for theOrg until its rule has the new pattern, exit 0" \
 
 # 7b. Drift too: every pin but no hostid, the pins of 2026-11-26 alone and with hostid, the rule of
 #     2026-12-03, of 2026-12-04 and of 2026-12-05, hostid alone (the pins lost), no pattern at all,
-#     the rules of #1844, #1849, #1861, #1716, #1891, #1892, #1935, #1948, #1635 and #1634, and the right
+#     the rules of #1844, #1849, #1861, #1716, #1891, #1892, #1935, #1948, #1635, #1634, #1948's fix and #2192, and the right
 #     alternatives in another order (the new pin typed before the last parenthesis): verify compares
 #     the text.
 for p in "($PINS)" "($PINS_1126)" "($PINS_1126"'|hostid-[0-9]{8}(\.[0-9]+)?)' "$KEEP_1203" \
   "$KEEP_1204" "$KEEP_1205" 'hostid-[0-9]{8}(\.[0-9]+)?' '' "$KEEP_1844" "$KEEP_1849" "$KEEP_1861" \
-  "$KEEP_1716" "$KEEP_1891" "$KEEP_1892" "$KEEP_1935" "$KEEP_1948" "$KEEP_1635" "$KEEP_1634" "$KEEP_1948B" "${KEEP_1849%)}|$RELAY_PIN)" "${KEEP_1861%)}|$SPIFFE_PIN)" \
+  "$KEEP_1716" "$KEEP_1891" "$KEEP_1892" "$KEEP_1935" "$KEEP_1948" "$KEEP_1635" "$KEEP_1634" "$KEEP_1948B" "$KEEP_2192" "${KEEP_1849%)}|$RELAY_PIN)" "${KEEP_1861%)}|$SPIFFE_PIN)" \
   "${KEEP_1716%)}|$IDP_PIN)" "${KEEP_1891%)}|$VSPIFFE_PIN)" "${KEEP_1892%)}|$OVSPIFFE_PIN)" \
   "${KEEP_1935%)}|$LIVING_OPS_PIN)" "${KEEP_1948%)}|$LIVING_OPS_SSO_PIN)" "${KEEP_1635%)}|$IDP_1634_PIN)" \
-  "${KEEP_1634%)}|$LIVING_OPS_FIX_PIN)" "${KEEP_1948B%)}|$COMMS_PIN)" "${KEEP_1031%)}|$LIVING_OPS_TICKETS_PIN)"; do
+  "${KEEP_1634%)}|$LIVING_OPS_FIX_PIN)" "${KEEP_1948B%)}|$COMMS_PIN)" "${KEEP_1031%)}|$LIVING_OPS_TICKETS_PIN)" "${KEEP_2192%)}|$LIVING_OPS_HARNESS_PIN)"; do
   make_db "update package_cleanup_rule set keep_pattern = '$p' where id = 1;"
   run_gitea 1 0 verify
   check "verify warns for theOrg with keep pattern '$p', exit 0" \
@@ -285,7 +289,7 @@ OUT="$(python3 - "$REPO/d04/apps/gitea/README.md" "$KEEP" "${PINS//|/ }" <<'PY' 
 import re, sys
 readme, keep, pins = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2], sys.argv[3].split()
 assert f"```text\n{keep}\n```" in readme, "README's keep pattern differs"
-assert len(pins) == 19, pins
+assert len(pins) == 20, pins
 rx = re.compile(r"(?i)\A%s\Z" % keep)   # Python's \Z is Go's \z
 for tag in pins + ["hostid-20261202", "hostid-20261202.2", "hostid-20261202.10"]:
     assert rx.search(tag), f"not kept: {tag}"
