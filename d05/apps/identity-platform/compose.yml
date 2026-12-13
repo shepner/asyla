@@ -29,7 +29,8 @@
 # volume, with no network. No service here names the keycloak-db value: only
 # compose.keycloak-db-init.yml adds it by name, for init-db's one start on an empty data dir.
 # keycloak names KC_DB_PASSWORD but is never passed it (below).
-# theOrg's own images are pinned by IDENTITY_PLATFORM_TAG (identity-platform.sh); keycloak's and
+# openldap and the two backup images are pinned by IDENTITY_PLATFORM_TAG (identity-platform.sh);
+# keycloak-configure has its own pin, tag and digest (below; theOrg #1031); keycloak's and
 # keycloak-db's digests are the example's at cb177851, unchanged since 701e893. keycloak's image
 # here is never run by identity-platform.sh: compose.keycloak-spiffe.yml replaces it with keycloak-spiffe's.
 # As in the example at e2f17119 (theOrg #1891; before it these were asyla's own changes), no
@@ -213,8 +214,11 @@ services:
     mem_limit: 1g
 
   # keycloak_realm.py in network mode, one-shot, profile ops. On identity-platform-net ONLY.
+  # Pinned on its own since theOrg #1031 (identity-platform PR 120's merge, the sign-in length), not
+  # by IDENTITY_PLATFORM_TAG, so a realm change recreates no container. identity-platform.sh's
+  # KEYCLOAK_CONFIGURE_IMAGE is the same text; a test compares them.
   keycloak-configure:
-    image: gitea.asyla.org/theorg/identity-platform-keycloak-configure:${IDENTITY_PLATFORM_TAG:?}
+    image: gitea.asyla.org/theorg/identity-platform-keycloak-configure:da1d0ca01dd8751f996cdaac9b76de941215da21@sha256:b2a6240f3b939313318c8c8461967d3ed4d20a133f2101bc73b09426501f647a
     profiles: [ops]
     restart: "no"
     environment:

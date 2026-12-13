@@ -21,6 +21,8 @@
 # living-ops and its oauth2-proxy cookie secret (configure writes both to OpenBao); nothing under
 # deploy/d05/ changed, nor any other image's source input (Dockerfiles, keycloak_backup.sh,
 # openldap_backup.sh, config/bootstrap.ldif); those images were rebuilt (registry read 2026-12-08).
+# Then da1d0ca0 (PR 120, theOrg #1031) for keycloak-configure alone, its own pin: keycloak_realm.py
+# sets the sign-in length; the other images stay at the pins above.
 # Keycloak through SecretSpec (theOrg #1716): every compose call names compose.yml, then
 # compose.keycloak-spiffe.yml (COMPOSE_F), so keycloak runs theOrg's keycloak-spiffe image, which
 # reads KC_DB_PASSWORD from OpenBao by its SPIFFE identity (d05/identity-platform/keycloak); no
@@ -313,7 +315,8 @@ fi
 DOCKER_DL="${DOCKER_DL:-/mnt/docker}"
 APP_ROOT="$DOCKER_DL/IdentityPlatform"
 IDENTITY_PLATFORM_ROOT="$APP_ROOT"
-# theOrg's four images are pinned to the commit this folder is written from; the two upstream
+# theOrg's openldap and two backup images are pinned to the commit this folder is written from
+# (keycloak-configure has its own pin since theOrg #1031, KEYCLOAK_CONFIGURE_IMAGE below); the two upstream
 # images (keycloak, postgres) are pinned by digest in compose.yml, and keycloak-spiffe, which
 # replaces upstream keycloak, by its own tag and digest in compose.keycloak-spiffe.yml, which this
 # tag does not move (2c9beed9 there since e2f17119 here: equal image content, and its sources are
@@ -323,6 +326,10 @@ IDENTITY_PLATFORM_ROOT="$APP_ROOT"
 IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-cb177851f7f7fab9957650f732655fa883970b40}"
 REGISTRY="gitea.asyla.org"
 export IDENTITY_PLATFORM_ROOT IDENTITY_PLATFORM_TAG
+# keycloak-configure's own pin (theOrg #1031: identity-platform PR 120's merge, the sign-in length),
+# so a realm change recreates no container: the same text as compose.yml's image, which a test
+# compares. IDENTITY_PLATFORM_TAG_OVERRIDE does not move it. Its tag is in Gitea's keep pattern.
+KEYCLOAK_CONFIGURE_IMAGE="$REGISTRY/theorg/identity-platform-keycloak-configure:da1d0ca01dd8751f996cdaac9b76de941215da21@sha256:b2a6240f3b939313318c8c8461967d3ed4d20a133f2101bc73b09426501f647a"
 
 # theOrg's root, "theOrg-v2 Root CA" (expires 2036-08-29), copied from internal-access
 # hosts/d03/upstream-ca/theorg-v2-root.pem (byte-identical to step-ca's /roots.pem, read
@@ -2130,8 +2137,8 @@ do_check_reset_off() {
 #     --without-realm`, which reads only KEYCLOAK_MAIL and the relay record, no Keycloak. After a
 #     failed configure there is no configured marker, so it runs this mode though a realm exists:
 #     configure again first (README). Its output says the live realm was not read.
-# It prints the mode it ran. The keycloak-configure image (compose.yml's name for it, as mirror_copy
-# builds its images) must be on d05 already: a missing one is refused (exit 3, no compose run), so a pull
+# It prints the mode it ran. The keycloak-configure image (compose.yml's name for it,
+# KEYCLOAK_CONFIGURE_IMAGE) must be on d05 already: a missing one is refused (exit 3, no compose run), so a pull
 # failure is never read as theOrg's exit 1. One value, IDP_DEPLOY_DEX_CLIENT_SECRET's (theOrg's only stdin name for
 # it, VAULT_DEX_CLIENT_SECRET), read and written as check-reset-off's. Refused (exit 3, no docker run,
 # nothing changed) with IDP_DEPLOY_DEX_CLIENT_SECRET in the environment, on a replica, cutover-state/
@@ -2166,7 +2173,7 @@ do_check_mail_off() {
     mode=without-realm
     args=(--without-realm)
   fi
-  if ! docker image inspect "$REGISTRY/theorg/identity-platform-keycloak-configure:$IDENTITY_PLATFORM_TAG" >/dev/null 2>&1 </dev/null; then
+  if ! docker image inspect "$KEYCLOAK_CONFIGURE_IMAGE" >/dev/null 2>&1 </dev/null; then
     echo "[ERROR] $sw: refused: the keycloak-configure image is not on d05; pull it first (the apps phase); nothing changed" >&2
     return 3
   fi
