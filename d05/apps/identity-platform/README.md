@@ -339,10 +339,9 @@ reads it (`KC_DB_PASSWORD` through SecretSpec, "Keycloak through SecretSpec (the
 d05 runs the tree before this change: `IDENTITY_PLATFORM_TAG` `2c9beed9`, with keycloak-db and
 openldap taking their values from compose. The order, each command run alone from the workstation:
 
-1. **Before the merge**: the operator adds `e2f1711931876a0d6c9176319a07adfbdfa4ddfc` to theOrg's
-   keep pattern in Gitea's UI (`d04/apps/gitea/README.md`, Registry retention). The whole field is
-   `GITEA_THEORG_KEEP_PATTERN` in `d04/apps/gitea/gitea.sh`, which this change already updates. A
-   tag the pattern does not name is deleted 7 days after its push.
+1. **Before the merge**: nothing to do in Gitea. `e2f1711931876a0d6c9176319a07adfbdfa4ddfc` is one of
+   the fixed commits in its rule. A later tag is pinned as `deploy-<sha>`, with a keeper run on d04
+   between the merge and the deploy (`d04/apps/gitea/README.md`, How a pinned image is kept).
 2. **Merge, then at once**, not at the 02:30 updater: the bootstrap, then the apps build, back to
    back. Once master reaches d05, the nightly backup (03:45, host-maintenance
    `config/maintenance.toml`) runs this tree's `identity-platform.sh backup`: before the apps build
@@ -415,11 +414,10 @@ openldap taking their values from compose. The order, each command run alone fro
 
   postgres reads `POSTGRES_PASSWORD` only on an empty data dir, so the old compose starts keycloak-db
   on the existing dir unchanged (above; lab/keycloak-db-no-env). The `keycloak-db-socket` volume is
-  left as an orphan, harmless (inference: nothing in the old tree mounts it). `2c9beed9` stays in
-  Gitea's keep pattern (`gitea.sh`: the back-out for the other images), so the old images stay
-  pullable (inference: the registry deletes only tags the pattern does not name). The revert also
-  takes `e2f17119` out of `gitea.sh`'s keep pattern (and Gitea's README); leave Gitea's field as it
-  is until that tag is no longer needed: `gitea.sh verify` warns for theOrg meanwhile.
+  left as an orphan, harmless (inference: nothing in the old tree mounts it). `2c9beed9` is
+  one of the fixed commits in Gitea's rule, so the old images stay pullable (inference: the registry
+  deletes only tags the rule does not match). Where the revert touches `d04/apps/gitea`, keep
+  master's lines: nobody edits that rule any more (its README, How a pinned image is kept).
 
 ### Deploying #1634 (from e2f17119; Living Ops sign-in, asyla #1948)
 
@@ -427,10 +425,9 @@ d05 runs `IDENTITY_PLATFORM_TAG` `e2f17119`. The change moves the tag to `cb1778
 else here; the realm's new client and the cookie secret come only from `configure`. Each command
 is run alone from the workstation, with the operator's approval of that command:
 
-1. **Before the images are 7 days old** (publish-images run 35400): the operator saves theOrg's
-   keep pattern in Gitea's UI with `cb177851f7f7fab9957650f732655fa883970b40`
-   (`d04/apps/gitea/README.md`, Registry retention; the whole field is `GITEA_THEORG_KEEP_PATTERN`
-   in `d04/apps/gitea/gitea.sh`). `e2f17119` stays in it for the back-out.
+1. **Before the merge**: nothing to do in Gitea. `cb177851f7f7fab9957650f732655fa883970b40`
+   (publish-images run 35400) and the back-out, `e2f17119`, are among the fixed commits in its rule.
+   A later tag is pinned as in #1891 step 1 (`d04/apps/gitea/README.md`, How a pinned image is kept).
 2. **Merge, then at once**, not at the 02:30 updater, the bootstrap, then the apps build, back to
    back (the nightly backup at 03:45 would otherwise run this tree's `backup`, which pulls the
    `cb177851` ops images with no registry login, as in #1891 step 2):
@@ -471,8 +468,8 @@ is run alone from the workstation, with the operator's approval of that command:
 
 - **Rollback**: revert this change's merge on master (an MR), then step 2's two commands. Client
   `living-ops` and the two OpenBao entries stay (inference: `e2f17119`'s `apply` does not name the
-  client and never deletes one). `e2f17119` stays in Gitea's keep pattern, so its images stay
-  pullable.
+  client and never deletes one). `e2f17119` is one of the fixed commits in Gitea's rule, so its
+  images stay pullable; where the revert touches `d04/apps/gitea`, keep master's lines.
 
 ### Deploying the sign-in length (theOrg #1031)
 
@@ -481,8 +478,8 @@ keycloak-configure at `da1d0ca0` sets realm theorg's sign-in to 9 hours idle and
 limit for each tool. Only `configure` writes these; merging and building change nothing in the
 realm. Each command is run alone from the workstation, with the operator's approval of that command:
 
-1. **Before 2026-12-20**: the operator saves theOrg's keep pattern in Gitea's UI (the whole field,
-   `GITEA_THEORG_KEEP_PATTERN` in `d04/apps/gitea/gitea.sh`; it has `da1d0ca0`).
+1. **Before the merge**: nothing to do in Gitea. `da1d0ca0` is pinned by digest and is one of the
+   fixed commits in its rule (`d04/apps/gitea/README.md`, How a pinned image is kept).
 2. A backup, then merge, then the bootstrap:
 
    ```bash
@@ -526,8 +523,9 @@ realm. Each command is run alone from the workstation, with the operator's appro
      identity-platform `DEPLOY.md`, "Rolling back"). 1800 and 36000 are Keycloak 26.8.2's defaults
      and what d05 is expected to have had (inference: they were not read); step 4's first log line
      is the record.
-  2. asyla pins that image here (`compose.yml`, `KEYCLOAK_CONFIGURE_IMAGE`, Gitea's keep pattern)
-     and runs steps 2 to 5 again; the first `configure` must log the two values going back.
+  2. asyla pins that image here by digest (`compose.yml`, `KEYCLOAK_CONFIGURE_IMAGE`; d04 keeps
+     it in Gitea: `d04/apps/gitea/README.md`, How a pinned image is kept) and runs steps 2 to 5
+     again; the first `configure` must log the two values going back.
 
   Lower limits end every sign-in already past them: those people sign in again.
 
@@ -569,9 +567,8 @@ Keycloak with it. d05's SPIRE gives that identity only to the container of compo
      deployed to d05, and SPIRE has its entry for keycloak's identity
      (`hostid.holder.any-image.d05.identity-platform.keycloak`; `holder-image add` also waits up to
      3 minutes for the entry and stops without it).
-  2. theOrg's keep pattern in Gitea (`d04/apps/gitea/README.md`, Registry retention) is set, in
-     Gitea's UI, to the block that README has, with `2c9beed9`: otherwise the registry deletes the
-     pinned tags 7 days after they were pushed.
+  2. Nothing to do in Gitea: `2c9beed9` is one of the fixed commits in its rule, and d04 keeps a
+     later image that is pinned by digest (`d04/apps/gitea/README.md`, How a pinned image is kept).
   3. This change is merged, and master's scripts tree is installed on d05 (the bootstrap below).
   4. `keycloak_holder.py deploy`, its `--dry-run` first: `add` (the images, `image-id keycloak`
      against the pin, then `holder-image add`), the deploy (`build_host.py d05 build --only apps
@@ -631,10 +628,9 @@ Keycloak with it. d05's SPIRE gives that identity only to the container of compo
     the operator's approval of that exact step, by `reboot_proof.py` (below, A d05 reboot proof).
 - **Rollback**: revert this change's merge on master (an MR): the pin goes back to `10b25f39`,
   there is no override, and `identity-platform.sh` maps `IDP_KEYCLOAK_DB_PASSWORD` onto
-  `KC_DB_PASSWORD` again. `10b25f39` stays in Gitea's keep pattern for this. The revert also takes
-  `2c9beed9` out of `d04/apps/gitea/gitea.sh`'s keep pattern (and Gitea's README); leave Gitea's
-  field as it is, with `2c9beed9`, until that tag is no longer needed: `gitea.sh verify` warns for
-  theOrg meanwhile (and still passes). Then install master on d05 (the bootstrap command above) and
+  `KC_DB_PASSWORD` again. `10b25f39` is one of the fixed commits in Gitea's rule, so its images
+  stay. Where the revert touches `d04/apps/gitea`, keep master's lines: nobody edits that rule any
+  more (its README, How a pinned image is kept). Then install master on d05 (the bootstrap command above) and
   deploy, whose `up` recreates keycloak on the plain image and openldap on `10b25f39`'s. Since
   theOrg #1891 that revert touches the same lines of `identity-platform.sh` and `d05/host.toml`, so
   it is a hand merge, not a plain revert: the plain image needs `KC_DB_PASSWORD` from compose, so
@@ -742,7 +738,7 @@ runs the cutover image's `unpack` into the two dirs the restores read (`backup/`
   merged as `8ff2201a`, #89 as `bb456ee`, #98 as `d706369c`, #112 in `10b25f39`). From `10b25f39`
   the cutover image's inputs did not change: it was rebuilt, differing only in apt logs (above). It
   stayed at `2c9beed9` when `IDENTITY_PLATFORM_TAG` moved to `e2f17119`: d05's cutover is done,
-  nothing ties the two, and Gitea's keep pattern keeps `2c9beed9`. The image is
+  nothing ties the two, and `2c9beed9` is one of the fixed commits in Gitea's rule. The image is
   `gitea.asyla.org/theorg/identity-platform-cutover-bundle:<that commit>`.
 - The relay: the operator copies pack's output on the Mini into the commands below: its `version`
   line (`m5-<12 hex>`, fetch-bundle's ARG) and its three sha256 lines, `manifests-sha256`,

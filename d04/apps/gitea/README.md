@@ -34,7 +34,8 @@ the 02:30 `scripts` task, which rewrites this script in place and must not run w
 
 `gitea.sh backup` refuses (`[ERROR]`, exit 1) unless `gitea.asyla.org` resolves to one of this
 host's addresses (`getent ahostsv4`, `hostname -I`): every host's copy backs up to the same mirror,
-so only the host that serves Gitea may write it. `restore`, `verify` and the others do not check.
+so only the host that serves Gitea may write it. `keep-pins` refuses the same way; `restore`, `verify`
+and the others do not check.
 
 Not backed up: `data/ssh/` (host keys for the built-in sshd, root-only; nothing can reach that sshd and
 the container regenerates the keys) and `gitea.db-journal`.
@@ -65,71 +66,32 @@ Three package cleanup rules, turned on 2026-11-04 with the operator's approval, 
 theOrg's keep pattern, the whole field:
 
 ```text
-(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|e2f1711931876a0d6c9176319a07adfbdfa4ddfc|4e83164e8d6a8b875cf524c13c90078ccb5bdbd2|14476a2cb0edd22a1dc553fabf4f49d466589b41|044cc56dd2d39e20f81c085549ca0303ac7998b9|97cc077e4243effa4ea2dfa12d04e8ca86fba31e|cb177851f7f7fab9957650f732655fa883970b40|393fefc065fbe69f12eadc5a4654ce082b99caa5|5e3aaea6e456c839a7750bc406398cb27b654591|ac1e4afbfdea17b8065314755011a0c8dc3387b7|f4a365403e4aea0b8563d9097af9d191b795bde8|bb6554cd1d3b9c87300410dc776be7554983a12b|da1d0ca01dd8751f996cdaac9b76de941215da21|hostid-[0-9]{8}(\.[0-9]+)?)
+(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|e2f1711931876a0d6c9176319a07adfbdfa4ddfc|4e83164e8d6a8b875cf524c13c90078ccb5bdbd2|14476a2cb0edd22a1dc553fabf4f49d466589b41|044cc56dd2d39e20f81c085549ca0303ac7998b9|97cc077e4243effa4ea2dfa12d04e8ca86fba31e|cb177851f7f7fab9957650f732655fa883970b40|393fefc065fbe69f12eadc5a4654ce082b99caa5|5e3aaea6e456c839a7750bc406398cb27b654591|ac1e4afbfdea17b8065314755011a0c8dc3387b7|f4a365403e4aea0b8563d9097af9d191b795bde8|bb6554cd1d3b9c87300410dc776be7554983a12b|da1d0ca01dd8751f996cdaac9b76de941215da21|deploy-.+|hostid-[0-9]{8}(\.[0-9]+)?)
 ```
 
-- **Keep pattern:** `aa1af97a` and `beff7c55...-20261126` (d06) and `d706369c` (d05) are the tags
-  pinned on 2026-11-26, when the operator set them (asyla #1508). `10b25f39` is d05's pin since
-  2026-12-01, in place of `d706369c`. `hostid-[0-9]{8}(\.[0-9]+)?` is every release of theOrg's
-  `workload-identity-hostid` image, which hosts pin by digest and which has no `latest` (asyla
-  #1745; theOrg workload-identity `DEPLOY.md`, "Images"). `19012224` is the theOrg observability
-  commit of the emporia-collector image that d06 pins by digest (asyla #1811), in the rule since
-  2026-12-04. `40afd21` is the one of the scrape-proxy image and of the loki-gateway image that d06 pins by
-  digest (asyla #1835; all three gateways run that image since asyla #1848); one entry covers both, in the rule since 2026-12-05. `696e155` is theOrg
-  communications' commit of the vector image that d06 pinned by tag until theOrg #1892 (asyla
-  #1844), kept for the back-out (communications `README.md`, Vector by SPIFFE identity).
-  `3572ad8` is the one of the alert-relay image that d06 will pin by digest, theOrg observability
-  PR 403's merge (asyla #1849). `6ff1842a` is theOrg communications' commit of the mail-relay image
-  that d06 pins by digest, PR 57's merge (asyla #1861); `aa1af97a`, the relay's tag before it, stays
-  for the back-out (communications `README.md`, Mail relay). `2c9beed9` is d05's pin since
-  asyla-hosts' MR for theOrg #1716 (Keycloak through SecretSpec): theOrg identity-platform's
-  merged main, the tag of the keycloak-spiffe image d05 pins by digest, of the cutover bundle's
-  and, until #116 below, of the other identity-platform images d05 pins by `IDENTITY_PLATFORM_TAG`;
-  `10b25f39`, d05's pin before it, stays for the back-out (identity-platform `README.md`, Keycloak
-  through SecretSpec). `e2f17119` is d05's `IDENTITY_PLATFORM_TAG` since theOrg identity-platform
-  #116 (theOrg #1891); `2c9beed9` stays, as keycloak-spiffe's and the cutover bundle's pin and the
-  other images' back-out. `4e83164e` is theOrg communications' commit of the
-  communications-vector-spiffe image that d06 pins by digest, PR 61's merge (theOrg #1892);
-  `696e155` stays for the back-out. `14476a2c` is theOrg observability's commit of the
-  observability-vector-spiffe image that d06 pins by digest for `vector-1`, PR 407's merge (asyla
-  #1935); its back-out is `observability-vector` at `OBSERVABILITY_TAG`, as before. `044cc56d` is
-  theOrg living-ops' commit of the living-ops-collector and living-ops-nginx-tls images that d06
-  pins by digest, living-ops main at its hand-off (theOrg #1947, asyla #1948); the first pin there,
-  so no back-out image. `97cc077e` is theOrg living-ops' commit of the living-ops-collector,
-  living-ops-oauth2-proxy and living-ops-nginx-tls images that d06 pins by digest, living-ops main
-  with sign-in through oauth2-proxy (theOrg #1635, asyla #1948); `044cc56d` stays for the
-  collector's and the web's back-out (oauth2-proxy's first pin has none). `cb177851` is d05's
-  `IDENTITY_PLATFORM_TAG` since theOrg identity-platform #119 (Keycloak client `living-ops`; theOrg
-  #1634, asyla #1948); `e2f17119` stays for the back-out. `393fefc0` is theOrg living-ops' commit
-  of the living-ops-collector, living-ops-oauth2-proxy and living-ops-nginx-tls images that d06
-  pins by digest, living-ops PR #15's merge, the blank-panels fix (asyla #1948); `97cc077e` stays
-  for the back-out. `5e3aaea6` is theOrg communications' commit of the communications-nats,
-  -chat-api, -webhook-to-mq and -backup images that d06 pins by tag, PR 63's merge (theOrg #1031);
-  `beff7c55...-20261126`, their tag before it, stays for the back-out. `ac1e4afb` is theOrg
-  living-ops' commit of the three living-ops images that d06 pins by digest, living-ops PR #17's merge,
-  the open tickets (theOrg #1638, asyla #2192); `393fefc0` stays for the back-out.
-  `f4a36540` is living-ops' commit of the same three images, PR #18's merge, the Staff harness
-  debugger (asyla #2209); `ac1e4afb` stays for the back-out. `bb6554cd` is
-  theOrg communications' commit of the same four images as `5e3aaea6`, PR 64's merge (theOrg #1031);
-  `5e3aaea6` stays for the back-out. `da1d0ca0` is theOrg identity-platform's commit of the
-  keycloak-configure image that d05 pins by digest, PR 120's merge, the sign-in length (theOrg
-  #1031); `cb177851` stays, for openldap and the two backup images and for the back-out.
-  The pattern sees the tag only, so it keeps those commits' other images too. Until the operator
-  sets the whole field above, `gitea.sh verify` warns for theOrg and still passes.
+- **Keep pattern:** final since asyla #2224. Nobody edits it any more, here or in Gitea: a new pin is
+  kept by a tag, not by the rule ([below](#how-a-pinned-image-is-kept)). Its three parts:
+  - 22 commits: every pin and back-out image as of 2026-12-13, a fixed list. What each one is for is in
+    this file's history (`git log -p` up to commit `72b34c7`).
+  - `deploy-.+`: the tags that `gitea.sh keep-pins` puts on the images that hosts pin.
+  - `hostid-[0-9]{8}(\.[0-9]+)?`: every release of theOrg's `workload-identity-hostid` image, which
+    hosts pin by digest and which has no `latest` (asyla #1745; theOrg workload-identity
+    `DEPLOY.md`, "Images").
+
+  The pattern sees the tag only, so it keeps those commits' other images too. Until the operator has
+  saved the whole field above once, `gitea.sh verify` warns for theOrg and still passes.
   - Gitea matches it, ignoring case, against the whole version (tag) and not the image's name,
     because "Match full name" is off: turn that on and it matches nothing
     ([cleanup.go](https://github.com/go-gitea/gitea/blob/146cc3eec57174711eac0e0a0c7b38670c6e3922/services/packages/cleanup/cleanup.go#L61-L68)).
     It compiles `\A<pattern>\z`, so the outer parentheses must stay: without them the anchors bind
     only to the first and last alternative
     ([package_cleanup_rule.go](https://github.com/go-gitea/gitea/blob/146cc3eec57174711eac0e0a0c7b38670c6e3922/models/packages/package_cleanup_rule.go#L46-L52)).
-  - A tag that a host pins and that is neither here nor `latest` is deleted once it is 7 days old.
-    A pin by digest needs its tag here as well: once no tag has that digest, it goes too (inference
-    from "Always kept" below, not tried). On a re-pin, add the new tag to the rule, here, in `gitea.sh`
-    (`GITEA_THEORG_KEEP_PATTERN`) and in `scripts/tests/test_gitea_verify.sh` (`PINS`), before the
-    old one goes.
-  - In the web page, replace the whole field with the block above: `verify` compares the text, so
-    the same alternatives in another order warn too. First look that the field has no alternative
-    that the block lacks.
+  - A tag that the pattern does not match and that is not `latest` is deleted once it is 7 days old.
+    A digest stays while any tag of the image holds it, and goes with its last tag (proven on throwaway
+    Gitea 1.27.3 and 28.4.0 servers, asyla #2224, `asyla-2224-proof.md`).
+  - If the field ever has to be set again (a new Gitea, a rule changed by mistake), replace the whole
+    field with the block above: `verify` compares the text, so the same alternatives in another
+    order warn too. First look that the field has no alternative that the block lacks.
 - **Set in the web UI only:** Gitea 1.27.3 has no REST API for cleanup rules (org Settings →
   Packages → Cleanup rules, `/org/<owner>/settings/packages/rules`). Don't open theOrg's Preview
   page: on 2026-11-04 it held the database for 207 s and Gitea's health check failed meanwhile.
@@ -173,11 +135,92 @@ theOrg's keep pattern, the whole field:
   02:00-02:59 does not exist on 2027-03-14. The old 01:30 would overlap deploy-all from 2027-03-15.
 - **Why:** the registry grew about 2 GB a day from per-commit images (theOrg pushes every image
   tagged with the commit on each push to main), filling d04's disk and slowing the nightly backup.
-  Hosts follow `latest` and are redeployed weekly, or pin a tag that the keep pattern must name.
+  Hosts follow `latest` and are redeployed weekly, or pin an image, which is then kept as below.
 - `gitea.sh verify` prints the rules (read-only) and warns when one is missing or differs from the
-  table and the keep pattern above (it does not read "Match full name").
+  table and the keep pattern above. While "Match full name" is on in theOrg's rule, `keep-pins` fails.
 
 History and the decision: asyla hub backlog `2026-11-03-hosts-gitea-registry-retention-for-theorg-images`.
+
+### How a pinned image is kept
+
+Pin the image in this repo and merge. That is all: every night d04 puts a tag that starts with `deploy-`
+on each theOrg image that a host pins, and the rule keeps every such tag (asyla #2224).
+
+- **To pin a new image**, write it in the host's `compose.yml` or app script in one of two ways. A repo
+  test refuses any other form.
+  - **By digest:** `gitea.asyla.org/theorg/NAME:<sha>@sha256:<digest>`. It can deploy as soon as it is
+    merged: the image is there already, and the next night's run keeps it.
+  - **By tag:** `gitea.asyla.org/theorg/NAME:deploy-<sha>`, where `<sha>` is a tag that theOrg published.
+    This is for one setting that moves several images together, such as communications' `COMMS_TAG`.
+    The `deploy-` tag does not exist until the keeper has made it, so after the merge run the keeper (below),
+    then deploy.
+
+  Merge within a week of the image's publish: an image that no pin names is deleted once it is 7 days old,
+  and the keeper cannot bring it back. A pin on a branch does not count, only one on master.
+- **At night:** the 02:30 `scripts` task runs d04's `update_scripts.sh`, which reads the pins of every
+  host from master, writes them to `theorg-pins.txt` beside this file, and runs `gitea.sh keep-pins`
+  (`keep_pins.py`). That is before the 03:10 cleanup. For a pin by digest the tag is
+  `deploy-<sha>.<first 12 digits of the digest>`; for a pin by tag it is the pinned tag itself. Nothing is built or
+  uploaded again: the new tag is a second name for the same image.
+- **If the keeper fails**, the scripts run fails with it, so host-maintenance reports it; the scripts
+  themselves are installed by then, and the next night tries again. Fix it within a few days: a new image
+  is deleted at 7 days. Only where no Gitea runs, or another host serves `gitea.asyla.org`, does the run
+  just warn (`keep-pins` exits 3).
+- **If the pin list is incomplete**, the scripts run ends with exit 1 and "The pin list is incomplete". The scripts
+  are installed, and the keeper did add and renew the tags of every pin in the list. But a line of the
+  repo names a theOrg image that the list does not explain: it has a variable that nothing resolves, or the
+  image stands in neither an `image:` line nor an assignment in an app script. That image has no `deploy-` tag
+  and can be deleted at 7 days. Until it is fixed nothing is pruned, and each run ends with exit 1.
+  - The run's log has an `[ERROR]` line with the file and line number. The same check is a repo test, and from a clone
+    it is `python3 d04/apps/gitea/keep_pins.py list --repo .` (exit 2: incomplete; it reads the last commit).
+  - To fix it, pin the image in one of those two places; or reword the line, when it only mentions an image; or,
+    when the line uses an image that is pinned elsewhere, add it to `ALLOWED` in `keep_pins.py`: the file, a
+    text that the line contains, and the reason.
+  - Only a name with the registry counts: `gitea.asyla.org/theorg/NAME:` or `@sha256:`, also with the registry in a
+    variable. `theorg/NAME` alone does not, nor does a comment.
+- **Weekly renewal:** the keeper puts a pinned `deploy-` tag again, on the same image, once the tag is over 7
+  days old. That restarts its age, so an old tag is one that nothing has pinned for a while.
+- **Temporary token:** when something must change, the keeper makes a token for the admin user `shepner`, named
+  `keep-pins-...`, that can write packages, and deletes it before it ends. A run that is killed can
+  leave one. Then `verify` warns and every `keep-pins` fails, naming it, until it is deleted: sign in on the
+  web as `shepner`, Settings, Applications, delete the tokens that start with `keep-pins-`.
+- **To run it at once**, from the workstation. This installs master on d04, which also runs the keeper:
+
+  ```bash
+  cd ~/local/asyla && python3 core/tools/credentials.py exec ASYLA_HOSTS_DEPLOY_USER ASYLA_HOSTS_DEPLOY_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d04 build --only bootstrap --apply
+  ```
+
+  Then, on d04, see what is left to do (changes nothing) and do it. `keep-pins` exits 0 when every pin is kept:
+
+  ```bash
+  ~/scripts/d04/apps/gitea/gitea.sh keep-pins-plan
+  ```
+
+  ```bash
+  ~/scripts/d04/apps/gitea/gitea.sh keep-pins
+  ```
+- **To roll back** a pin, revert its commit and deploy. The older image is still there if it is one of the
+  22 in the rule, or if its `deploy-` tag has not been pruned. A pin by digest then pulls also when the `<sha>`
+  tag in it is gone: Gitea still serves the digest (proven, same proof), and Docker asks for the digest only
+  (read in its source, no pull tried).
+  - An image that is pinned and replaced between two nights never gets a `deploy-` tag, because the keeper sees only
+    the pins that master has at night. Gitea deletes it at 7 days. If it must stay for a rollback, run the
+    keeper by hand (above) while master still pins it.
+- **Pruning:** the keeper deletes a `deploy-` tag only when no host pins its digest, its age is more than 30 days,
+  and the digest is not one of the 3 newest unpinned digests that `deploy-` tags of that image hold. It
+  deletes no other tag.
+  - It deletes nothing when the pin list is incomplete, more than 3 days old or dated in the future, or when any pin
+    has an error or no confirmed `deploy-` tag; and nothing of an image whose tags it added or renewed in
+    the same run.
+  - If the keeper has not run for weeks, an image that was pinned until lately looks old, because nothing
+    renewed its tag. Once it is unpinned it can go without the 30 days; the 3 newest stay.
+  - If d04's clock jumps forward, unpinned tags can go too early in the same way. Pinned ones never do.
+- **`gitea.sh verify` warns**, and still passes, when a pinned image has no tag that the rule keeps, when the pin
+  list is missing, incomplete or more than 3 days old, and when the rule in Gitea is not the text above. For the first
+  two, run the keeper as above and read what it says.
+- **To undo all this**, revert the change on master and install it on d04 (the first command above). Leave the
+  rule and the `deploy-` tags alone: hosts may pin them, and the rule goes on keeping them. A new
+  pin then needs its tag in the rule again, by hand.
 
 ## Break-glass admin access (no identity provider)
 

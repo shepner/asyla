@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gitea on d04 (copied from d03/apps/gitea at the move; verify differs). Usage: gitea.sh [switch ...] e.g. backup|restore|update|refresh|up|down|restart|verify|cron-config|oidc-plan|oidc-apply|local-password-plan|local-password-retire|local-password-set|logs
+# Gitea on d04 (copied from d03/apps/gitea at the move; verify differs). Usage: gitea.sh [switch ...] e.g. backup|restore|update|refresh|up|down|restart|verify|cron-config|keep-pins-plan|keep-pins|oidc-plan|oidc-apply|local-password-plan|local-password-retire|local-password-set|logs
 # Switches can be combined (e.g. down backup up). Run from anywhere; loads ~/scripts/docker/common.env.
 # Data under /mnt/docker/Gitea; backup mirrors it to /mnt/nas/data1/docker/Gitea/mirror (Gitea briefly stopped).
 
@@ -128,12 +128,14 @@ do_backup() {
 # a replica) would overwrite the live Gitea's backup with its own data. The serving host is the one
 # the name resolves to (d03: 10.0.0.62, its own address, 2026-10-15). Exits: the dispatcher would
 # take a return 1 for an unknown switch and print the usage.
+# require_serving_host [what is refused and why] [exit code when another host serves it, default 1]:
+# the default text is backup's. A name that does not resolve is always exit 1.
 GITEA_SERVED_NAME="gitea.asyla.org"
 require_serving_host() {
   local addrs mine a m
   addrs="$(getent ahostsv4 "$GITEA_SERVED_NAME" 2>/dev/null | awk '{print $1}' | sort -u)" || addrs=""
   if [ -z "$addrs" ]; then
-    echo "[ERROR] $GITEA_SERVED_NAME does not resolve here; not backing up (only the host that serves it backs up to $BACKUP_DIR)" >&2
+    echo "[ERROR] $GITEA_SERVED_NAME does not resolve here; ${1:-not backing up (only the host that serves it backs up to $BACKUP_DIR)}" >&2
     exit 1
   fi
   mine="$(hostname -I 2>/dev/null)" || mine=""
@@ -142,7 +144,29 @@ require_serving_host() {
       [ "$a" = "$m" ] && return 0
     done
   done
-  echo "[ERROR] $GITEA_SERVED_NAME resolves to ${addrs//$'\n'/ }, not to this host (${mine:-no address}); not backing up: $BACKUP_DIR belongs to the host that serves it" >&2
+  echo "[ERROR] $GITEA_SERVED_NAME resolves to ${addrs//$'\n'/ }, not to this host (${mine:-no address}); ${1:-not backing up: $BACKUP_DIR belongs to the host that serves it}" >&2
+  exit "${2:-1}"
+}
+
+# For keep-pins: exits 3 where no Gitea runs (a new host before its first start, a stopped Gitea, no
+# docker daemon), 1 when docker cannot say. d04's update_scripts.sh reports every exit but 0 and 3.
+require_gitea_running() {
+  local out
+  if ! command -v docker >/dev/null; then
+    echo "[ERROR] No docker here; not changing image tags" >&2
+    exit 3
+  fi
+  if out="$(docker container inspect -f '{{.State.Running}}' gitea 2>&1)"; then
+    [ "$out" = true ] && return 0
+    echo "[ERROR] The gitea container is not running; not changing image tags" >&2
+    exit 3
+  fi
+  out="${out##*$'\n'}"
+  echo "[ERROR] No running gitea container: ${out:-docker gave no reason}; not changing image tags" >&2
+  case "$out" in
+    *"ermission denied"*) exit 1 ;;
+    *"No such container"*|*"Cannot connect to the Docker daemon"*|*"failed to connect to the docker API"*) exit 3 ;;
+  esac
   exit 1
 }
 
@@ -194,6 +218,7 @@ do_verify() {
     rc=1
   fi
   check_cleanup_rules
+  check_pins
   check_cron_config
   return "$rc"
 }
@@ -204,48 +229,13 @@ do_verify() {
 # build_host.py verify, the empty Gitea of test_gitea_verify_test01.sh), and a failed verify after an
 # applied update rolls the image back (host-maintenance), which would not fix a rule.
 GITEA_CLEANUP_OWNERS="theOrg asyla personal"
-# theOrg's "Keep versions matching" (README, "Keep pattern"): the tags d05 and d06 pin, and every
-# release of theOrg's hostid image. The other owners' is empty. The outer parentheses are needed:
-# Gitea matches \A<pattern>\z. No single quote in it: it goes into a SQL string.
-# The eighth, 3572ad8 (alert-relay, as d06's compose.yml pins it), is theOrg observability PR 403's
-# merge (asyla #1849). The ninth, 6ff1842a (mail-relay, as d06's communications compose.yml pins
-# it), is theOrg communications PR 57's merge (asyla #1861). The tenth, 2c9beed9 (keycloak-spiffe,
-# as d05's compose.keycloak-spiffe.yml pins it, and d05's other identity-platform images), is
-# theOrg identity-platform's merged main (theOrg #1716); 10b25f39, d05's pin before it, stays for
-# the back-out. The eleventh, e2f17119, is d05's IDENTITY_PLATFORM_TAG since theOrg identity-platform
-# #116 (theOrg #1891); 2c9beed9 stays: keycloak-spiffe and the cutover bundle still pin it, and it
-# is the back-out for the other images. The twelfth, 4e83164e (communications-vector-spiffe, as
-# d06's communications compose.yml pins it by digest), is theOrg communications PR 61's merge
-# (theOrg #1892); 696e155, vector's image before it, stays for the back-out. The thirteenth,
-# 14476a2c (observability-vector-spiffe, as d06's observability compose.yml pins it by digest for
-# vector-1), is theOrg observability PR 407's merge (asyla #1935); vector-1's image before it,
-# observability-vector at OBSERVABILITY_TAG, is the back-out. The fourteenth, 044cc56d
-# (living-ops-collector and living-ops-nginx-tls, as d06's living-ops compose.yml pins them by
-# digest), is theOrg living-ops main at its hand-off (theOrg #1947, asyla #1948); the first pin
-# there, so no back-out image. The fifteenth, 97cc077e (living-ops-collector,
-# living-ops-oauth2-proxy and living-ops-nginx-tls, as d06's living-ops compose.yml pins them by
-# digest), is theOrg living-ops main with sign-in through oauth2-proxy (theOrg #1635, asyla #1948);
-# 044cc56d stays for the collector's and the web's back-out (oauth2-proxy's first pin has none).
-# The sixteenth, cb177851, is d05's IDENTITY_PLATFORM_TAG since theOrg identity-platform #119
-# (Keycloak client living-ops; theOrg #1634, asyla #1948); e2f17119 stays for the back-out.
-# The seventeenth, 393fefc0 (living-ops-collector, living-ops-oauth2-proxy and
-# living-ops-nginx-tls, as d06's living-ops compose.yml pins them by digest), is theOrg living-ops
-# PR #15's merge, the blank-panels fix (asyla #1948); 97cc077e stays for the back-out.
-# The eighteenth, 5e3aaea6 (communications-nats, -chat-api, -webhook-to-mq and -backup, as d06's
-# communications.sh pins them by tag), is theOrg communications PR 63's merge (theOrg #1031);
-# beff7c55...-20261126, their tag before it, stays for the back-out.
-# The nineteenth, ac1e4afb (the three living-ops images, as d06's living-ops compose.yml pins them
-# by digest), is theOrg living-ops PR #17's merge, the open tickets (theOrg #1638, asyla #2192);
-# 393fefc0 stays for the back-out.
-# The twentieth, f4a36540 (the same three images), is theOrg living-ops PR #18's merge, the Staff
-# harness debugger (asyla #2209); ac1e4afb stays for the back-out.
-# The twenty-first, bb6554cd (communications-nats, -chat-api, -webhook-to-mq and -backup, as d06's
-# communications.sh pins them by tag), is theOrg communications PR 64's merge (theOrg #1031);
-# 5e3aaea6 stays for the back-out.
-# The twenty-second, da1d0ca0 (keycloak-configure alone, as d05's identity-platform compose.yml pins
-# it by digest), is theOrg identity-platform PR 120's merge, the sign-in length (theOrg #1031);
-# cb177851 stays, for openldap and the two backup images and for the back-out.
-GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|e2f1711931876a0d6c9176319a07adfbdfa4ddfc|4e83164e8d6a8b875cf524c13c90078ccb5bdbd2|14476a2cb0edd22a1dc553fabf4f49d466589b41|044cc56dd2d39e20f81c085549ca0303ac7998b9|97cc077e4243effa4ea2dfa12d04e8ca86fba31e|cb177851f7f7fab9957650f732655fa883970b40|393fefc065fbe69f12eadc5a4654ce082b99caa5|5e3aaea6e456c839a7750bc406398cb27b654591|ac1e4afbfdea17b8065314755011a0c8dc3387b7|f4a365403e4aea0b8563d9097af9d191b795bde8|bb6554cd1d3b9c87300410dc776be7554983a12b|da1d0ca01dd8751f996cdaac9b76de941215da21|hostid-[0-9]{8}(\.[0-9]+)?)'
+# theOrg's "Keep versions matching" (README, "Keep pattern"). The other owners' is empty. The outer
+# parentheses are needed: Gitea matches \A<pattern>\z. No single quote in it: it goes into a SQL string.
+# The text is final (asyla #2224): never add or remove a commit here. The rule can be changed only by
+# hand in the web UI, so every change here would need a paste there. The 22 commits are the pins and
+# back-outs of 2026-12-13, frozen so that none of them had a gap. Since then a pin is kept by its
+# deploy- tag, which keep-pins adds (README, "How a pinned image is kept").
+GITEA_THEORG_KEEP_PATTERN='(aa1af97aba037256eb10b0de16bd5b91bcab870e|beff7c55c9880facd23a1c289f667de5c1692795-20261126|d706369c435a092948f4e86fad36f1a8a74cac51|10b25f3905dd3240cf9651773a17b8d41eb29adb|19012224e30a1cfa1b53fc42c1d21d95f23e07cf|40afd21b0975e66b9ed69ca3b35c682a77c776db|696e15527e0dedc6d58f405b920f9382d351e170|3572ad8b14ca020ecf8eace649e9b1b4027a7585|6ff1842a27931ec34c30abda10803643d984a18c|2c9beed9b87b48d5fd24df784bcac3c18b112afa|e2f1711931876a0d6c9176319a07adfbdfa4ddfc|4e83164e8d6a8b875cf524c13c90078ccb5bdbd2|14476a2cb0edd22a1dc553fabf4f49d466589b41|044cc56dd2d39e20f81c085549ca0303ac7998b9|97cc077e4243effa4ea2dfa12d04e8ca86fba31e|cb177851f7f7fab9957650f732655fa883970b40|393fefc065fbe69f12eadc5a4654ce082b99caa5|5e3aaea6e456c839a7750bc406398cb27b654591|ac1e4afbfdea17b8065314755011a0c8dc3387b7|f4a365403e4aea0b8563d9097af9d191b795bde8|bb6554cd1d3b9c87300410dc776be7554983a12b|da1d0ca01dd8751f996cdaac9b76de941215da21|deploy-.+|hostid-[0-9]{8}(\.[0-9]+)?)'
 
 gitea_sql_ro() {
   docker exec -u git gitea sqlite3 -readonly -cmd ".timeout 5000" /data/gitea/gitea.db "$1"
@@ -253,28 +243,70 @@ gitea_sql_ro() {
 
 check_cleanup_rules() {
   local rules good owner missing=""
-  if ! rules="$(gitea_sql_ro "select r.id, u.name, r.enabled, r.type, r.keep_count, r.remove_days, quote(r.keep_pattern), quote(r.remove_pattern) from package_cleanup_rule r join user u on u.id = r.owner_id order by r.id;" 2>&1)"; then
+  if ! rules="$(gitea_sql_ro "select r.id, u.name, r.enabled, r.type, r.keep_count, r.remove_days, quote(r.keep_pattern), quote(r.remove_pattern), r.match_full_name from package_cleanup_rule r join user u on u.id = r.owner_id order by r.id;" 2>&1)"; then
     echo "[WARN] Could not read the package cleanup rules: ${rules##*$'\n'}" >&2
     return 0
   fi
-  echo "[INFO] Package cleanup rules (id|owner|enabled|type|keep_count|remove_days|keep_pattern|remove_pattern):"
+  echo "[INFO] Package cleanup rules (id|owner|enabled|type|keep_count|remove_days|keep_pattern|remove_pattern|match_full_name):"
   if [ -n "$rules" ]; then
     printf '%s\n' "$rules" | sed 's/^/         /'
   else
     echo "         (none)"
   fi
   # The owners whose rule is as the README's table has it.
-  good="$(gitea_sql_ro "select u.name from package_cleanup_rule r join user u on u.id = r.owner_id where r.enabled = 1 and r.type = 'container' and r.keep_count = 0 and r.remove_days = 7 and r.keep_pattern = case u.name when 'theOrg' then '$GITEA_THEORG_KEEP_PATTERN' else '' end and r.remove_pattern = '';" 2>/dev/null)" || good=""
+  good="$(gitea_sql_ro "select u.name from package_cleanup_rule r join user u on u.id = r.owner_id where r.enabled = 1 and r.type = 'container' and r.keep_count = 0 and r.remove_days = 7 and r.keep_pattern = case u.name when 'theOrg' then '$GITEA_THEORG_KEEP_PATTERN' else '' end and r.remove_pattern = '' and r.match_full_name = 0;" 2>/dev/null)" || good=""
   for owner in $GITEA_CLEANUP_OWNERS; do
     grep -qxF "$owner" <<<"$good" || missing="$missing $owner"
   done
   if [ -n "$missing" ]; then
-    echo "[WARN] No enabled container cleanup rule with keep_count 0, remove_days 7, the README's keep pattern and no remove pattern for:$missing (README, Registry retention)" >&2
+    echo "[WARN] No enabled container cleanup rule with keep_count 0, remove_days 7, the README's keep pattern, no remove pattern and \"Match full name\" off for:$missing (README, Registry retention)" >&2
     case "$missing " in
       *" theOrg "*) echo "[WARN] theOrg's keep pattern in the README: $GITEA_THEORG_KEEP_PATTERN" >&2 ;;
     esac
   else
     echo "[INFO] Cleanup rules for ${GITEA_CLEANUP_OWNERS// /, } as in the README"
+  fi
+}
+
+# The theOrg images that the hosts pin (README, "How a pinned image is kept"): d04's update_scripts.sh
+# writes the list, keep_pins.py gives each pin a deploy- tag. A variable so that tests can point at a
+# fixture.
+GITEA_PINS_FILE="${GITEA_PINS_FILE:-$SCRIPT_DIR/theorg-pins.txt}"
+
+# keep_pins <plan|apply|verify>. A pin is safe only if the rule that Gitea runs keeps it, so the
+# keeper gets that rule's pattern from the DB, not the one above: until that one is pasted into
+# Gitea, apply adds the tags and still fails. No rule gives an empty pattern, which keeps no pin.
+# Nor does a rule with "Match full name" on: Gitea then matches the pattern against NAME/TAG, so no
+# deploy- tag matches (README, "Keep pattern"); apply still adds the tags, which are kept once it is
+# off again. verify above warns when the rule is off.
+keep_pins() {
+  local live level=ERROR full rc=0
+  [ "$1" = verify ] && level=WARN
+  if ! live="$(gitea_sql_ro "select r.match_full_name, r.keep_pattern from package_cleanup_rule r join user u on u.id = r.owner_id where u.name = 'theOrg' and r.type = 'container';")"; then
+    echo "[$level] Could not read theOrg's keep pattern from Gitea's DB" >&2
+    return 1
+  fi
+  full="${live%%|*}"                 # sqlite3 separates the columns with |, which the pattern holds too
+  live="${live#*|}"
+  if [ "${full:-0}" != 0 ]; then
+    live=""
+    [ "$1" = verify ] || rc=1
+  fi
+  python3 "$SCRIPT_DIR/keep_pins.py" "$1" --pins "$GITEA_PINS_FILE" --keep-pattern="$live" || rc=1
+  if [ "${full:-0}" != 0 ]; then
+    echo "[$level] \"Match full name\" is ON in theOrg's cleanup rule: Gitea keeps NO deploy- tag and deletes the pinned images once they are 7 days old. Turn it off now (org theOrg, Settings, Packages, Cleanup rules; README, Registry retention)" >&2
+  fi
+  return "$rc"
+}
+
+# For verify: a warning, never a failure, for the reason above GITEA_CLEANUP_OWNERS.
+check_pins() {
+  if ! command -v python3 >/dev/null || [ ! -f "$SCRIPT_DIR/keep_pins.py" ]; then
+    echo "[WARN] Pinned theOrg images not checked: python3 or $SCRIPT_DIR/keep_pins.py is missing" >&2
+  elif [ ! -f "$GITEA_PINS_FILE" ]; then
+    echo "[WARN] Pinned theOrg images not checked: no pin list $GITEA_PINS_FILE (d04's update_scripts.sh writes it)" >&2
+  else
+    keep_pins verify || echo "[WARN] Pinned theOrg images not checked: see above" >&2
   fi
 }
 
@@ -1083,6 +1115,16 @@ run_cmd() {
     cron-config)
       cron_ini apply || exit 1
       ;;
+    # plan only reads, so it runs anywhere. Both exit on failure, as cron-config. keep-pins exits 3
+    # where it does not apply: no running Gitea, or another host serves the name.
+    keep-pins-plan)
+      keep_pins plan || exit 1
+      ;;
+    keep-pins)
+      require_gitea_running
+      require_serving_host "not changing image tags: only the host that serves it keeps the pinned images" 3
+      keep_pins apply || exit 1
+      ;;
     # Exit on failure inside do_oidc. The secret is stdin's first line (scripts/app_switch.sh).
     oidc-plan)
       do_oidc plan
@@ -1122,9 +1164,14 @@ if [ $# -eq 0 ]; then
   echo "  down     - Stop and remove containers" >&2
   echo "  restart  - Down then up" >&2
   echo "  verify   - curl local :3000 /api/healthz (fatal) and https://gitea.asyla.org;" >&2
-  echo "             print the package cleanup rules and app.ini's [cron.cleanup_packages] (read-only; warns on drift)" >&2
+  echo "             print the package cleanup rules and app.ini's [cron.cleanup_packages] (read-only; warns on drift" >&2
+  echo "             and on a pinned theOrg image that the rule does not keep)" >&2
   echo "  cron-config - set app.ini [cron.cleanup_packages] RUN_AT_START = false, SCHEDULE = 10 3 * * * (03:10 local);" >&2
   echo "             backup beside it first; applies at Gitea's next start, never restarts Gitea" >&2
+  echo "  keep-pins-plan - what keep-pins would change (read-only)" >&2
+  echo "  keep-pins - give each theOrg image in $GITEA_PINS_FILE a deploy- tag, which theOrg's" >&2
+  echo "             cleanup rule keeps, and delete old unpinned deploy- tags; exit 1 when a pin is not kept;" >&2
+  echo "             refused with exit 3 unless Gitea runs here and $GITEA_SERVED_NAME resolves to this host" >&2
   echo "  oidc-plan - what oidc-apply would change on the Keycloak login source '$OIDC_NAME' (read-only; client secret on stdin)" >&2
   echo "  oidc-apply - add or update login source '$OIDC_NAME' (OpenID Connect, $OIDC_ISSUER, client $OIDC_KEY);" >&2
   echo "             secret from stdin's first line, on no ssh or docker command line (the in-container gitea CLI's argv" >&2
@@ -1144,7 +1191,7 @@ fi
 
 for cmd in "$@"; do
   if ! run_cmd "$cmd"; then
-    echo "Usage: $0 backup|restore|update|refresh|up|down|restart|verify|cron-config|oidc-plan|oidc-apply|local-password-plan|local-password-retire|local-password-set|logs [ ... ]" >&2
+    echo "Usage: $0 backup|restore|update|refresh|up|down|restart|verify|cron-config|keep-pins-plan|keep-pins|oidc-plan|oidc-apply|local-password-plan|local-password-retire|local-password-set|logs [ ... ]" >&2
     exit 1
   fi
 done

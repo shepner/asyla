@@ -67,8 +67,10 @@ theOrg's own deploy does not target d06.
 communications PR 64's merge (theOrg #1031): the Home page's links for Vikunja, Gitea and Grafana
 start the Keycloak sign-in by themselves. The tag is the bare sha, as a push to theOrg's main
 publishes it. The tag before it, `5e3aaea6e456c839a7750bc406398cb27b654591` (PR 63's merge), is the
-back-out. d04's Gitea keep pattern names both
-(`d04/apps/gitea/gitea.sh`). Merge a new pin and deploy it the same day: once d06 has the new
+back-out. Both are among the fixed commits in Gitea's rule. A new pin is `deploy-<sha>`: merge it, run
+the keeper on d04, which makes that tag
+([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)), and
+deploy it the same day: once d06 has the new
 script, `backup` needs the new backup image, and the nightly run has no pull token to get it.
 Unlike ticketing this does not follow `latest`: the hand-off names a commit. Pin another by hand with `COMMS_TAG_OVERRIDE=<a theOrg sha whose images are published>` in the call's
 environment, then `communications.sh backup update up verify`. Third-party images are pinned:
@@ -82,9 +84,10 @@ vector is pinned by digest in `compose.yml`, as the mail relay is, not by a tag 
 (theOrg communications PR 61's merge, Vector 0.56), whose vector reads the Docker API through the
 read-only proxy (asyla #1844) and gets its Loki password by its SPIFFE identity. Never one before
 696e155 behind the proxy: Vector 0.40 never reopened its events stream after the proxy restarted.
-`COMMS_VECTOR_TAG` and its override are gone. d04's Gitea keep pattern names 4e83164e, and
-696e155 (the image before it, for the back-out), so Gitea keeps both (`d04/apps/gitea/gitea.sh`;
-the operator saves the same pattern in Gitea's web page).
+`COMMS_VECTOR_TAG` and its override are gone. 4e83164e and 696e155 (the image
+before it, for the back-out) are among the fixed commits in Gitea's rule, so Gitea keeps both; d04
+keeps a later pin by digest by itself
+([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)).
 
 Pulls never log in and never write a credential: they run under a throwaway `DOCKER_CONFIG` whose
 `config.json` names only the helper beside the script, which hands Docker the `theorg-registry`
@@ -342,9 +345,9 @@ identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay
 - **`up` waits for the relay**: `up` (and so a deploy or `restart`) exits 1 when the relay does not
   turn healthy in time (no SPIRE agent on d06, d05 or OpenBao down, its image not on d05's list),
   while the rest of the stack runs; the relay keeps trying by itself.
-- **A new pin** changes three things: the image in `compose.yml` (tag and digest), the keep pattern
-  in `d04/apps/gitea` (its README) so gitea keeps the tag, and d05's list through `relay_holder.py`
-  as above.
+- **A new pin** changes two things: the image in `compose.yml` (tag and digest), and d05's list
+  through `relay_holder.py` as above. d04 keeps the image in Gitea by itself
+  ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)).
 - **The heal leaves it alone**: host-maintenance `runner/heal.py` arms the relay only when
   `relay-status` says `waiting`, and a relay on its SPIFFE identity never logs that wait. The heal's
   relay branch is kept for the back-out.
@@ -410,8 +413,8 @@ signs in by itself after any restart or reboot. `compose.yml` folds in theOrg's
 
 SPIRE gives that identity only to the container of project `communications`, service `vector`, on
 d06, while it runs an image whose id d05's `hostid/image-digests.json` lists for it. So the image is
-pinned by digest, and a new pin is a change of `compose.yml`, of d04's Gitea keep pattern and of
-d05's list, deployed with `relay_holder.py --service vector deploy` (its docstring has the steps
+pinned by digest, and a new pin is a change of `compose.yml` and of d05's list (d04 keeps the
+image in Gitea by itself), deployed with `relay_holder.py --service vector deploy` (its docstring has the steps
 and the names), not a plain `build_host.py` run:
 
 ```bash
@@ -428,7 +431,7 @@ What must exist before the first move:
   (asyla-hosts MR !25, deployed);
 - d05's holder table with `d06/communications/vector` and its role, and SPIRE's entry for it read
   back (asyla-hosts MR !26, deployed);
-- `4e83164e` in the keep pattern the operator saves in Gitea's web page;
+- `4e83164e` kept in Gitea, with nothing to do: it is one of the fixed commits in its rule;
 - master's scripts on d05 and d06;
 - from d06, a container on `communications_net` that resolves `loki.asyla.org`, reaches d06's Caddy
   on 443 and reaches `vault.asyla.org`.

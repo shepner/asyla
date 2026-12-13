@@ -214,8 +214,8 @@ services:
   # restart or reboot: a failure exits and the restart policy tries again. SPIRE gives that identity
   # to the container of compose project communications, service vector, and only to the image ids
   # d05's hostid/image-digests.json lists for it (relay_holder.py --service vector puts them
-  # there). So the image is pinned by digest, at theOrg communications 4e83164e (PR 61's merge; the
-  # tag is kept on gitea by d04/apps/gitea/gitea.sh's keep pattern), not by COMMS_TAG or an
+  # there). So the image is pinned by digest, at theOrg communications 4e83164e (PR 61's merge;
+  # d04 keeps it on gitea: d04/apps/gitea/README.md, How a pinned image is kept), not by COMMS_TAG or an
   # override: one that followed a tag would change by itself and lose its identity. Back out
   # (README.md, Vector by SPIFFE identity): revert theOrg #1892's change to this block and to
   # communications.sh, and redeploy; the image before it, communications-vector:696e155, is
@@ -271,8 +271,8 @@ services:
   # gives that identity to the container of compose project communications, service mail-relay
   # (name: above), and only to the image ids d05's hostid/image-digests.json lists for it
   # (relay_holder.py puts them there). So the image is pinned by digest, at theOrg communications
-  # 6ff1842a (publish-images run 33499; the tag is kept on gitea by d04/apps/gitea/gitea.sh's keep
-  # pattern): one that followed a tag would change by itself and lose its identity. Then it makes its
+  # 6ff1842a (publish-images run 33499; d04 keeps it on gitea: d04/apps/gitea/README.md, How a pinned
+  # image is kept): one that followed a tag would change by itself and lose its identity. Then it makes its
   # own leaf from step-ca (key in memory, never stored), so no TLS or key mount. Its mounts are
   # step-ca's public root, which communications.sh up places and checks against its pin (the relay
   # checks it again against MAIL_RELAY_STEPCA_ROOT_SHA256, the same pin in lower-case hex, before it

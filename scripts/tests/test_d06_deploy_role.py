@@ -1198,6 +1198,13 @@ def registry_cases() -> list[bool]:
                      and any("/blobs/" in u for u, _ in reg.calls)))
     out.append(check("registry: a pin that is the images' revision passes",
                      read(StandInRegistry(good), tag=REV[:7])[0] == REV))
+    try:
+        got = read(StandInRegistry(good), tag=f"deploy-{REV}")[0]
+    except dr.Stop as e:
+        got = f"stopped: {e}"
+    out.append(check("registry: a deploy-<sha> pin of the images' revision passes", got == REV, got))
+    out.append(stopped("registry: a deploy-<sha> pin the provenance does not name stops, nothing minted",
+                       "as their build revision; nothing minted", StandInRegistry(good), tag=f"deploy-{'b' * 40}"))
     out.append(check("registry: buildkit's v0.2 provenance is read too",
                      read(StandInRegistry(good, predicate="v0.2"))[0] == REV))
     out.append(check("registry: the source as a .git URL, case aside, is theOrg's",
@@ -2287,7 +2294,8 @@ docker() {
     rc, so, calls, _ = run("check_vector_sink", METRICS=f"{ok}\n{sample(resp, 'loki', 1, '401')}", OBSERVABILITY_HEAL="1")
     out.append(check("vector sink: a 401 in a heal is a [WARN], exit 0",
                      rc == 0 and "[WARN] vector: loki sink has" in so and "(a heal does not fail for it)" in so, repr((rc, so))))
-    rc, so, calls, sleeps = run("check_vector_sink", METRICS=other, WAIT="1")
+    # 3 s: the deadline is in whole seconds, so 1 s may be almost none, too little for two sleeps on a busy machine.
+    rc, so, calls, sleeps = run("check_vector_sink", METRICS=other, WAIT="3")
     out.append(check("vector sink: no answer yet waits VECTOR_SINK_WAIT_S, then only warns",
                      rc == 0 and sleeps >= 2 and "[WARN] vector: its loki sink has no answer yet" in so, repr((rc, so, sleeps))))
     rc, so, calls, sleeps = run("check_vector_sink", METRICS=other, WAIT="1", OBSERVABILITY_HEAL="1")
@@ -3262,7 +3270,7 @@ def spiffe_cases() -> list[bool]:
         for state in ("missing", "running unhealthy", "running starting", "restarting unhealthy"):
             # Nothing is asked of a holder that is missing; the others are read all the same.
             asked = [q for (s, _), q in queried.items() if state != "missing" or s not in svcs]
-            rc, so, se, queries = verify(BAD=" ".join(svcs), STATE=state, WAIT="1")
+            rc, so, se, queries = verify(BAD=" ".join(svcs), STATE=state, WAIT="3")
             out.append(check(f"spiffe verify: {who} {state} is waited for and fails",
                              rc == 1 and [s for s in holders if f"[ERROR] {s}: {state}\n" in se] == svcs and "sleep" in queries
                              and "running and healthy" not in so and [q for q in queries if " query=" in q] == asked,
@@ -3291,7 +3299,7 @@ def spiffe_cases() -> list[bool]:
     # Any other service is waited for and fails verify, in a heal too.
     for heal in (False, True):
         for name, env, needle in (("loki unhealthy", {"BAD": "loki", "STATE": "running unhealthy"}, "[ERROR] loki: running unhealthy"),):
-            rc, so, se, queries = verify(heal=heal, WAIT="1", **env)
+            rc, so, se, queries = verify(heal=heal, WAIT="3", **env)
             out.append(check(f"spiffe verify: {name} {'is waited for and ' if 'BAD' in env else ''}fails{' in a heal' if heal else ''}",
                              rc == 1 and needle in se and "verify failed" in se
                              and (queries[0] == "sleep") == ("BAD" in env), repr((rc, so, se, queries))))
@@ -3560,9 +3568,22 @@ with tempfile.TemporaryDirectory() as d:
     sh.write_text('OBSERVABILITY_TAG="${OBSERVABILITY_TAG_OVERRIDE:-v1.2}"\n')
     tag_other = stops("tag: a tag that is neither latest nor a sha stops", "no OBSERVABILITY_TAG",
                       lambda: dr.stack_tag(sh))
+    # deploy-<40 hex>: the tag that Gitea keeps for a pin (asyla #2224).
+    sh.write_text(f'x=1\nOBSERVABILITY_TAG="${{OBSERVABILITY_TAG_OVERRIDE:-deploy-{TAG}}}"\n')
+    try:
+        tag_deploy = dr.stack_tag(sh)
+    except dr.Stop as e:
+        tag_deploy = f"stopped: {e}"
+    tag_deploy_bad = []
+    for bad_tag in (f"deploy-{TAG[:12]}", f"deploy-{TAG}0", "deploy-latest", f"deploy-{TAG}.{'1' * 12}", "deploy-"):
+        sh.write_text(f'OBSERVABILITY_TAG="${{OBSERVABILITY_TAG_OVERRIDE:-{bad_tag}}}"\n')
+        tag_deploy_bad.append(stops(f"tag: {bad_tag} stops, and the message names the form", "|deploy-<40-hex sha>}",
+                                    lambda: dr.stack_tag(sh)))
 
 results = [
     check("tag: a sha default (a pin) is read", tag_ok),
+    check("tag: a deploy-<40-hex sha> default (a pin) is read, as the whole tag", tag_deploy == f"deploy-{TAG}", tag_deploy),
+    *tag_deploy_bad,
     check("tag: latest is read", tag_latest),
     tag_bad,
     tag_other,

@@ -257,3 +257,46 @@ rm -rf -- "${TARGET_SCRIPTS:?}/docker/setup"
 rm -f -- "${TARGET_HOME:?}/setup_manual.sh"
 
 log_info "Scripts updated successfully (no build files kept: setup/, host.toml and docker/setup/ are the build's)"
+
+# >>> gitea keep-pins (scripts/tests/test_update_scripts_keep_pins.sh runs this block alone)
+# asyla #2224: on the host whose own tree has Gitea's keeper (d04), write down every theOrg image
+# that this clone's hosts pin (no host keeps the clone) and have `gitea.sh keep-pins` give each a
+# `deploy-` tag before Gitea's nightly cleanup. Same code on every host; it does nothing without
+# the keeper. The keeper runs as the docker user and never sees the GitLab credential. It may write
+# only where gitea.asyla.org is served (gitea.sh checks): its exit 3, no Gitea here or not the one that
+# is served, only warns. Any other failure fails the scripts run, whose exit code is all that
+# host-maintenance reports; the install above is complete by then. A failed list leaves the last one
+# in place and skips the keeper. An incomplete one (list exits 2, its reasons on stderr) is installed
+# and the keeper runs for the pins in it; then the run fails. An empty list is a failed one, whatever
+# its exit code: python itself exits 2 when it cannot open the script. The time limits stay under the
+# 480 s host-maintenance gives this whole script.
+keep_gitea_pins() {
+    local app="$HOSTNAME/apps/gitea" pins="$TMPDIR_ROOT/theorg-pins.txt" list_rc=0 rc=0 also=""
+    [ -f "$WORKDIR/$app/keep_pins.py" ] || return 0
+    unset ASYLA_HOSTS_GIT_USER ASYLA_HOSTS_GIT_TOKEN ${!GIT_CONFIG_@}
+
+    log_info "Keeping the theOrg images that the hosts pin (gitea.sh keep-pins)..."
+    timeout -k 10 60 python3 "$WORKDIR/$app/keep_pins.py" list --repo "$WORKDIR" </dev/null >"$pins" || list_rc=$?
+    if [ "$list_rc" -eq 2 ]; then also="; the pin list is incomplete too"; fi
+    if [ ! -s "$pins" ] || { [ "$list_rc" -ne 0 ] && [ "$list_rc" -ne 2 ]; }; then
+        log_error "keep_pins.py list failed: the pin list is not updated and keep-pins does not run; the scripts are installed"
+        return 1
+    fi
+    if ! install -o "$TARGET_USER" -m 644 "$pins" "$TARGET_SCRIPTS/$app/theorg-pins.txt"; then
+        log_error "Could not install $TARGET_SCRIPTS/$app/theorg-pins.txt; keep-pins does not run; the scripts are installed"
+        return 1
+    fi
+    (cd / && sudo -u "$TARGET_USER" -H timeout -k 30 270 "$TARGET_SCRIPTS/$app/gitea.sh" keep-pins </dev/null) || rc=$?
+    case "$rc" in
+        0) ;;
+        3) log_warn "gitea.sh keep-pins did not run: Gitea does not run here, or another host serves it" ;;
+        *) log_error "gitea.sh keep-pins failed (exit $rc): a pinned theOrg image may have no deploy- tag$also; the scripts are installed; see d04/apps/gitea/README.md, How a pinned image is kept"
+           return 1 ;;
+    esac
+    if [ "$list_rc" -eq 2 ]; then
+        log_error "The pin list is incomplete: the images that keep_pins.py list could not explain (above) get no deploy- tag; the scripts are installed; see d04/apps/gitea/README.md, How a pinned image is kept"
+        return 1
+    fi
+}
+keep_gitea_pins || exit 1
+# <<< gitea keep-pins

@@ -200,7 +200,7 @@ TOOL_FILES = ("vault_identity.py", "openbao.py")
 # minting path does not call).
 TOOL_REV = "001a2ac8d124976ef929112a06644a942078564e"
 CALLER_TOKENS = ("OPENBAO_TOKEN", "VAULT_TOKEN", "BAO_ROOT_TOKEN")
-TAG_LINE = re.compile(r'^OBSERVABILITY_TAG="\$\{OBSERVABILITY_TAG_OVERRIDE:-([0-9a-f]{7,40}|latest)\}"', re.M)
+TAG_LINE = re.compile(r'^OBSERVABILITY_TAG="\$\{OBSERVABILITY_TAG_OVERRIDE:-([0-9a-f]{7,40}|deploy-[0-9a-f]{40}|latest)\}"', re.M)
 REGISTRY_LINE = re.compile(r'^REGISTRY="([a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?)"$', re.M)
 THEORG_REF = re.compile(r"(^|/)theorg/", re.I)   # an image reference of theOrg's
 IMAGE_LINE = re.compile(r"^\s+image:\s*[\"']?([^\s\"'#]+)", re.M)   # a service's image in compose.yml
@@ -279,10 +279,12 @@ class Stop(Exception):
 
 def stack_tag(script: Path) -> str:
     """The tag this repo's observability.sh runs (its OBSERVABILITY_TAG default): latest, or a theOrg
-    observability commit a commit here pins."""
+    observability commit a commit here pins, as its sha or as deploy-<the 40-hex sha>, the tag that
+    Gitea keeps (d04/apps/gitea/README.md, How a pinned image is kept)."""
     m = TAG_LINE.search(script.read_text())
     if not m:
-        raise Stop(f"{script}: no OBSERVABILITY_TAG=\"${{OBSERVABILITY_TAG_OVERRIDE:-latest|<sha>}}\" line")
+        raise Stop(f"{script}: no OBSERVABILITY_TAG=\"${{OBSERVABILITY_TAG_OVERRIDE:-latest|<sha>|"
+                   "deploy-<40-hex sha>}\" line")
     return m.group(1)
 
 
@@ -830,7 +832,7 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins:
                    + "; ".join(f"{image_name(r)} {c[:12]}" for r, c in sorted(found.items()))
                    + "; nothing minted (a publish may have been running: run this again after it ends)")
     rev = commits[0]
-    if tag != "latest" and not rev.startswith(tag):
+    if tag != "latest" and not rev.startswith(tag.removeprefix("deploy-")):
         raise Stop(f"the images of {tag[:12]} name {rev[:12]} as their build revision; nothing minted")
     print(f"  theOrg observability revision {rev} (the provenance of the {len(found)} pulled theOrg "
           f"images, each read by its registry digest)")

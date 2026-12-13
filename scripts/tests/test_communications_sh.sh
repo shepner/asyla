@@ -580,7 +580,7 @@ elif has "$OUT" "[ERROR] cannot create volume $SOCK_VOL; vector and the mail rel
 else bad "a socket volume that cannot be made starts no vector" "$OUT / $LOG"; fi
 
 # R2. The compose service: no token variable or value, broker port or token role; the SPIFFE
-# settings; the image pinned by digest at 6ff1842a (kept on gitea by gitea.sh's keep pattern);
+# settings; the image pinned by digest at 6ff1842a (d04 keeps a pinned image on gitea);
 # COMMS_ROOT its only variable; the root file and the agent's socket directory, read-only, its only
 # mounts (no TLS or key); the volume external; the project named communications (SPIRE's selector);
 # restart unless-stopped, 2587 on 10.0.0.65 only, 9116 on loopback only, 9117 never published.

@@ -560,21 +560,31 @@ sock_script="$(sed -nE 's/^SOCKET_VOLUME="(.*)"$/\1/p' "$SRC/identity-platform.s
 [ "$sock_script" = workload-identity-agent-socket ] \
   && ok "identity-platform.sh's SOCKET_VOLUME (ensure_volume's) is the override's volume" || bad "SOCKET_VOLUME" "[$sock_script]"
 O_IMG="$(sed -nE 's/^    image: (.*)$/\1/p' <<< "$OKC")"
-tag_script="$(sed -nE 's/^IDENTITY_PLATFORM_TAG="\$\{IDENTITY_PLATFORM_TAG_OVERRIDE:-([0-9a-f]{40})\}"$/\1/p' "$SRC/identity-platform.sh")"
-# keycloak-spiffe's tag is its own (2c9beed9 since IDENTITY_PLATFORM_TAG moved to e2f17119, then cb177851: equal
-# content, and a new digest needs keycloak_holder.py); Gitea's keep pattern must hold both tags.
+tag_script="$(sed -nE 's/^IDENTITY_PLATFORM_TAG="\$\{IDENTITY_PLATFORM_TAG_OVERRIDE:-([0-9a-f]{40}|deploy-[A-Za-z0-9_.-]+)\}"$/\1/p' "$SRC/identity-platform.sh")"
+# Gitea keeps a pin of one of three forms (d04/apps/gitea/README.md, How a pinned image is kept): by
+# digest, a deploy-... tag, or one of the fixed commits in gitea.sh's theOrg keep pattern.
 keep_line="$(grep -E '^GITEA_THEORG_KEEP_PATTERN=' "$REPO/d04/apps/gitea/gitea.sh")"
-[[ $O_IMG =~ ^gitea\.asyla\.org/theorg/identity-platform-keycloak-spiffe:([0-9a-f]{40})@sha256:[0-9a-f]{64}$ ]] \
-  && [ -n "$tag_script" ] && grep -qF "|${BASH_REMATCH[1]}|" <<< "$keep_line" && grep -qF "|$tag_script|" <<< "$keep_line" \
-  && ok "compose.keycloak-spiffe.yml: keycloak-spiffe pinned by tag and digest; its tag and the script's IDENTITY_PLATFORM_TAG default both in gitea.sh's theOrg keep pattern" \
+kept_pin() {   # kept_pin NAME:TAG[@sha256:DIGEST]
+  [[ $1 =~ :[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$ || $1 =~ :deploy-[A-Za-z0-9_.-]+$ ]] && return 0
+  [[ $1 =~ :([0-9a-f]{40})$ ]] && [[ $keep_line == *[\(\|]"${BASH_REMATCH[1]}"\|* ]]
+}
+D64="$(printf '0%.0s' {1..64})"
+kept_pin "x:$(printf '1%.0s' {1..40})@sha256:$D64" && kept_pin x:deploy-1 && kept_pin x:2c9beed9b87b48d5fd24df784bcac3c18b112afa \
+  && ! kept_pin "x:$(printf '1%.0s' {1..40})" && ! kept_pin x:2c9beed9 && ! kept_pin x:latest && ! kept_pin "x:main@sha256:0" \
+  && ok "kept_pin: by digest, deploy-... or a fixed commit; no other tag" || bad "kept_pin"
+# keycloak-spiffe's pin is its own (2c9beed9 since IDENTITY_PLATFORM_TAG moved to e2f17119, then cb177851: equal
+# content, and a new digest needs keycloak_holder.py), and always by digest: SPIRE lists the image's id.
+[[ $O_IMG =~ ^gitea\.asyla\.org/theorg/identity-platform-keycloak-spiffe:([0-9a-f]{40}|deploy-[A-Za-z0-9_.-]+)@sha256:[0-9a-f]{64}$ ]] \
+  && [ -n "$tag_script" ] && kept_pin "theorg:$tag_script" \
+  && ok "compose.keycloak-spiffe.yml: keycloak-spiffe pinned by tag and digest; the script's IDENTITY_PLATFORM_TAG default is a tag that Gitea keeps" \
   || bad "override image pin" "[$O_IMG] [$tag_script]"
 grep -q 'IDENTITY_PLATFORM_TAG' <<< "$OKC" && bad "override image uses \${IDENTITY_PLATFORM_TAG}" || ok "compose.keycloak-spiffe.yml: the image names no \${IDENTITY_PLATFORM_TAG} (a hand pin cannot move it)"
 # keycloak-configure's pin is its own too (theOrg #1031), in compose.yml and, for check-mail-off's
-# image check, in the script: one text, whose tag Gitea's keep pattern must hold.
+# image check, in the script: one text, a pin that Gitea keeps.
 CONF_IMG="$(sed -nE 's/^    image: (.*identity-platform-keycloak-configure:.*)$/\1/p' "$SRC/compose.yml")"
-[[ $CONF_IMG =~ ^gitea\.asyla\.org/theorg/identity-platform-keycloak-configure:([0-9a-f]{40})@sha256:[0-9a-f]{64}$ ]] \
-  && grep -qF "|${BASH_REMATCH[1]}|" <<< "$keep_line" \
-  && ok "compose.yml: keycloak-configure pinned by its own tag and digest (no \${IDENTITY_PLATFORM_TAG}); its tag in gitea.sh's theOrg keep pattern" \
+[[ $CONF_IMG =~ ^gitea\.asyla\.org/theorg/identity-platform-keycloak-configure:[A-Za-z0-9_.-]+(@sha256:[0-9a-f]{64})?$ ]] \
+  && kept_pin "$CONF_IMG" \
+  && ok "compose.yml: keycloak-configure has its own pin (no \${IDENTITY_PLATFORM_TAG}), which Gitea keeps" \
   || bad "keycloak-configure image pin" "[$CONF_IMG]"
 conf_script="$(sed -nE 's/^KEYCLOAK_CONFIGURE_IMAGE="(.*)"$/\1/p' "$SRC/identity-platform.sh")"
 [ -n "$CONF_IMG" ] && [ "${conf_script/#\$REGISTRY/gitea.asyla.org}" = "$CONF_IMG" ] \
@@ -864,7 +874,7 @@ STUB_MISSING=1 STUB_SET="$DB_NAME $PULL_NAME" run up; rc=$?
 tags="$(awk '/^TAG / {print $2}' "$T/log" | sort -u)"
 [ "$tags" = "cb177851f7f7fab9957650f732655fa883970b40" ] \
   && ok "theOrg's images are pinned to merged main cb177851's full sha in every compose call" || bad "tag pin" "[$tags]"
-# The cutover bundle stays at 2c9beed9 (d05's cutover is done; Gitea's keep pattern keeps it).
+# The cutover bundle stays at 2c9beed9 (d05's cutover is done; one of the fixed commits that Gitea keeps).
 cut_commit="$(sed -nE 's/^CUTOVER_BUNDLE_COMMIT="([0-9a-f]{40})"$/\1/p' "$SRC/identity-platform.sh")"
 [ "$cut_commit" = "2c9beed9b87b48d5fd24df784bcac3c18b112afa" ] \
   && ok "the cutover-bundle image is pinned to merged main 2c9beed9's full sha" || bad "cutover pin" "[$cut_commit]"

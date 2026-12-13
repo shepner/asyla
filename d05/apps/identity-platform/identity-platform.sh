@@ -320,15 +320,16 @@ IDENTITY_PLATFORM_ROOT="$APP_ROOT"
 # images (keycloak, postgres) are pinned by digest in compose.yml, and keycloak-spiffe, which
 # replaces upstream keycloak, by its own tag and digest in compose.keycloak-spiffe.yml, which this
 # tag does not move (2c9beed9 there since e2f17119 here: equal image content, and its sources are
-# unchanged to cb177851; a new digest would need keycloak_holder.py; a test holds that tag in
-# Gitea's keep pattern). A
+# unchanged to cb177851; a new digest would need keycloak_holder.py). A new tag here is
+# deploy-<sha>, after a keeper run on d04 (d04/apps/gitea/README.md, How a pinned image is kept). A
 # pin by hand: IDENTITY_PLATFORM_TAG_OVERRIDE=<a theOrg main sha whose images are published>.
 IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-cb177851f7f7fab9957650f732655fa883970b40}"
 REGISTRY="gitea.asyla.org"
 export IDENTITY_PLATFORM_ROOT IDENTITY_PLATFORM_TAG
 # keycloak-configure's own pin (theOrg #1031: identity-platform PR 120's merge, the sign-in length),
 # so a realm change recreates no container: the same text as compose.yml's image, which a test
-# compares. IDENTITY_PLATFORM_TAG_OVERRIDE does not move it. Its tag is in Gitea's keep pattern.
+# compares. IDENTITY_PLATFORM_TAG_OVERRIDE does not move it. Pinned by digest, so d04 keeps it in
+# Gitea (d04/apps/gitea/README.md, How a pinned image is kept).
 KEYCLOAK_CONFIGURE_IMAGE="$REGISTRY/theorg/identity-platform-keycloak-configure:da1d0ca01dd8751f996cdaac9b76de941215da21@sha256:b2a6240f3b939313318c8c8461967d3ed4d20a133f2101bc73b09426501f647a"
 
 # theOrg's root, "theOrg-v2 Root CA" (expires 2036-08-29), copied from internal-access
@@ -346,7 +347,7 @@ LEAF_SCRIPT="$SCRIPT_DIR/openldap-leaf.sh"
 # is unchanged from bb456ee, and Dockerfile.cutover-bundle too but for one comment changed from
 # d706369c to 10b25f39; at 2c9beed9 the image is rebuilt from the same inputs (its files equal but
 # for apt logs). It stays at 2c9beed9 when IDENTITY_PLATFORM_TAG moves (e2f17119, cb177851): d05's cutover is
-# done, nothing ties the two, and Gitea's keep pattern keeps 2c9beed9.
+# done, nothing ties the two, and 2c9beed9 is one of the fixed commits in Gitea's rule.
 CUTOVER_BUNDLE_COMMIT="2c9beed9b87b48d5fd24df784bcac3c18b112afa"
 CUTOVER_IMAGE="$REGISTRY/theorg/identity-platform-cutover-bundle:$CUTOVER_BUNDLE_COMMIT"
 CUTOVER_PKG_URL="https://$REGISTRY/api/packages/theorg/generic/identity-platform-cutover"

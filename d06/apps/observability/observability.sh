@@ -57,8 +57,9 @@ OBSERVABILITY_ROOT="$DOCKER_DL/Observability"
 # every image first (`images`), then reads the commit they were built from out of their provenance
 # in the registry (`digests`): every image must name the same one, revision R, recorded in the
 # deploy's output and given to verify as OBSERVABILITY_REVISION. A pin by hand on this host:
-# OBSERVABILITY_TAG_OVERRIDE=<sha>; a pin through the deploy: a commit that sets the default below
-# to a theOrg sha whose images are published (README.md, Deploy). Neither moves an image
+# OBSERVABILITY_TAG_OVERRIDE=<a published theOrg sha>, which Gitea keeps for 7 days. A pin through the
+# deploy: a commit that sets the default below to deploy-<the 40-hex sha>, a tag that exists only after
+# d04's keeper ran with that commit on master (README.md, Upgrade). Neither moves an image
 # of SPIFFE_HOLDERS: its pin is in compose.yml, and it has its own revision.
 OBSERVABILITY_TAG="${OBSERVABILITY_TAG_OVERRIDE:-latest}"
 REGISTRY="gitea.asyla.org"

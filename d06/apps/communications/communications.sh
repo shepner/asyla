@@ -46,8 +46,9 @@ STAGE_DIR="$APP_ROOT/mirror-stage"
 # One tag for nats, chat-api, webhook-to-mq and backup: theOrg communications PR 64's merge (theOrg
 # #1031), read in the registry on 2026-12-13. A push to theOrg's main publishes the bare sha; only a
 # scheduled or hand-started publish adds -YYYYMMDD. The tag before this one, the back-out, is PR 63's
-# merge: 5e3aaea6e456c839a7750bc406398cb27b654591. Both are in d04's
-# Gitea keep pattern. Pin another by hand with COMMS_TAG_OVERRIDE=<a published theOrg tag>, then
+# merge: 5e3aaea6e456c839a7750bc406398cb27b654591. Both are fixed commits in Gitea's rule; a new tag
+# here is deploy-<sha>, after a keeper run on d04 (d04/apps/gitea/README.md, How a pinned image is
+# kept). Pin another by hand with COMMS_TAG_OVERRIDE=<a published theOrg tag>, then
 # `backup update up verify` with it.
 COMMS_TAG="${COMMS_TAG_OVERRIDE:-bb6554cd1d3b9c87300410dc776be7554983a12b}"
 REGISTRY="gitea.asyla.org"

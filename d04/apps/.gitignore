@@ -12,3 +12,7 @@
 # Host-local copies of an app's .env kept for rollback (e.g. .env.bak-20261007). They hold the same
 # secrets as .env, and without this pattern update_scripts.sh deletes them on its next run.
 .env.bak*
+
+# The theOrg images that all hosts pin, written by d04's update_scripts.sh from its clone and read by
+# gitea.sh keep-pins and verify (gitea/README.md, "How a pinned image is kept").
+/gitea/theorg-pins.txt

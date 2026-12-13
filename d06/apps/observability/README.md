@@ -446,8 +446,8 @@ again, for `verify` and step 8.
 
 alert-relay signs in by its SPIFFE identity, with no wrapped token, since the commits of asyla #1849 (asyla-hosts draft MR 13). Its
 pin is theOrg's 3572ad8, the merge of observability PR 403. Before it: the alert-path drill has passed
-([d05's Holders](../../../d05/apps/workload-identity/README.md#holders)), and the operator has saved d04's new keep pattern in
-Gitea's web page ([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4). In one sitting:
+([d05's Holders](../../../d05/apps/workload-identity/README.md#holders)). There is nothing to do in Gitea
+([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4). In one sitting:
 
 1. Merge MR 13 to master.
 2. Install the scripts on d04, d05 and d06, with the command in [A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy),
@@ -479,7 +479,7 @@ by digest in `compose.yml` like the other holders. Order, each step done before 
 1. Asyla-hosts MR !28: record the account (`loki_accounts.py --registry loki`), merge, install the scripts on d06
    ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy), step 2) and run `deploy_role.py`.
 2. MR !29 merged, then `build_host.py d05 build --apply --only apps --app workload-identity` (the role and holder on d05).
-3. The operator saves Gitea's theOrg keep pattern with 14476a2c ([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4).
+3. Nothing to do in Gitea: it keeps 14476a2c ([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4).
 4. Before merging this, never during a deploy, from a checkout of this change (d06 only; nothing of the stack started, nothing minted):
    `cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/d06/apps/observability/deploy_role.py --vector-precheck`.
    It must pass all three: (1) a throwaway container with vector's labels signs in as `spiffe-observability-vector` and reads
@@ -886,9 +886,12 @@ Off here and nowhere else:
 The stack follows theOrg's `latest`: a deploy (above) moves it to the newest images, and the
 tokened services move only through a deploy. The deploy prints the revision R it read from the
 images' provenance (`theOrg observability revision R`), and `verify` prints it again. A pin is a
-commit here that sets `OBSERVABILITY_TAG`'s default in `observability.sh` to a theOrg `main` sha
-whose images are published; the deploy then stops unless the images' provenance names that sha.
-It does not move a holder, which has [its own pin](#a-new-version-of-a-pinned-image).
+commit here that sets `OBSERVABILITY_TAG`'s default in `observability.sh` to `deploy-<sha>`, the full
+40-hex theOrg `main` sha whose images are published. After the merge run d04's keeper, which makes that tag
+([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)), then
+deploy; the deploy stops unless the images' provenance names that sha. A pin by hand on d06,
+`OBSERVABILITY_TAG_OVERRIDE=<sha>`, takes the published sha itself, which Gitea keeps for 7 days.
+A pin does not move a holder, which has [its own pin](#a-new-version-of-a-pinned-image).
 After a deploy to a new R, check `compose.yml` against theOrg's `docker-compose.yml` at R (nothing
 checks that before the start; `verify` after it catches a job theOrg drops or renames, as "no
 target", but not a service theOrg adds that `compose.yml` lacks), and what `check_tokened`,
@@ -1136,9 +1139,9 @@ Put `probe` or `restart` in place of `status` for the others (the script's heade
 
 Observability first: it makes `docker-ro` and starts the proxy. Then communications, whose `up`
 starts vector only when both `observability_observability-net` and `docker-ro` exist; otherwise it
-warns and says to deploy observability first. Before the communications deploy, the operator saves
-theOrg's keep pattern with `696e155` in Gitea's web page
-([Registry retention](../../../d04/apps/gitea/README.md#registry-retention)), as for a new pin.
+warns and says to deploy observability first. There is nothing to do in Gitea: `696e155` is one
+of the fixed commits in its rule
+([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)).
 
 In one sitting ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy)):
 
@@ -1235,11 +1238,11 @@ A new version, from the workstation, with the service's values from the table:
    ```
 
 3. Put that reference in `compose.yml`, at the service (for a gateway, at all three).
-4. Add the commit to theOrg's keep pattern in `d04/apps/gitea`, next to the old one
-   ([Registry retention](../../../d04/apps/gitea/README.md#registry-retention)): else Gitea deletes the image after about a week. The operator saves
-   the same pattern in Gitea's web page **before** the deploy. Make it a commit of its own, so that the pin can be reverted alone.
+4. Nothing to do in Gitea: d04 keeps an image that master pins by digest
+   ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)). Merge within a week of the image's
+   publish: Gitea deletes an image that no pin names once it is 7 days old.
 5. Merge, install the scripts and deploy, in one sitting ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy)).
-6. Take the old commit out of the keep pattern once you will not go back to it and no other pin names it.
+6. Nothing to clean up: d04 removes the old image's `deploy-` tag by itself, at the earliest after 30 days.
 
 By hand on d06, `pull` and `update` fetch the pinned digest again and never a newer one. They fail when the registry has lost it.
 After a new pin, use the deploy and not `up` by hand: once the image is on d06, `up` starts it, also when d05 does not list it. Then it gets no identity.
@@ -1271,7 +1274,8 @@ name. Never move only the image back: an image from before SPIFFE does not know 
    one goes back, revert it and keep the other's lines where they conflict or where it would put back the other's token. A revert
    of either conflicts in lines that name the other holders too; keep theirs.
 
-   alert-relay: revert the commits that this lists, newest first, as it lists them. They touch d04's keep pattern and d05's README too:
+   alert-relay: revert the commits that this lists, newest first, as it lists them. They touch `d04/apps/gitea` and d05's README too;
+   in `d04/apps/gitea` keep master's lines, as nobody edits Gitea's rule any more:
 
    ```sh
    git log --oneline --no-merges --grep 'asyla #1849, alert-relay' -- d06 d04 d05 scripts
@@ -1294,7 +1298,7 @@ name. Never move only the image back: an image from before SPIFFE does not know 
    - `d06/host.toml`: the variable into `start_env_optional`.
    - The tests, and this README.
 
-   The image id on d05 and the keep pattern on d04 may stay.
+   The image id on d05 may stay, and there is nothing to do in Gitea on d04.
 2. Merge. Then at once install the scripts on d06 and deploy without `--installed`
    ([the commands](#a-merge-is-the-decision-to-deploy)); for alert-relay, install them on d04, d05 and d06. Do not leave this for
    the night: a heal stops as long as d06's
