@@ -8,13 +8,16 @@
 # f4a3654 (f4a365403e4aea0b8563d9097af9d191b795bde8, PR #18's merge; scripts/ unchanged since
 # 97cc077); asyla's changes are listed at the top of compose.yml.
 # Usage: living-ops.sh [switch ...]: pull|images|up|down|verify; switches can be combined
-# (`pull up verify`). `logs [SERVICE]` and `image-id SERVICE` (the id of the image here that
-# compose.yml names for it: d05 lists the collector's and oauth2-proxy's, living_ops_holder.py)
+# (`pull up verify`). `logs [SERVICE]`, `image-id SERVICE` (the id of the image here that
+# compose.yml names for it: d05 lists the collector's and oauth2-proxy's, living_ops_holder.py) and
+# `hub-refresh` (host-maintenance's nightly job: hub-data alone, pulled and run again; do_hub_refresh)
 # stand alone.
+# One change at a time: pull, up, down and hub-refresh take one lock ($LIVING_OPS_ROOT/living-ops.lock)
+# and hold it to this run's end, so a refresh never overlaps a deploy.
 # No backup: nothing here is stateful (data.json is rewritten every 60 s, the hub files are copied
-# anew at every up, the TLS leaf is the deployer's, sessions live in people's cookies). No secret on
+# anew at every up and hub-refresh, the TLS leaf is the deployer's, sessions live in people's cookies). No secret on
 # the host: the registry pull token reaches only this process's environment
-# (LIVING_OPS_REGISTRY_PULL_TOKEN, build_host.py pull_token_env) and Docker through
+# (LIVING_OPS_REGISTRY_PULL_TOKEN, build_host.py pull_token_env, or the nightly job's ssh) and Docker through
 # docker-credential-living-ops-env in a throwaway DOCKER_CONFIG; the collector's and oauth2-proxy's
 # identities are the JWT-SVIDs d06's SPIRE agent answers them at run time, and oauth2-proxy's
 # launcher (its image's entrypoint) reads its secrets from OpenBao in-process, as the collector does
@@ -60,6 +63,9 @@ REGISTRY="gitea.asyla.org"
 COLLECTOR_CONTAINER="living-ops-collector-1"
 PROXY_CONTAINER="living-ops-oauth2-proxy-1"
 WEB_CONTAINER="living-ops-nginx-1"
+HUB_DATA_CONTAINER="living-ops-hub-data-1"
+# The hub's files: hub-data's /target, the collector's /hub.
+HUB_VOLUME="living-ops-hub"
 # The SPIRE agent's socket directory: the workload-identity-agent app makes it. Never made here: an
 # empty one would give the collector and oauth2-proxy no identity and hide that the agent is missing.
 SOCKET_VOLUME="workload-identity-agent-socket"
@@ -84,6 +90,10 @@ CA_FINGERPRINT="CD:39:1A:56:AE:00:0B:01:A4:43:3A:73:F2:2D:98:A3:73:E5:BB:08:E8:D
 # one thing it keeps on the host. No secret is ever in it.
 LIVING_OPS_ROOT="${LIVING_OPS_ROOT:-/mnt/docker/LivingOps}"
 LEAF_STATE="$LIVING_OPS_ROOT/leaf"
+# The lock of pull, up, down and hub-refresh (take_lock), and how long one waits for another's: a
+# deploy's `pull up verify` holds it for minutes. The leaf switches have their own (above).
+LOCK_FILE="$LIVING_OPS_ROOT/living-ops.lock"
+LIVING_OPS_LOCK_WAIT_S="${LIVING_OPS_LOCK_WAIT_S:-900}"
 # The one publication the web may have: 443 on d06's LAN address (compose.yml; DEPLOY.md, Ports).
 WEB_LISTEN="10.0.0.65:3042"
 WEB_PORT_LINE="443/tcp -> $WEB_LISTEN"
@@ -115,6 +125,20 @@ run_tmp() {
   if [ -z "$RUN_TMP" ]; then RUN_TMP="$(mktemp -d)" || return; fi
 }
 
+# The exclusive lock (header), on fd 9 to the end of this run; a second call is a no-op. Waits
+# LIVING_OPS_LOCK_WAIT_S for another run, then refuses. Messages to stderr (`images` pulls too).
+LOCKED=false
+take_lock() {
+  $LOCKED && return 0
+  command -v flock >/dev/null 2>&1 \
+    || { echo "[ERROR] flock (util-linux) is not on PATH: refusing to run without the lock" >&2; return 1; }
+  { mkdir -p "$LIVING_OPS_ROOT" && touch "$LOCK_FILE" && exec 9>>"$LOCK_FILE"; } \
+    || { echo "[ERROR] cannot open the lock file $LOCK_FILE" >&2; return 1; }
+  flock -w "$LIVING_OPS_LOCK_WAIT_S" 9 \
+    || { echo "[ERROR] another living-ops.sh run has held $LOCK_FILE for $LIVING_OPS_LOCK_WAIT_S s: nothing is changed" >&2; return 1; }
+  LOCKED=true
+}
+
 run_compose() {
   docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" "$@"
 }
@@ -135,6 +159,7 @@ pull_compose() {
 
 # Every image of compose.yml, hub-docs-seed:latest anew included (the start is `pull up`).
 do_pull() {
+  take_lock || return
   pull_compose pull
 }
 
@@ -240,9 +265,86 @@ do_up() {
     refuse_no_leaf "the volume is absent"
     return 1
   fi
+  take_lock || return
   pull_missing || return
   check_leaf || return
   run_compose up -d --no-build --force-recreate
+}
+
+do_down() {
+  take_lock || return
+  run_compose down
+}
+
+# hub-refresh's failure line, the last one it prints.
+hub_fail() {
+  echo "[ERROR] hub-refresh: $1" >&2
+  return 1
+}
+
+# The .revision at $1, read with compose.yml's hub-data image ($2; here already, never pulled, no
+# network) and the volume read-only at /target: the hub commit, 40 hex (theOrg
+# data-images/hub-docs/Dockerfile writes it), alone on stdout. Exit 1 when it is anything else.
+hub_revision() {
+  local rev
+  rev="$(docker run --rm --pull never --network none -v "$HUB_VOLUME":/target:ro --entrypoint cat "$2" "$1" </dev/null)" || return 1
+  [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || return 1
+  echo "$rev"
+}
+
+# hub-refresh (asyla #2233): the hub's files anew without a deploy. Pulls hub-data's image alone
+# (hub-docs-seed:latest, with the token), then runs the one-shot hub-data alone again and waits for
+# its exit. --no-deps and the one service: the collector, oauth2-proxy and the web are neither
+# recreated nor restarted (the collector reads /hub anew every 60 s cycle). Nothing is touched
+# without the token, without the volume (no deploy yet) or when the pull fails; the image must also
+# name its revision before the copy, which empties the volume first (SEED_REPLACE). OK only when a
+# new hub-data container, on the pulled image, exited 0 and the volume holds that image's revision.
+do_hub_refresh() {
+  local ref want rev before got deadline cid img status code
+  if [ -z "${LIVING_OPS_REGISTRY_PULL_TOKEN:-}" ]; then
+    hub_fail "LIVING_OPS_REGISTRY_PULL_TOKEN is not in this process's environment; nothing was touched"
+    return 1
+  fi
+  if ! docker volume inspect "$HUB_VOLUME" >/dev/null 2>&1 </dev/null; then
+    hub_fail "volume $HUB_VOLUME is absent: deploy first (pull up); nothing was touched"
+    return 1
+  fi
+  take_lock || { hub_fail "no lock (above); nothing was touched"; return 1; }
+  pull_compose pull hub-data </dev/null || { hub_fail "the pull failed (above); /hub is as it was"; return 1; }
+  unset LIVING_OPS_REGISTRY_PULL_TOKEN
+  { ref="$(service_image hub-data)" && want="$(local_image_id hub-data)"; } \
+    || { hub_fail "the pulled image cannot be read (above); /hub is as it was"; return 1; }
+  rev="$(hub_revision /hub-data/.revision "$ref")" \
+    || { hub_fail "the pulled $ref has no /hub-data/.revision with a 40-hex commit; not run, /hub is as it was"; return 1; }
+  before="$(docker inspect -f '{{.Id}}' "$HUB_DATA_CONTAINER" 2>/dev/null </dev/null)" || before=""
+  run_compose up -d --no-build --pull never --no-deps --force-recreate hub-data </dev/null \
+    || { hub_fail "hub-data did not start (above)"; return 1; }
+  deadline=$(( $(date +%s) + LIVING_OPS_WAIT_S ))
+  while :; do
+    got="$(docker inspect -f '{{.Id}} {{.Image}} {{.State.Status}} {{.State.ExitCode}}' "$HUB_DATA_CONTAINER" 2>/dev/null </dev/null)" \
+      || { hub_fail "no container $HUB_DATA_CONTAINER after its start"; return 1; }
+    read -r cid img status code <<< "$got"
+    [ "$status" != exited ] || break
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      hub_fail "hub-data is $status, not exited after ${LIVING_OPS_WAIT_S} s: /hub may be incomplete"
+      return 1
+    fi
+    sleep 1
+  done
+  if [ "$cid" = "$before" ] || [ "$img" != "$want" ]; then
+    hub_fail "$HUB_DATA_CONTAINER is not a new container on the pulled image $want (it runs ${img:-unknown}): the copy did not run"
+    return 1
+  fi
+  if [ "$code" != 0 ]; then
+    hub_fail "hub-data exited $code: /hub may be incomplete; docker logs $HUB_DATA_CONTAINER has the reason"
+    return 1
+  fi
+  got="$(hub_revision /target/.revision "$ref")" || got=""
+  if [ "$got" != "$rev" ]; then
+    hub_fail "$HUB_VOLUME is at ${got:-no readable revision}, not the pulled image's $rev"
+    return 1
+  fi
+  echo "[INFO] hub-refresh OK: /hub is at $rev"
 }
 
 # Inside the collector, with its own python: data.json's live part. argv: the file, the container's
@@ -657,7 +759,7 @@ run_cmd() {
       do_up
       ;;
     down)
-      run_compose down
+      do_down
       ;;
     verify)
       do_verify
@@ -686,6 +788,8 @@ usage() {
   echo "             only, / 302 to /oauth2/start, /data.json 401, /oauth2/start 302 to Keycloak" >&2
   echo "  logs     - logs [SERVICE], alone: follow the logs" >&2
   echo "  image-id - image-id SERVICE, alone: the id of the image here that compose.yml names for it" >&2
+  echo "  hub-refresh - alone: pull hub-data's image alone (the token as for pull), run hub-data alone again" >&2
+  echo "             and check $HUB_VOLUME is at that image's revision; no other container is touched" >&2
   echo "  leaf-issue - alone, d06 only: the TLS leaf for $TLS_NAME into $TLS_VOLUME; step-ca's living-ops" >&2
   echo "             provisioner password as one line on stdin (scripts/app_switch.sh), never in the environment" >&2
   echo "  leaf-schedule-install - alone, d06 only: install and enable $LEAF_UNIT.timer (renew every 3 hours)" >&2
@@ -705,6 +809,13 @@ case "$1" in
     ;;
   image-id)
     do_image_id "${@:2}" || exit 1
+    exit 0
+    ;;
+  hub-refresh)
+    if [ "$#" -ne 1 ]; then
+      hub_fail "stands alone (no other switch, no argument); nothing was touched" || exit 1
+    fi
+    do_hub_refresh || exit 1
     exit 0
     ;;
   leaf-issue|leaf-schedule-install|leaf-status)
