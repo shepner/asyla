@@ -8,8 +8,8 @@ file to people signed in through Keycloak. asyla deploys it here from theOrg liv
 `docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `f4a3654`
 (`f4a365403e4aea0b8563d9097af9d191b795bde8`, living-ops PR #18's merge, the Staff harness debugger),
 for asyla #1948, #2192 and #2209 (theOrg's hand-offs, theOrg #1947, #1635 and #1638). From
-`ac1e4af` (the open tickets), the pin before it, that commit changes the page, its build and its
-tests only: the Staff harness debugger takes the Memory Constellation's place, and
+`ac1e4af` (the open tickets), the pin before it, that commit changes the page, its build, docs,
+tools and tests only (deployed 2026-12-13 15:59Z): the Staff harness debugger takes the Memory Constellation's place, and
 `docker-compose.yml`, `DEPLOY.md`, `scripts/`, `nginx/`, `collector/` and `oauth2-proxy/` are
 unchanged. theOrg's own `deploy.sh`
 does not run here.
@@ -254,8 +254,6 @@ web serves behind sign-in). `verify` never uses it.
 
 ## Not yet true
 
-- `f4a3654` is not deployed: d06 runs `ac1e4af` (2026-12-13). Its deploy is asyla #2209, steps 3 and 4
-  above.
 - A non-member's 403 is not measured live: the operator has no Keycloak account outside
   `ops-viewer` (asyla #1948).
 - d04's Gitea keep pattern names `f4a3654` in this repo, and `ac1e4af` for the back-out
