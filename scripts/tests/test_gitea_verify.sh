@@ -263,7 +263,7 @@ check "verify warns for theOrg until its rule has the new pattern, exit 0" \
 #     the text.
 for p in "($PINS)" "($PINS_1126)" "($PINS_1126"'|hostid-[0-9]{8}(\.[0-9]+)?)' "$KEEP_1203" \
   "$KEEP_1204" "$KEEP_1205" 'hostid-[0-9]{8}(\.[0-9]+)?' '' "$KEEP_1844" "$KEEP_1849" "$KEEP_1861" \
-  "$KEEP_1716" "$KEEP_1891" "$KEEP_1892" "$KEEP_1935" "$KEEP_1948" "$KEEP_1635" "$KEEP_1634" "${KEEP_1849%)}|$RELAY_PIN)" "${KEEP_1861%)}|$SPIFFE_PIN)" \
+  "$KEEP_1716" "$KEEP_1891" "$KEEP_1892" "$KEEP_1935" "$KEEP_1948" "$KEEP_1635" "$KEEP_1634" "$KEEP_1948B" "${KEEP_1849%)}|$RELAY_PIN)" "${KEEP_1861%)}|$SPIFFE_PIN)" \
   "${KEEP_1716%)}|$IDP_PIN)" "${KEEP_1891%)}|$VSPIFFE_PIN)" "${KEEP_1892%)}|$OVSPIFFE_PIN)" \
   "${KEEP_1935%)}|$LIVING_OPS_PIN)" "${KEEP_1948%)}|$LIVING_OPS_SSO_PIN)" "${KEEP_1635%)}|$IDP_1634_PIN)" \
   "${KEEP_1634%)}|$LIVING_OPS_FIX_PIN)" "${KEEP_1948B%)}|$COMMS_PIN)" "${KEEP_1031%)}|$LIVING_OPS_TICKETS_PIN)"; do
