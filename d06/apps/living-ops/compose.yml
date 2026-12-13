@@ -7,11 +7,13 @@
 #     LIVING_OPS_OAUTH2_PROXY_IMAGE: the collector, oauth2-proxy and the web by theOrg's commit tag
 #     and their registry digest (the collector's and oauth2-proxy's SPIFFE identities are tied to
 #     their images: d05 lists both image ids, living_ops_holder.py). hub-data stays on
-#     hub-docs-seed:latest, DEPLOY.md's default: the hub's files, which every deploy takes anew;
-#   - hub-data has no `pull_policy: always`. The pull token reaches the host only in the start
-#     command's environment, through a throwaway DOCKER_CONFIG (living-ops.sh pull), so a pull by
-#     compose `up` itself would have no login. The start is `pull up` (d06/host.toml), and `pull`
-#     takes hub-docs-seed:latest anew on every deploy, as `pull_policy: always` did;
+#     hub-docs-seed:latest, DEPLOY.md's default: the hub's files, which every deploy, and
+#     living-ops.sh hub-refresh between deploys (asyla #2233), takes anew;
+#   - hub-data has no `pull_policy: always`. The pull token reaches the host only in the environment
+#     of the start command or of hub-refresh, through a throwaway DOCKER_CONFIG (living-ops.sh
+#     pull_compose), so a pull by compose `up` itself would have no login. The start is `pull up`
+#     (d06/host.toml), and `pull` takes hub-docs-seed:latest anew on every deploy, as
+#     `pull_policy: always` did;
 #   - no variables: GRAFANA_URL, GRAFANA_PROMETHEUS_UID, VIKUNJA_URL, the collector's and
 #     oauth2-proxy's OPENBAO_ADDR, LIVING_OPS_OIDC_ISSUER, and the web's address and port are written
 #     out (LIVING_OPS_GRAFANA_URL, LIVING_OPS_GRAFANA_PROMETHEUS_UID, LIVING_OPS_VIKUNJA_URL,
@@ -42,7 +44,8 @@ services:
   # One-shot init: copies the hub's /hub-data tree (capability registry, placement decisions, role
   # catalog, theorg-guide) from the hub's published data image into living-ops-hub, then exits. The
   # collector reads its structure from there (theOrg #1691). Pulled on every deploy by `pull`; a
-  # failed copy keeps the collector from starting (depends_on below).
+  # failed copy then keeps the collector from starting (depends_on below). living-ops.sh hub-refresh
+  # pulls and runs this service alone again, and the running collector is not restarted.
   hub-data:
     image: gitea.asyla.org/theorg/hub-docs-seed:latest
     container_name: living-ops-hub-data-1
@@ -196,7 +199,8 @@ volumes:
   # The collector's output; regenerated every 60 s, nothing to back up.
   living-ops-data:
     name: living-ops-data
-  # The hub's /hub-data tree, replaced by hub-data on every deploy; nothing to back up.
+  # The hub's /hub-data tree, replaced by hub-data on every deploy and hub-refresh; nothing to
+  # back up.
   living-ops-hub:
     name: living-ops-hub
   # workload-identity's (the SPIRE agent's) socket volume, for the collector and oauth2-proxy; that

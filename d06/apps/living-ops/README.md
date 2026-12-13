@@ -21,7 +21,11 @@ does not run here.
 - `living-ops.sh`: `pull`, `images`, `up`, `down`, `verify`; switches combine (`pull up verify`),
   and every one is checked before any runs. `logs [SERVICE]` and `image-id SERVICE` (the local id
   of the image compose.yml names for it; d05 lists the collector's and oauth2-proxy's) stand alone,
-  as do the TLS leaf's `leaf-issue`, `leaf-schedule-install` and `leaf-status` (below, TLS leaf).
+  as do `hub-refresh` (below, Nightly hub-data refresh) and the TLS leaf's `leaf-issue`,
+  `leaf-schedule-install` and `leaf-status` (below, TLS leaf). `pull`, `up`, `down`, `hub-refresh`
+  and an `images` that has to pull take one lock, `/mnt/docker/LivingOps/living-ops.lock`, and hold
+  it until they end, so a refresh and a deploy never overlap. A deploy waits 900 s for it at most,
+  `hub-refresh` 120 s; then each refuses and changes nothing.
 - `living-ops-leaf.sh`, `living-ops-leaf-renew.service`, `living-ops-leaf-renew.timer`: theOrg
   identity-platform `deploy/d06/` at `cb177851` (`cb177851f7f7fab9957650f732655fa883970b40`),
   unchanged; their sha256s are in `scripts/tests/fixtures/living-ops-upstream.sha256`, which
@@ -55,7 +59,8 @@ and `leaf-status` in `switch_env` (`scripts/app_switch.sh`).
 - `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls` at `f4a3654`, each by
   the digest theOrg's publish-images run 37665 gave for that tag (each read from the registry by tag
   through d03's login, 2026-12-13); `hub-docs-seed:latest` for
-  hub-data, which `pull` takes anew on every deploy (DEPLOY.md's default). Pulls never log in and
+  hub-data, which `pull` takes anew on every deploy (DEPLOY.md's default) and `hub-refresh` between
+  deploys. Pulls never log in and
   never write a credential: a throwaway `DOCKER_CONFIG` names only the helper, which hands Docker the
   `theorg-registry` token from the process environment (build_host.py `pull_token_env`
   `THEORG_REGISTRY_PULL_TOKEN`, here as `LIVING_OPS_REGISTRY_PULL_TOKEN`). `up` pulls only missing
@@ -169,10 +174,34 @@ the collector once hub-data exited 0; the web once the collector started and oau
 (it listens only once its launcher read both secrets). A failed copy or an oauth2-proxy that never
 turns healthy fails `up`; the web is then created, not started: fix the cause, then `up` again.
 
+## Nightly hub-data refresh (asyla #2233)
+
+Not installed yet: the switch is here, but no schedule runs it. Until one does, the hub's files are
+as old as the last deploy.
+
+`living-ops.sh hub-refresh` pulls `hub-docs-seed:latest` alone and runs `hub-data` alone again
+(`up --no-deps --force-recreate hub-data`). The collector, oauth2-proxy and the web are not recreated
+or restarted; the collector reads the new files in its next 60 s cycle. A cycle that falls within the
+copy (about a second, the volume is emptied first) can miss files; the next one has them.
+
+- **What will run it.** A nightly host-maintenance schedule (`TASK=hub-refresh`), which reads the
+  registry pull token from OpenBao and sends it to d06 on ssh's stdin. Nothing is stored on d06.
+- **Success** is exit 0 and the last line `[INFO] hub-refresh OK: /hub is at <commit>`. It is printed
+  only when the pull succeeded, a new hub-data container on the pulled image exited 0, and the
+  volume's `.revision` is that image's. `<commit>` is theOrg's hub commit (40 hex).
+- **Failure** is exit 1, a failed CI job and a last line `[ERROR] hub-refresh: ...` that says what
+  happened to `/hub`. With no token, no volume, no lock, a failed or late pull, or an image without a
+  revision, `/hub` is as it was. After a failed copy it may be incomplete: `docker logs
+  living-ops-hub-data-1` has the reason; run the job again, or deploy.
+- **Longest run.** 120 s for the lock, 240 s for the pull (10 s more to kill it) and 180 s for the
+  copy: 550 s, plus a few short docker calls. The CI job gives the ssh command 600 s.
+- **Turn it off** by making that host-maintenance schedule inactive. Nothing on d06 changes, and
+  deploys still take the hub's files anew.
+
 ## No backup
 
 Nothing here is stateful (DEPLOY.md): `data.json` is rewritten every 60 s, the hub's files are
-copied anew at every `up`, the leaf is the deployer's, and sessions live in people's cookies. There
+copied anew at every `up` and `hub-refresh`, the leaf is the deployer's, and sessions live in people's cookies. There
 is no `backup` or `restore` switch, so d06's nightly backup skips the app, and `restore = false`.
 
 ## Verify

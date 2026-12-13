@@ -4,7 +4,9 @@
 # volume, without the leaf in it, or on a Docker fault in the leaf check (the volume never made);
 # with the leaf, one `up` of every service; missing images pulled through a throwaway
 # DOCKER_CONFIG whose helper reads the token from the environment; `images` (the list alone on
-# stdout); `image-id` for the collector and oauth2-proxy; and verify: a pass, then each failure of
+# stdout); `image-id` for the collector and oauth2-proxy; `hub-refresh` (asyla #2233): hub-data alone
+# pulled and run again in a bounded time, each failure fatal and what it leaves; flock and timeout
+# are stubs (macOS has neither); and verify: a pass, then each failure of
 # the collector (not healthy, another image, data.json older than its start, HTTP 403, svid
 # unavailable, Prometheus unavailable, the last SVID log line a miss; a miss then "fetched again"
 # only warns), of oauth2-proxy (not healthy, another image, no launcher line, no container) and of
@@ -64,7 +66,12 @@ SIGNIN="https://id.asyla.org/realms/theorg/protocol/openid-connect/auth?client_i
 # STUB_WEB_HEALTH and STUB_WEB_PORTS, and its root_ca.crt is "STUB ROOT" unless STUB_NO_ROOT. A pull
 # records its DOCKER_CONFIG and whether the helper answered (never the value). The leaf's cert.pem
 # read prints STUB_CERT (exit 3, no cert.pem, when unset). With STUB_MARKFILE, a call whose
-# environment holds that file's line is logged "ENVLEAK docker" (never the value).
+# environment holds that file's line is logged "ENVLEAK docker" (never the value). hub-refresh: the
+# pull exits STUB_PULL_RC; volume living-ops-hub is absent when STUB_NO_HUB; the image's .revision is
+# STUB_REV_IMG, the volume's STUB_REV_VOL (a read of an empty one fails); hub-data's container id is
+# STUB_HUB_BEFORE (no container when empty), then STUB_HUB_AFTER on image STUB_HUB_IMAGE_ID, in state
+# STUB_HUB_STATUS with exit code STUB_HUB_RC, "running" at the first look when STUB_HUB_POLL names a
+# file that is not there yet (the look makes it).
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 line="$*"
@@ -76,10 +83,11 @@ case "$*" in
   "compose "*" config --format json")
     printf '{"services":{"hub-data":{"image":"%s"},"collector":{"image":"%s"},"oauth2-proxy":{"image":"%s"},"web":{"image":"%s"}}}\n' \
       "$STUB_SEED_IMG" "$STUB_COLLECTOR_IMG" "$STUB_PROXY_IMG" "$STUB_WEB_IMG" ;;
-  "compose "*" pull")
+  "compose "*" pull"|"compose "*" pull hub-data")
     helper=no
     if [ "$(echo gitea.asyla.org | docker-credential-living-ops-env get 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Username"])' 2>/dev/null)" = theorg-registry ]; then helper=yes; fi
-    echo "PULL config=$(cat "$DOCKER_CONFIG/config.json") helper=$helper" >> "$STUB_LOG" ;;
+    echo "PULL config=$(cat "$DOCKER_CONFIG/config.json") helper=$helper" >> "$STUB_LOG"
+    exit "${STUB_PULL_RC:-0}" ;;
   "compose "*" up "*) exit "${STUB_UP_RC:-0}" ;;
   "compose "*) ;;
   "image inspect -f {{.Id}} $STUB_PROXY_IMG") echo "${STUB_PROXY_IMAGE_ID:-}"; [ -n "${STUB_PROXY_IMAGE_ID:-}" ] ;;
@@ -87,7 +95,18 @@ case "$*" in
   "image inspect "*) [ -z "${STUB_MISSING:-}" ] ;;
   "volume inspect workload-identity-agent-socket") [ -z "${STUB_NO_SOCKET:-}" ] ;;
   "volume inspect living-ops-tls-certs") [ -n "${STUB_TLS_VOLUME:-}" ] ;;
+  "volume inspect living-ops-hub") [ -z "${STUB_NO_HUB:-}" ] ;;
   "volume "*) exit 1 ;;
+  "run --rm --pull never --network none -v living-ops-hub:/target:ro --entrypoint cat $STUB_SEED_IMG /hub-data/.revision")
+    echo "${STUB_REV_IMG:-}"; [ -n "${STUB_REV_IMG:-}" ] ;;
+  "run --rm --pull never --network none -v living-ops-hub:/target:ro --entrypoint cat $STUB_SEED_IMG /target/.revision")
+    echo "${STUB_REV_VOL:-}"; [ -n "${STUB_REV_VOL:-}" ] ;;
+  "inspect -f {{.Id}} living-ops-hub-data-1") echo "${STUB_HUB_BEFORE:-}"; [ -n "${STUB_HUB_BEFORE:-}" ] ;;
+  "inspect -f {{.Id}} {{.Image}} {{.State.Status}} {{.State.ExitCode}} living-ops-hub-data-1")
+    [ -n "${STUB_HUB_AFTER:-}" ] || exit 1
+    st="${STUB_HUB_STATUS:-exited}"
+    if [ -n "${STUB_HUB_POLL:-}" ] && [ ! -e "$STUB_HUB_POLL" ]; then : > "$STUB_HUB_POLL"; st=running; fi
+    echo "$STUB_HUB_AFTER ${STUB_HUB_IMAGE_ID:-} $st ${STUB_HUB_RC:-0}" ;;
   "run --rm --pull never --network none -v living-ops-tls-certs:/tls:ro --entrypoint sh $STUB_WEB_IMG -c "*) exit "${STUB_LEAF_RC:-0}" ;;
   "run --rm --pull never --network none --user 0 -v living-ops-tls-certs:/certs:ro --entrypoint bash "*)
     [ -n "${STUB_CERT:-}" ] || exit 3; cat "$STUB_CERT" ;;
@@ -110,6 +129,22 @@ case "$*" in
 esac
 EOF
 chmod +x "$T/bin/docker"
+
+# flock: logs its arguments; fails, as at the end of its wait, when STUB_LOCK_HELD. timeout: logs its
+# limits, then runs the command, or exits 124 without it, as after its limit, when STUB_TIMED_OUT.
+cat > "$T/bin/flock" <<'EOF'
+#!/bin/bash
+echo "flock $*" >> "$STUB_LOG"
+[ -z "${STUB_LOCK_HELD:-}" ]
+EOF
+cat > "$T/bin/timeout" <<'EOF'
+#!/bin/bash
+echo "timeout $1 $2 $3" >> "$STUB_LOG"
+[ -z "${STUB_TIMED_OUT:-}" ] || exit 124
+shift 3
+exec "$@"
+EOF
+chmod +x "$T/bin/flock" "$T/bin/timeout"
 
 # curl: logs the name, address and format it was given (never what it answers); a TLS failure
 # (exit 60, "000 ") unless --cacert is the edge's root ("STUB ROOT") or when STUB_TLS_FAIL; then
@@ -167,18 +202,18 @@ printf '%s\n' "2026-12-07 14:00:06,000 living-ops-oauth2-proxy launcher: secrets
 printf '%s\n' "2026-12-07 14:00:06,000 living-ops-oauth2-proxy launcher: no secrets yet, trying again (every 60 s at most): OpenBao auth/spiffe/login (role spiffe-living-ops-oauth2-proxy): HTTP 403" > "$T/proxy-none"
 
 # Runs `living-ops.sh SWITCHES` (word-split) in a clean environment plus the NAME=value words given;
-# sets OUT (stdout and stderr) and LOG, returns its exit code.
+# sets OUT (stdout and stderr; stdout alone with LO_STDOUT set) and LOG, returns its exit code.
 run_lo() {
   local args="$1" rc
   shift
   : > "$T/log"
   # shellcheck disable=SC2086
-  OUT="$(env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" \
+  OUT="$(exec 3>&1; [ -z "${LO_STDOUT:-}" ] || exec 3>/dev/null; env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" \
     STUB_SEED_IMG="$SEED_IMG" STUB_COLLECTOR_IMG="$COLL_IMG" STUB_PROXY_IMG="$PROXY_IMG" STUB_WEB_IMG="$WEB_IMG" \
     STUB_STARTED="$STARTED" STUB_PROXY_STARTED="$PROXY_STARTED" STUB_SIGNIN="$SIGNIN" \
     STUB_IMAGE_ID="$ID" STUB_RUNNING_ID="$ID" STUB_PROXY_IMAGE_ID="$PROXY_ID" STUB_PROXY_RUNNING_ID="$PROXY_ID" \
     STUB_DATA_JSON="$T/data-good.json" STUB_COLL_LOGS="$T/logs-none" STUB_PROXY_LOGS="$T/proxy-good" STUB_WEB=1 \
-    LIVING_OPS_WAIT_S=0 "$@" bash "$T/app/living-ops.sh" $args 2>&1 </dev/null)"
+    LIVING_OPS_ROOT="$T/root" LIVING_OPS_WAIT_S=0 "$@" bash "$T/app/living-ops.sh" $args 2>&3 </dev/null)"
   rc=$?
   LOG="$(cat "$T/log")"
   return "$rc"
@@ -275,7 +310,7 @@ else bad "an unknown switch is refused before any switch runs" "$LOG"; fi
 # ---- images: the list alone on stdout
 IMG_OUT="$(env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_LOG="$T/log" STUB_SEED_IMG="$SEED_IMG" \
   STUB_COLLECTOR_IMG="$COLL_IMG" STUB_PROXY_IMG="$PROXY_IMG" STUB_WEB_IMG="$WEB_IMG" STUB_MISSING=1 \
-  LIVING_OPS_REGISTRY_PULL_TOKEN="$PULLV" bash "$T/app/living-ops.sh" images 2>/dev/null </dev/null)"
+  LIVING_OPS_ROOT="$T/root" LIVING_OPS_REGISTRY_PULL_TOKEN="$PULLV" bash "$T/app/living-ops.sh" images 2>/dev/null </dev/null)"
 if [ "$IMG_OUT" = "$(printf '%s\n%s\n%s\n%s' "$SEED_IMG" "$COLL_IMG" "$PROXY_IMG" "$WEB_IMG")" ] && grep -qF "PULL" "$T/log"; then
   ok "images pulls what is missing and prints the four images alone on stdout"
 else bad "images prints the images alone on stdout" "$IMG_OUT"; fi
@@ -291,6 +326,112 @@ if run_lo "image-id collector" STUB_IMAGE_ID=; then bad "image-id with the image
 elif has "$OUT" "no image $COLL_IMG"; then ok "image-id with the image absent fails"; else bad "image-id with the image absent fails" "$OUT"; fi
 if run_lo "image-id" || run_lo "image-id collector up" || run_lo "image-id nosuch"; then bad "image-id takes exactly one known service"
 else ok "image-id takes exactly one known service"; fi
+
+# ---- hub-refresh (asyla #2233): hub-data alone, pulled and run again; HUB_LOG keeps every call of it
+REV="$(printf 'a1%.0s' $(seq 20))"
+REV_OLD="$(printf 'b2%.0s' $(seq 20))"
+CID_OLD="$(printf '1%.0s' $(seq 64))"
+CID_NEW="$(printf '2%.0s' $(seq 64))"
+HUB_UP="docker compose up -d --no-build --pull never --no-deps --force-recreate hub-data"
+HUB_READ="docker run --rm --pull never --network none -v living-ops-hub:/target:ro --entrypoint cat $SEED_IMG"
+HUB_LOG=""
+printf '%s\n' "$PULLV" > "$T/hubmark"
+hub_lo() {   # hub_lo [NAME=value...]: hub-refresh as it succeeds, changed by the words given
+  local rc
+  run_lo hub-refresh LIVING_OPS_REGISTRY_PULL_TOKEN="$PULLV" STUB_MARKFILE="$T/hubmark" STUB_REV_IMG="$REV" STUB_REV_VOL="$REV" \
+    STUB_HUB_BEFORE="$CID_OLD" STUB_HUB_AFTER="$CID_NEW" STUB_HUB_IMAGE_ID="$ID" "$@"
+  rc=$?
+  HUB_LOG="$HUB_LOG$LOG"$'\n'
+  return "$rc"
+}
+# hub_bad WHAT UPS PATTERN [NAME=value...]: exit 1, the last line hub-refresh's [ERROR] with PATTERN,
+# no OK line, UPS starts of hub-data, the token nowhere.
+hub_bad() {
+  local what="$1" ups="$2" pat="$3" rc
+  shift 3
+  hub_lo "$@"; rc=$?
+  if [ "$rc" = 1 ] && [[ "$(tail -n 1 <<< "$OUT")" == "[ERROR] hub-refresh: "*"$pat"* ]] && ! has "$OUT" "hub-refresh OK" \
+      && [ "$(count "$LOG" "compose up")" = "$ups" ] && ! has "$OUT$LOG" "$PULLV" && ! has "$LOG" UNEXPECTED; then
+    ok "hub-refresh, $what: exit 1, its [ERROR] line, hub-data started $ups times"
+  else bad "hub-refresh, $what" "rc=$rc; $OUT // $LOG"; fi
+}
+HUB_OK="[INFO] hub-refresh OK: /hub is at $REV"
+HUB_SEQ="$(grep -v '^ENVLEAK' <<EOF
+docker volume inspect living-ops-hub
+flock -w 120 9
+timeout -k 10 240
+docker compose pull hub-data
+PULL config={"credHelpers":{"gitea.asyla.org":"living-ops-env"}} helper=yes
+docker compose config --format json
+docker compose config --format json
+docker image inspect -f {{.Id}} $SEED_IMG
+$HUB_READ /hub-data/.revision
+docker inspect -f {{.Id}} living-ops-hub-data-1
+$HUB_UP
+docker inspect -f {{.Id}} {{.Image}} {{.State.Status}} {{.State.ExitCode}} living-ops-hub-data-1
+$HUB_READ /target/.revision
+EOF
+)"
+if hub_lo && [ "$(tail -n 1 <<< "$OUT")" = "$HUB_OK" ] && [ "$(grep -v '^ENVLEAK' <<< "$LOG")" = "$HUB_SEQ" ] && ! has "$OUT" "[ERROR]"; then
+  ok "hub-refresh: the lock (120 s), the bounded pull, hub-data alone run again, the revisions compared; nothing else is called"
+else bad "hub-refresh succeeds with exactly these calls" "$OUT // $LOG"; fi
+if ! has "$OUT$LOG" "$PULLV" && [ "$(grep '^ENVLEAK' <<< "$LOG")" = "$(printf 'ENVLEAK docker volume\nENVLEAK docker compose')" ]; then
+  ok "hub-refresh: the token is in no output and no argv, and in no docker call's environment after the pull"
+else bad "hub-refresh keeps the token to the pull" "$(grep '^ENVLEAK' <<< "$LOG")"; fi
+if LO_STDOUT=1 hub_lo && [ "$(tail -n 1 <<< "$OUT")" = "$HUB_OK" ]; then ok "hub-refresh's OK line is on stdout"
+else bad "hub-refresh's OK line is on stdout" "$OUT"; fi
+if LO_STDOUT=1 hub_lo STUB_PULL_RC=1; then bad "hub-refresh's [ERROR] line is on stderr"
+elif ! has "$OUT" "[ERROR]"; then ok "hub-refresh's [ERROR] line is on stderr"; else bad "hub-refresh's [ERROR] line is on stderr" "$OUT"; fi
+if hub_lo STUB_HUB_BEFORE= && [ "$(tail -n 1 <<< "$OUT")" = "$HUB_OK" ]; then ok "hub-refresh with no hub-data container before it passes"
+else bad "hub-refresh with no hub-data container before it passes" "$OUT"; fi
+if hub_lo STUB_HUB_POLL="$T/polled" LIVING_OPS_WAIT_S=30 && [ "$(tail -n 1 <<< "$OUT")" = "$HUB_OK" ] \
+    && [ "$(count "$LOG" "{{.State.ExitCode}} living-ops-hub-data-1")" = 2 ]; then
+  ok "hub-refresh waits for a hub-data that is still running"
+else bad "hub-refresh waits for a hub-data that is still running" "$OUT // $LOG"; fi
+
+hub_bad "no token" 0 "LIVING_OPS_REGISTRY_PULL_TOKEN is not in this process's environment; nothing was touched" LIVING_OPS_REGISTRY_PULL_TOKEN=
+[ -z "$LOG" ] && ok "hub-refresh without the token calls nothing" || bad "hub-refresh without the token calls nothing" "$LOG"
+hub_bad "no volume" 0 "volume living-ops-hub is absent" STUB_NO_HUB=1
+if ! has "$LOG" flock && ! has "$LOG" compose; then ok "hub-refresh without the volume stops at its inspect"
+else bad "hub-refresh without the volume stops at its inspect" "$LOG"; fi
+hub_bad "the lock held by another run" 0 "no lock (above); nothing was touched" STUB_LOCK_HELD=1
+if has "$OUT" "has held $T/root/living-ops.lock for 120 s" && has "$LOG" "flock -w 120 9" && ! has "$LOG" compose; then
+  ok "hub-refresh waits 120 s for the lock, then pulls nothing"
+else bad "hub-refresh waits 120 s for the lock, then pulls nothing" "$OUT // $LOG"; fi
+hub_bad "a failed pull" 0 "the pull failed (above); /hub is as it was" STUB_PULL_RC=1
+hub_bad "a pull that times out" 0 "the pull did not finish in 240 s; /hub is as it was" STUB_TIMED_OUT=1
+hub_bad "the pulled image not here" 0 "the pulled image cannot be read (above)" STUB_IMAGE_ID=
+hub_bad "an image without a .revision" 0 "/hub is as it was" STUB_REV_IMG=
+hub_bad "an image whose .revision is no commit" 0 "has no /hub-data/.revision with a 40-hex commit" STUB_REV_IMG=unknown
+hub_bad "a failed up" 1 "hub-data did not start" STUB_UP_RC=1
+hub_bad "no container after up" 1 "no container living-ops-hub-data-1" STUB_HUB_AFTER=
+hub_bad "a copy that does not end" 1 "hub-data is running, not exited after 0 s" STUB_HUB_STATUS=running
+hub_bad "a copy that fails" 1 "hub-data exited 1: /hub may be incomplete" STUB_HUB_RC=1
+hub_bad "the same container as before" 1 "is not a new container on the pulled image" STUB_HUB_AFTER="$CID_OLD"
+hub_bad "a container on another image" 1 "is not a new container on the pulled image" STUB_HUB_IMAGE_ID="$OTHER_ID"
+hub_bad "the volume at another revision" 1 "living-ops-hub is at $REV_OLD, not the pulled image's $REV" STUB_REV_VOL="$REV_OLD"
+hub_bad "no revision in the volume" 1 "living-ops-hub is at no readable revision" STUB_REV_VOL=
+
+for a in "hub-refresh hub-data" "hub-refresh up" "pull hub-refresh" "up hub-refresh"; do
+  if run_lo "$a" LIVING_OPS_REGISTRY_PULL_TOKEN="$PULLV" STUB_TLS_VOLUME=1; then bad "\`$a\` is refused"
+  elif [ -z "$LOG" ] && ! has "$OUT" "$PULLV"; then ok "\`$a\` is refused before any call"; else bad "\`$a\` is refused before any call" "$OUT // $LOG"; fi
+done
+if [ "$(count "$HUB_LOG" "compose pull")" -gt 10 ] && ! grep -qE 'collector|oauth2|nginx|web' <<< "$HUB_LOG" \
+    && ! grep -E 'compose (up|pull)' <<< "$HUB_LOG" | grep -qvxF -e "$HUB_UP" -e "docker compose pull hub-data" \
+    && ! grep -qE 'docker (compose )?(restart|stop|kill|rm|down|start|create)' <<< "$HUB_LOG"; then
+  ok "over every hub-refresh above, no docker call names the collector, oauth2-proxy or the web, or starts or pulls all"
+else bad "hub-refresh names no other service" "$(sort -u <<< "$HUB_LOG")"; fi
+
+# ---- the lock of a deploy
+if run_lo "pull up" STUB_TLS_VOLUME=1 LIVING_OPS_REGISTRY_PULL_TOKEN="$PULLV" && [ "$(count "$LOG" "flock ")" = 1 ] \
+    && [ "$(head -n 1 <<< "$LOG")" = "flock -w 900 9" ] && ! has "$LOG" "timeout"; then
+  ok "pull up takes the lock once, before the pull, and waits 900 s for it"
+else bad "pull up takes the lock once" "$LOG"; fi
+for a in pull up down; do
+  if run_lo "$a" STUB_LOCK_HELD=1 STUB_TLS_VOLUME=1 LIVING_OPS_REGISTRY_PULL_TOKEN="$PULLV"; then bad "\`$a\` with the lock held is refused"
+  elif has "$OUT" "nothing is changed" && ! has "$LOG" "compose"; then ok "\`$a\` with the lock held is refused, compose never called"
+  else bad "\`$a\` with the lock held is refused" "$OUT // $LOG"; fi
+done
 
 # ---- verify
 VERIFY_OK="[INFO] collector reads Prometheus through Grafana by its SPIFFE identity"

@@ -15,11 +15,11 @@
 # One change at a time: pull, up, down and hub-refresh take one lock ($LIVING_OPS_ROOT/living-ops.lock)
 # and hold it to this run's end, so a refresh never overlaps a deploy.
 # No backup: nothing here is stateful (data.json is rewritten every 60 s, the hub files are copied
-# anew at every up and hub-refresh, the TLS leaf is the deployer's, sessions live in people's cookies). No secret on
-# the host: the registry pull token reaches only this process's environment
-# (LIVING_OPS_REGISTRY_PULL_TOKEN, build_host.py pull_token_env, or the nightly job's ssh) and Docker through
-# docker-credential-living-ops-env in a throwaway DOCKER_CONFIG; the collector's and oauth2-proxy's
-# identities are the JWT-SVIDs d06's SPIRE agent answers them at run time, and oauth2-proxy's
+# anew at every up and hub-refresh, the TLS leaf is the deployer's, sessions live in people's
+# cookies). No secret on the host: the registry pull token reaches only this process's environment
+# (LIVING_OPS_REGISTRY_PULL_TOKEN: build_host.py pull_token_env, or the nightly job's ssh) and
+# Docker through docker-credential-living-ops-env in a throwaway DOCKER_CONFIG; the collector's and
+# oauth2-proxy's identities are the JWT-SVIDs d06's SPIRE agent answers them at run time, and oauth2-proxy's
 # launcher (its image's entrypoint) reads its secrets from OpenBao in-process, as the collector does
 # its Vikunja reader token (theOrg #1638): nothing here sees them.
 # `up` refuses, touching no container, until the TLS leaf for living-ops.asyla.org is in volume
@@ -94,6 +94,12 @@ LEAF_STATE="$LIVING_OPS_ROOT/leaf"
 # deploy's `pull up verify` holds it for minutes. The leaf switches have their own (above).
 LOCK_FILE="$LIVING_OPS_ROOT/living-ops.lock"
 LIVING_OPS_LOCK_WAIT_S="${LIVING_OPS_LOCK_WAIT_S:-900}"
+# hub-refresh's own bounds, shorter: the nightly CI job gives its whole ssh command 600 s and does
+# not try again after that. At most 120 s for the lock, 240 s for the pull (a SIGKILL 10 s later if
+# it ignores the first signal) and LIVING_OPS_WAIT_S (180 s) for the copy: 550 s, plus a few short
+# docker calls (its start, inspects, two reads of .revision), which have no bound of their own.
+HUB_LOCK_WAIT_S="${LIVING_OPS_HUB_LOCK_WAIT_S:-120}"
+HUB_PULL_LIMIT_S="${LIVING_OPS_HUB_PULL_LIMIT_S:-240}"
 # The one publication the web may have: 443 on d06's LAN address (compose.yml; DEPLOY.md, Ports).
 WEB_LISTEN="10.0.0.65:3042"
 WEB_PORT_LINE="443/tcp -> $WEB_LISTEN"
@@ -125,22 +131,26 @@ run_tmp() {
   if [ -z "$RUN_TMP" ]; then RUN_TMP="$(mktemp -d)" || return; fi
 }
 
-# The exclusive lock (header), on fd 9 to the end of this run; a second call is a no-op. Waits
-# LIVING_OPS_LOCK_WAIT_S for another run, then refuses. Messages to stderr (`images` pulls too).
+# The exclusive lock (header), on fd 9 to the end of this run; a second call is a no-op. Waits $1
+# seconds (default LIVING_OPS_LOCK_WAIT_S) for another run, then refuses. Messages to stderr
+# (`images` pulls too).
 LOCKED=false
 take_lock() {
+  local wait_s="${1:-$LIVING_OPS_LOCK_WAIT_S}"
   $LOCKED && return 0
   command -v flock >/dev/null 2>&1 \
     || { echo "[ERROR] flock (util-linux) is not on PATH: refusing to run without the lock" >&2; return 1; }
   { mkdir -p "$LIVING_OPS_ROOT" && touch "$LOCK_FILE" && exec 9>>"$LOCK_FILE"; } \
     || { echo "[ERROR] cannot open the lock file $LOCK_FILE" >&2; return 1; }
-  flock -w "$LIVING_OPS_LOCK_WAIT_S" 9 \
-    || { echo "[ERROR] another living-ops.sh run has held $LOCK_FILE for $LIVING_OPS_LOCK_WAIT_S s: nothing is changed" >&2; return 1; }
+  flock -w "$wait_s" 9 \
+    || { echo "[ERROR] another living-ops.sh run has held $LOCK_FILE for $wait_s s: nothing is changed" >&2; return 1; }
   LOCKED=true
 }
 
+# With PULL_LIMIT_S set (hub-refresh's pull only), coreutils' timeout ends it after that long.
 run_compose() {
-  docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" "$@"
+  ${PULL_LIMIT_S:+timeout -k 10 "$PULL_LIMIT_S"} \
+    docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" "$@"
 }
 
 # Compose with a throwaway DOCKER_CONFIG whose only entry sends gitea.asyla.org to the helper
@@ -300,7 +310,7 @@ hub_revision() {
 # name its revision before the copy, which empties the volume first (SEED_REPLACE). OK only when a
 # new hub-data container, on the pulled image, exited 0 and the volume holds that image's revision.
 do_hub_refresh() {
-  local ref want rev before got deadline cid img status code
+  local ref want rev before got deadline cid img status code rc=0
   if [ -z "${LIVING_OPS_REGISTRY_PULL_TOKEN:-}" ]; then
     hub_fail "LIVING_OPS_REGISTRY_PULL_TOKEN is not in this process's environment; nothing was touched"
     return 1
@@ -309,8 +319,15 @@ do_hub_refresh() {
     hub_fail "volume $HUB_VOLUME is absent: deploy first (pull up); nothing was touched"
     return 1
   fi
-  take_lock || { hub_fail "no lock (above); nothing was touched"; return 1; }
-  pull_compose pull hub-data </dev/null || { hub_fail "the pull failed (above); /hub is as it was"; return 1; }
+  take_lock "$HUB_LOCK_WAIT_S" || { hub_fail "no lock (above); nothing was touched"; return 1; }
+  PULL_LIMIT_S="$HUB_PULL_LIMIT_S" pull_compose pull hub-data </dev/null || rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    hub_fail "the pull did not finish in $HUB_PULL_LIMIT_S s; /hub is as it was"
+    return 1
+  elif [ "$rc" -ne 0 ]; then
+    hub_fail "the pull failed (above); /hub is as it was"
+    return 1
+  fi
   unset LIVING_OPS_REGISTRY_PULL_TOKEN
   { ref="$(service_image hub-data)" && want="$(local_image_id hub-data)"; } \
     || { hub_fail "the pulled image cannot be read (above); /hub is as it was"; return 1; }
@@ -789,7 +806,8 @@ usage() {
   echo "  logs     - logs [SERVICE], alone: follow the logs" >&2
   echo "  image-id - image-id SERVICE, alone: the id of the image here that compose.yml names for it" >&2
   echo "  hub-refresh - alone: pull hub-data's image alone (the token as for pull), run hub-data alone again" >&2
-  echo "             and check $HUB_VOLUME is at that image's revision; no other container is touched" >&2
+  echo "             and check $HUB_VOLUME is at that image's revision; no other container is touched. Waits" >&2
+  echo "             $HUB_LOCK_WAIT_S s at most for another run's lock, $HUB_PULL_LIMIT_S s for the pull, $LIVING_OPS_WAIT_S s for the copy" >&2
   echo "  leaf-issue - alone, d06 only: the TLS leaf for $TLS_NAME into $TLS_VOLUME; step-ca's living-ops" >&2
   echo "             provisioner password as one line on stdin (scripts/app_switch.sh), never in the environment" >&2
   echo "  leaf-schedule-install - alone, d06 only: install and enable $LEAF_UNIT.timer (renew every 3 hours)" >&2
