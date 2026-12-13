@@ -12,7 +12,7 @@
 # [replica] of = "d06" (ASY-HST-6). The observability [[app]] is from theOrg observability
 # DEPLOY.md, last read at main f757911; its images follow `latest` (observability.sh), and the
 # revision is read from the images' provenance at deploy (deploy_role.py). The communications
-# [[app]] is from theOrg communications DEPLOY.md at beff7c55, its images pinned to that commit.
+# [[app]] is from theOrg communications DEPLOY.md at beff7c55, its images pinned (communications.sh).
 # The living-ops [[app]] is from theOrg living-ops DEPLOY.md at 393fefc, its images pinned in compose.yml.
 # The workload-identity-agent [[app]] is the agent of theOrg's SPIRE (asyla #1745), from theOrg
 # workload-identity DEPLOY.md at main 08d7fb6e; its server is on d05.
@@ -129,7 +129,7 @@ restore = false
 pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
 
 # theOrg's communications (d06/apps/communications, theOrg communications DEPLOY.md at beff7c55;
-# its images pinned to that commit, COMMS_TAG in communications.sh). The theorg-registry pull token
+# its images pinned to 5e3aaea6, COMMS_TAG in communications.sh). The theorg-registry pull token
 # reaches it for the image pulls (COMMUNICATIONS_REGISTRY_PULL_TOKEN). The six values the start
 # needs are resolved from OpenBao (v2/communications/*, and chat's Keycloak client secret at
 # v2/identity-platform/keycloak-client-theorg-chat; its README.md, Secrets) and go only into

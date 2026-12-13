@@ -43,12 +43,13 @@ BACKUP_DIR="$DOCKER_D1/Communications/mirror"
 # copied from here, a copy owned by this user with the same owner-only modes.
 STAGE_DIR="$APP_ROOT/mirror-stage"
 
-# One tag for every communications image: the theOrg commit the hand-off names (beff7c55). The
-# registry lost the bare-sha tag (asyla #1372), and theOrg republished the same commit as the dated
-# tag below (publish-images run 28646, theOrg #1373; operator 2026-11-24 "Republish beff7c55,
-# dated"). Pin another by hand with COMMS_TAG_OVERRIDE=<a published theOrg tag>, then
+# One tag for nats, chat-api, webhook-to-mq and backup: theOrg communications PR 63's merge (theOrg
+# #1031), read in the registry on 2026-12-12. A push to theOrg's main publishes the bare sha; only a
+# scheduled or hand-started publish adds -YYYYMMDD, as the tag before this one has (the back-out):
+# beff7c55c9880facd23a1c289f667de5c1692795-20261126 (asyla #1372, theOrg #1373). Both are in d04's
+# Gitea keep pattern. Pin another by hand with COMMS_TAG_OVERRIDE=<a published theOrg tag>, then
 # `backup update up verify` with it.
-COMMS_TAG="${COMMS_TAG_OVERRIDE:-beff7c55c9880facd23a1c289f667de5c1692795-20261126}"
+COMMS_TAG="${COMMS_TAG_OVERRIDE:-5e3aaea6e456c839a7750bc406398cb27b654591}"
 REGISTRY="gitea.asyla.org"
 # Where the theOrg images are named from. COMMS_REGISTRY_OVERRIDE is for a lab only (locally built
 # images under another prefix: README.md, Lab); the deploy never sets it.
@@ -227,6 +228,34 @@ check_nats_users() {
     echo "[ERROR] no NATS user; not writing users.conf (nats would run open after a reload)" >&2
     return 1
   fi
+}
+
+# Refuses to drop a worker's login unasked: an omitted optional pair (d06/host.toml
+# start_env_optional) would leave its user out of users.conf without a word. Every user of the
+# users.conf of the last start but the first (index 0, webhook-mq, which START_ENV requires) must
+# have a pair here. No users.conf (a first start) passes. After check_nats_users, which sets
+# NATS_PREFIXES. Prints user and variable names only.
+check_nats_users_kept() {
+  local users="$APP_ROOT/nats-runtime/users.conf" line user p un q var kept dropped=0
+  # The line prepare_nats writes; \$ is the literal $ of its reference.
+  local re='^ *\{ user: ("([^"\\]|\\.)*"), password: \$NATS_PW_[1-9][0-9]* \}$'
+  [ -f "$users" ] || return 0
+  while IFS= read -r line; do
+    [[ "$line" =~ $re ]] || continue
+    user="${BASH_REMATCH[1]}"
+    kept=false
+    for p in "${NATS_PREFIXES[@]}"; do
+      un="${p}_USERNAME"
+      nats_quote q "${!un}"
+      if [ "$q" = "$user" ]; then kept=true; fi
+    done
+    if ! $kept; then
+      var="$(printf '%s' "${user:1:${#user}-2}" | LC_ALL=C tr 'a-z' 'A-Z' | LC_ALL=C tr -c 'A-Z0-9' '_')"
+      echo "[ERROR] NATS user $user has a login now and no pair in this environment: COMMS_MQ_USER_${var}_USERNAME and COMMS_MQ_USER_${var}_PASSWORD are missing, so this start would drop it. Pass them; to drop the user on purpose, delete its line from $users first. Nothing was started or stopped" >&2
+      dropped=1
+    fi
+  done < "$users" || return
+  return "$dropped"
 }
 
 # Writes $APP_ROOT/nats-runtime/users.conf (atomically: a temp file in the same directory, then a
@@ -1079,7 +1108,8 @@ usage() {
   echo "             (pulls missing images first), the mail relay last, waited for as the rest (it signs" >&2
   echo "             in by its SPIFFE identity; makes the volume $SOCKET_VOLUME when it is absent);" >&2
   echo "             refused unless ${START_ENV[*]}" >&2
-  echo "             are in the environment (from OpenBao at deploy; in no file asyla writes)" >&2
+  echo "             are in the environment (from OpenBao at deploy; in no file asyla writes), and unless" >&2
+  echo "             every worker users.conf names has its COMMS_MQ_USER_* pair there; checked before any switch" >&2
   echo "  down     - Stop and remove the containers" >&2
   echo "  restart  - Down then up (checks the environment first, as up)" >&2
   echo "  verify   - chat-api /health and chat_smoke.py, nats /healthz, anonymous refused on 4222 and 8080," >&2
@@ -1130,6 +1160,18 @@ if [ "$1" = "relay-arm" ]; then
   fi
   do_relay_arm
 fi
+
+# A start is refused before the first switch runs (a `pull` before it, too).
+for cmd in "$@"; do
+  case "$cmd" in
+    up|restart)
+      require_env "${START_ENV[@]}"
+      check_nats_users || exit 1
+      check_nats_users_kept || exit 1
+      break
+      ;;
+  esac
+done
 
 for cmd in "$@"; do
   if ! run_cmd "$cmd"; then
