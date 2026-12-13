@@ -4,7 +4,8 @@ theOrg's web chat stack, moving from the Mac Mini: NATS (JetStream, WebSocket) w
 exporter, chat-api with its PostgreSQL message store, the Vikunja webhook bridge (webhook-to-mq)
 and the stack's vector. asyla deploys it here from theOrg communications `docker-compose.yml` and
 `DEPLOY.md` at `beff7c55` (`beff7c55c9880facd23a1c289f667de5c1692795`, the #40 merge, 2026-11-09),
-the commit the asyla hub backlog item "d06: deploy theOrg communications at beff7c55" names.
+the commit the asyla hub backlog item "d06: deploy theOrg communications at beff7c55" names. The
+images are pinned to a later commit, `5e3aaea6` (below, Images and the tag pin).
 theOrg's own deploy does not target d06.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
@@ -62,10 +63,14 @@ theOrg's own deploy does not target d06.
 
 `gitea.asyla.org/theorg/communications-{nats,chat-api,webhook-to-mq,backup}`, all at one tag
 (vector has its own, below):
-`COMMS_TAG` in `communications.sh`, `beff7c55c9880facd23a1c289f667de5c1692795-20261126`: the same
-`beff7c55` commit, republished as a dated tag after the registry lost the bare-sha tag (asyla #1372,
-theOrg #1373, publish-images run 28646). Unlike ticketing this does not follow `latest`: the hand-off names a commit. Pin another
-by hand with `COMMS_TAG_OVERRIDE=<a theOrg sha whose images are published>` in the call's
+`COMMS_TAG` in `communications.sh`, `5e3aaea6e456c839a7750bc406398cb27b654591`: theOrg
+communications PR 63's merge (theOrg #1031). The tag is the bare sha, as a push to theOrg's main
+publishes it. The tag before it, `beff7c55c9880facd23a1c289f667de5c1692795-20261126`, is the
+back-out: that commit republished as a dated tag after the registry lost the bare-sha tag (asyla
+#1372, theOrg #1373, publish-images run 28646). d04's Gitea keep pattern names both
+(`d04/apps/gitea/gitea.sh`). Merge a new pin and deploy it the same day: once d06 has the new
+script, `backup` needs the new backup image, and the nightly run has no pull token to get it.
+Unlike ticketing this does not follow `latest`: the hand-off names a commit. Pin another by hand with `COMMS_TAG_OVERRIDE=<a theOrg sha whose images are published>` in the call's
 environment, then `communications.sh backup update up verify`. Third-party images are pinned:
 `natsio/prometheus-nats-exporter:0.20.2` by version, and `postgres:16-bookworm` by the digest of
 its multi-arch index (16.15, read with `docker buildx imagetools inspect` on 2026-11-10; to move
@@ -153,6 +158,14 @@ looks for users), and a webhook-mq user name or password with a character outsid
 (chat-api percent-encodes both into its NATS URL and nats-py does not decode them, theOrg
 `1d961052`; the vault's value is `token_urlsafe`). When `users.conf` changes while nats runs, nats is recreated: a reload
 re-reads the file but not the environment that holds the passwords.
+
+The workers' pairs are optional at deploy (`start_env_optional`), so a pair left out would drop that
+worker's login without a word. `up` and `restart` therefore refuse, before any switch of the call
+runs (a `pull` before them too), when `users.conf` names a worker with no pair in the environment.
+The message names the variables, made from the user name: `staff-qa-1` gives
+`COMMS_MQ_USER_STAFF_QA_1_USERNAME` and `_PASSWORD`. To drop a worker on purpose, delete its line
+from `/mnt/docker/Communications/nats-runtime/users.conf` first, then start. With only `webhook-mq`
+in the file, or no file (a first start), nothing is refused.
 
 The design was proven in a Docker lab before it was written (session notes, 2026-11-10): "20/20
 PASS, nats 2.10.29, built from beff7c55 Dockerfile.nats ... entrypoint has_users accepts references
@@ -266,7 +279,7 @@ identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay
 
 - **Image**: pinned by digest in `compose.yml`, `gitea.asyla.org/theorg/communications-mail-relay`
   at theOrg communications `6ff1842a27931ec34c30abda10803643d984a18c` (publish-images run 33499),
-  separate from `COMMS_TAG` so the chat images stay on `beff7c55`. Not a tag and no override:
+  separate from `COMMS_TAG`, the chat images' tag. Not a tag and no override:
   SPIRE gives the relay its identity only for the image ids d05 lists, so an image that moved by
   itself would lose it. The pull uses the same pull token.
 - **Ports**: `10.0.0.65:2587` (d06's LAN address only) and `127.0.0.1:9116` (`/metrics`,
