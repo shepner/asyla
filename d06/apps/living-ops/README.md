@@ -176,15 +176,16 @@ turns healthy fails `up`; the web is then created, not started: fix the cause, t
 
 ## Nightly hub-data refresh (asyla #2233)
 
-Not installed yet: the switch is here, but no schedule runs it. Until one does, the hub's files are
-as old as the last deploy.
+On from the first night that host-maintenance's main has its job `hub-refresh` (asyla #2233 has the
+date). Without it the hub's files are as old as the last deploy.
 
 `living-ops.sh hub-refresh` pulls `hub-docs-seed:latest` alone and runs `hub-data` alone again
 (`up --no-deps --force-recreate hub-data`). The collector, oauth2-proxy and the web are not recreated
 or restarted; the collector reads the new files in its next 60 s cycle. A cycle that falls within the
 copy (about a second, the volume is emptied first) can miss files; the next one has them.
 
-- **What will run it.** A nightly host-maintenance schedule (`TASK=hub-refresh`), which reads the
+- **What runs it.** The job `hub-refresh` of host-maintenance, in the nightly 02:30 `scripts` pipeline
+  once `scripts` has finished, or by hand a web pipeline there with `TASK=hub-refresh`. It reads the
   registry pull token from OpenBao and sends it to d06 on ssh's stdin. Nothing is stored on d06.
 - **Success** is exit 0 and the last line `[INFO] hub-refresh OK: /hub is at <commit>`. It is printed
   only when the pull succeeded, a new hub-data container on the pulled image exited 0, and the
@@ -195,8 +196,9 @@ copy (about a second, the volume is emptied first) can miss files; the next one 
   living-ops-hub-data-1` has the reason; run the job again, or deploy.
 - **Longest run.** 120 s for the lock, 240 s for the pull (10 s more to kill it) and 180 s for the
   copy: 550 s, plus a few short docker calls. The CI job gives the ssh command 600 s.
-- **Turn it off** by making that host-maintenance schedule inactive. Nothing on d06 changes, and
-  deploys still take the hub's files anew.
+- **Turn it off** by removing the job's first rule (`schedule` and `scripts`) in host-maintenance's
+  `.gitlab-ci.yml`. Never by making the `scripts` schedule inactive: that stops script updates on every
+  host. Nothing on d06 changes, and deploys still take the hub's files anew.
 
 ## No backup
 
