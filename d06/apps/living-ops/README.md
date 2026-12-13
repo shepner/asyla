@@ -216,7 +216,9 @@ The collector reads the open tickets of Vikunja project 212 (`Hubs/theOrg`) ever
 `svc-living-ops-reader`, with a read-only token that theOrg ticketing's configure writes to OpenBao
 and the collector reads there itself. Its settings are the four in `compose.yml` (`VIKUNJA_URL`,
 `VIKUNJA_PROJECT_ID`, `TICKETS_INTERVAL`, `OPENBAO_ADDR`). Only ids, status, topic label, first
-assignee, priority and times leave the process, never a title. To see what it read, on d06:
+assignee, priority and times leave the process, never a title. On since the deploy of 2026-12-13
+04:41Z: `tickets` was `real`, with the same 289 ids as Vikunja's own list of open tickets. To see what
+it read, on d06:
 
 ```bash
 docker exec living-ops-collector-1 python3 -c 'import json; d=json.load(open("/data/data.json"))["live"]; print(d["generated_at"], d["sources"], d["errors"])'
@@ -251,13 +253,6 @@ web serves behind sign-in). `verify` never uses it.
 
 ## Not yet true
 
-- `ac1e4af` is not deployed. d06 runs `393fefc`, the whole stack, with tickets unavailable (read on
-  d06, 2026-12-12). Its deploy is asyla #2192, in theOrg living-ops DEPLOY.md's order ("Turning
-  ticket reading on (#1638)"): theOrg ticketing's configure writes the reader's token, d05 takes the
-  new `spiffe-roles.json`, then steps 3 and 4 of "A new theOrg commit" (above), and `data.json`'s
-  `sources.tickets` must be `real`. Shown before it: a container on d06 reaches `vikunja.asyla.org`
-  (401 without a token) and `vault.asyla.org` (200), certificates trusted (the running collector,
-  2026-12-12T16:17Z).
 - A non-member's 403 is not measured live: the operator has no Keycloak account outside
   `ops-viewer` (asyla #1948).
 - d04's Gitea keep pattern names `ac1e4af` in this repo, and `393fefc` for the back-out
