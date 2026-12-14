@@ -104,6 +104,16 @@ if br dbcheck && has "$OUT" "dsf.dump restores: 3 table(s), 2005 row(s)" && has 
 else bad "dbcheck: both" "$OUT"; fi
 if [ -z "$(docker ps -aq --filter name=breeding-research-dbcheck-)" ]; then ok "dbcheck left no container"; else bad "dbcheck left no container"; fi
 
+# Another session's temporary table is not a table to check (its rows cannot be read from here).
+docker exec -i "$PG" psql -X -q -U breeding_research -d dsf -c "CREATE TEMP TABLE scratch AS SELECT 1 AS id" -c "SELECT pg_sleep(40)" </dev/null >/dev/null 2>&1 &
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ "$(echo "SELECT count(*) FROM pg_tables WHERE tablename = 'scratch'" | sql dsf)" = 1 ] && break; sleep 1
+done
+if br dbcheck dsf && [ "$(echo "SELECT count(*) FROM pg_tables WHERE tablename = 'scratch'" | sql dsf)" = 1 ] && has "$OUT" "has the same tables and row counts"; then
+  ok "dbcheck: another session's temporary table is left out"
+else bad "dbcheck: another session's temporary table" "$OUT"; fi
+wait
+
 # 2. A live change after the dump: a warning that names the table.
 echo "INSERT INTO dogs (name) VALUES ('later')" | sql dsf
 if br dbcheck dsf && has "$OUT" "[WARN] dbcheck: dsf: the live database differs" && has "$OUT" "public.dogs	2001"; then ok "dbcheck: a live change is a warning with the table and counts"

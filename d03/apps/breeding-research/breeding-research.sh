@@ -68,7 +68,7 @@ PG_WAIT_S="${BREEDING_RESEARCH_PG_WAIT_S:-120}"
 # (dsf came that way, #2199) is never left out. postgres is the image's empty maintenance database.
 PG_DBS_SQL="SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate AND datname <> 'postgres' ORDER BY datname <> '$PG_DB', datname"
 # The user tables, as pg_dump names them (quote_ident), for dbrestore's refusal and dbcheck.
-PG_TABLES_SQL="SELECT format('%I.%I', schemaname, tablename) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1"
+PG_TABLES_SQL="SELECT format('%I.%I', schemaname, tablename) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') AND schemaname !~ '^pg_temp_' ORDER BY 1"
 # "schema.table<TAB>rows" for each of them, as dump_table_counts prints a dump's.
 PG_COUNTS_SQL="SELECT t || E'\\t' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM ONLY %s', t), false, true, '')))[1]::text FROM ($PG_TABLES_SQL) s(t)"
 
@@ -259,7 +259,11 @@ do_pg_dump() {
 do_backup() {
   local rc=0 list db f seen=" " excl=(--exclude=/pg-data/ --exclude=/pgdump/*.partial)
   if [ ! -e "$PG_DATA" ]; then
-    :
+    for f in "$PG_DUMP_DIR"/*.dump "$BACKUP_DIR"/pgdump/*.dump; do
+      [ -e "$f" ] || continue
+      echo "[ERROR] there is no $PG_DATA, but $f exists: no pg_dump, the dumps stay as they are (restore them first: up)" >&2
+      rc=1; excl+=(--exclude=/pgdump/); break
+    done
   elif [ -e "$PG_PENDING" ]; then
     echo "[ERROR] $PG_PENDING: the dumps of a restored host are not all loaded yet; no pg_dump, the dumps stay as they are (up loads them)" >&2
     rc=1; excl+=(--exclude=/pgdump/)

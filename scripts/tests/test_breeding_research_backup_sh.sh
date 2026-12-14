@@ -165,6 +165,12 @@ for how in fail-list stopped; do
   else bad "$how: exit 1, every dump kept" "$OUT"; fi
 done
 
+# The database folder and the local dumps gone: exit 1, and the mirror's dumps are not deleted.
+fresh; br backup; rm -rf "$APP/pg-data" "$DUMPS"
+if ! br backup && has "$OUT" "there is no $APP/pg-data" && [ "$(grep -c ROW "$MIRROR/pgdump/dsf.dump")" = 3 ] && [ -s "$MIRROR/pgdump/breeding_research.dump" ]; then
+  ok "no pg-data/ and no local dumps: exit 1, the mirror's dumps kept"
+else bad "no pg-data/ and no local dumps" "$OUT"; fi
+
 # 5. A third database is dumped with no change to the script; one that disappears is an error that
 # keeps its dump, until its dump is moved away.
 fresh; mkdir "$S/live/third"; rows third t 1

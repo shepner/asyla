@@ -70,7 +70,7 @@ which databases it has, so a later third one is covered without a change here.
   databases are still dumped and mirrored, and `backup` exits 1. host-maintenance's nightly backup
   run on d03 then reports a failed backup of breeding-research.
 - `backup` also exits 1 when `pgdump/` or the mirror has a dump of a database the server no longer
-  has, and keeps that dump. Lost: `dbrestore DB`. Dropped on purpose: move its dump out of both
+  has, or when there are dumps but no `pg-data/`, and keeps those dumps. Lost: `dbrestore DB`. Dropped on purpose: move its dump out of both
   places.
 - `dbrestore DB` loads `pgdump/DB.dump`; `dbrestore FILE` (a path, or a name ending in `.dump`)
   loads another file. Both write only to the database the dump itself says it was made from, and
