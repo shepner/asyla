@@ -13,7 +13,7 @@ Homebridge runs on d01 with **host network** (required for mDNS/HomeKit discover
 ~/scripts/d01/apps/homebridge/homebridge.sh down    # stop
 ~/scripts/d01/apps/homebridge/homebridge.sh logs     # follow logs
 ~/scripts/d01/apps/homebridge/homebridge.sh refresh # pull latest images and start
-~/scripts/d01/apps/homebridge/homebridge.sh update  # pull latest images and start (same as refresh)
+~/scripts/d01/apps/homebridge/homebridge.sh update  # pull latest images only (then up or restart)
 ```
 
 ## Backup
@@ -21,7 +21,8 @@ Homebridge runs on d01 with **host network** (required for mDNS/HomeKit discover
 `homebridge.sh backup` mirrors the app directory to `${DOCKER_D1}/homebridge/mirror` every night
 (host-maintenance); history is the NAS's snapshots. Homebridge writes the HomeKit pairing files in
 `persist/` as root with mode `0600` (since 2.5.1), so the backup first makes the `docker` user the
-owner of any file it cannot read (`sudo -n chown`; the mode does not change). Without that, every
+owner of any file it cannot read outside the excluded directories (`sudo -n chown`; the mode does not
+change). Without that, every
 backup from 2026-12-01 to 2026-12-14 ended in rsync exit 23 (asyla #2236). host-maintenance also
 skips Homebridge's updates while there is no recent good backup.
 

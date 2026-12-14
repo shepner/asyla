@@ -41,12 +41,13 @@ remove_stale_container() {
 # pairing files in persist/ with mode 0600, so this user's rsync could not read them and every backup
 # from 2026-12-01 failed with exit 23 (asyla #2236). Each write replaces the file, so this runs before
 # every backup. Only the owner changes: the files stay 0600 and root in the container still reads them.
-# Skips the directories the mirror leaves out.
+# Skips the directories the mirror leaves out. -execdir, not a list of full paths: the container
+# writes this tree as root, and a directory it swapped for a symlink would lead chown out of it.
+# A file Homebridge rewrites between this and rsync's read still fails that night's backup.
 own_unreadable_files() {
   find "$APP_ROOT" \
     -type d \( -name logs -o -name .npm -o -name .cache -o -name node_modules \) -prune \
-    -o ! -type l ! -readable -prune -print0 \
-    | xargs -0 -r sudo -n chown -R "$(id -u):$(id -g)" --
+    -o ! -type l ! -readable -prune -execdir sudo -n chown -hR "$(id -u):$(id -g)" -- {} +
 }
 
 do_backup() {

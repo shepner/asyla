@@ -76,4 +76,18 @@ check "the next backup has the new content" is "$(cat "$MIRROR/persist/Accessory
 backup
 check "nothing to take over: the backup succeeds" is "$RC" 0
 
+# A directory swapped for a symlink after find saw the file in it: chown must not follow it out.
+mkdir -p "$T/outside" "$T/bin"; root_write "$T/outside/shadow" outside
+mkdir "$LIVE/persist/x"; root_write "$LIVE/persist/x/shadow" planted
+chown bkup "$LIVE/persist/x"
+cat > "$T/bin/sudo" <<SHIM
+#!/bin/bash
+[ -L "$LIVE/persist/x" ] || { mv "$LIVE/persist/x" "$LIVE/persist/x.moved"; ln -s "$T/outside" "$LIVE/persist/x"; }
+exec /usr/bin/sudo "\$@"
+SHIM
+chmod 755 "$T/bin/sudo"
+PATH="$T/bin:$PATH" backup
+check "swapped directory: the swap happened" test -L "$LIVE/persist/x"
+check "swapped directory: the file outside is still root's" is "$(stat -c %U "$T/outside/shadow")" root
+
 [ "$FAILS" = 0 ] && echo "all passed" || { echo "$FAILS failed"; printf '%s\n' "$OUT" | tail -20; exit 1; }
