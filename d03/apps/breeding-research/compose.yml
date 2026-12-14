@@ -110,3 +110,32 @@ services:
     mem_limit: 1g
     networks:
       - breeding_research_net
+
+  job-ofa_reminder:
+    image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
+    container_name: breeding-research-ofa_reminder
+    command: ["python", "scripts/job_runner.py", "ofa_reminder"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import os, time; assert time.time() - os.path.getmtime("/data/jobs/ofa_reminder/status.json") < 600']
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    user: "${DOCKER_UID:-1003}:${DOCKER_GID:-1000}"
+    environment:
+      - TZ=${LOCAL_TZ:-America/Chicago}
+      - JOBS_DIR=/data/jobs
+      # Name only: the OFA page's own login (breeding-research.sh ofa_login). It only asks when OFA's list
+      # was last checked, and never contacts OFA.
+      - DSF_OFA_DATABASE_URL
+    volumes:
+      - ${DOCKER_DL:-/mnt/docker}/breeding-research/jobs:/data/jobs:rw
+    cpus: 1
+    mem_limit: 256m
+    networks:
+      - breeding_research_net
