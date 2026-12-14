@@ -1,5 +1,5 @@
 #!/bin/bash
-# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore [FILE]|dbcheck [FILE]|dbmigrate|dbstatus|dbload|dbreadonly]
+# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly]
 # Image: gitea.asyla.org/personal/breeding-research:latest (its CI publishes it from main and
 # rebuilds it weekly). up and restart pull it only when it is not on this host, so a running app
 # never moves to a new image by itself (host-maintenance's rollback re-tags the old image, then runs
@@ -7,8 +7,9 @@
 # Postgres (breeding-research-postgres, the central breed DB): its password is
 # BREEDING_RESEARCH_PG_PASSWORD, from OpenBao at deploy (d03/host.toml start_env, sent by
 # build_host.py over SSH stdin), else the running container's own (pg_password); up, restart,
-# rebuild and refresh refuse without one. backup pg_dumps it into pgdump/ (the live pg-data/ never
-# goes into the mirror); dbrestore loads a dump, dbcheck restore-tests one in a throwaway container.
+# rebuild and refresh refuse without one. backup pg_dumps every database of that server
+# (breeding_research, dsf, and any later one) into pgdump/DB.dump (the live pg-data/ never goes into
+# the mirror); dbrestore loads one, dbcheck restore-tests each in a throwaway container.
 # dbreadonly makes the read-only login a desktop client uses (dbclient_from_workstation.sh).
 set -euo pipefail
 
@@ -59,10 +60,17 @@ PG_USER="breeding_research"
 PG_RO_USER="breeding_research_ro"
 PG_DATA="$APP_ROOT/pg-data"
 PG_DUMP_DIR="$APP_ROOT/pgdump"
-PG_DUMP="$PG_DUMP_DIR/$PG_DB.dump"
+# There while a restored host's dumps are being loaded (do_up): the app does not start and backup
+# keeps every dump as it is until all of them are in.
+PG_PENDING="$PG_DUMP_DIR/.restore-pending"
 PG_WAIT_S="${BREEDING_RESEARCH_PG_WAIT_S:-120}"
+# The databases to back up are the server's own list, not a list kept here, so one added later
+# (dsf came that way, #2199) is never left out. postgres is the image's empty maintenance database.
+PG_DBS_SQL="SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate AND datname <> 'postgres' ORDER BY datname <> '$PG_DB', datname"
 # The user tables, as pg_dump names them (quote_ident), for dbrestore's refusal and dbcheck.
 PG_TABLES_SQL="SELECT format('%I.%I', schemaname, tablename) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1"
+# "schema.table<TAB>rows" for each of them, as dump_table_counts prints a dump's.
+PG_COUNTS_SQL="SELECT t || E'\\t' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM ONLY %s', t), false, true, '')))[1]::text FROM ($PG_TABLES_SQL) s(t)"
 
 run_compose() {
   docker compose -f "$COMPOSE_FILE" --project-directory "$SCRIPT_DIR" "$@"
@@ -172,8 +180,23 @@ pg_running() {
 
 # SQL in the running breeding-research-postgres, as its superuser over the container's local socket
 # (the image's pg_hba.conf trusts local connections: no password); unaligned, tuples only.
+# pg_sql SQL [DB]: in DB, by default breeding_research.
 pg_sql() {
-  run_compose exec -T "$PG_SERVICE" psql -X -v ON_ERROR_STOP=1 -At -U "$PG_USER" -d "$PG_DB" -c "$1" </dev/null
+  run_compose exec -T "$PG_SERVICE" psql -X -v ON_ERROR_STOP=1 -At -U "$PG_USER" -d "${2:-$PG_DB}" -c "$1" </dev/null
+}
+
+# A database name this script takes: it becomes a file name and part of SQL and rsync patterns.
+pg_name_ok() {
+  case "$1" in
+    "" | postgres | template[01] | [!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_]* \
+      | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*) return 1 ;;
+  esac
+}
+
+pg_db_exists() {
+  local n
+  n="$(pg_sql "SELECT count(*) FROM pg_catalog.pg_database WHERE datname = '$1'" postgres)" || return 2
+  [ "$n" = 1 ]
 }
 
 # pg-data holds no database: absent, or empty and listable. One this user cannot list is the
@@ -188,57 +211,123 @@ pg_dump_readable() {
   run_compose exec -T "$PG_SERVICE" pg_restore --list <"$1" >/dev/null
 }
 
-# The database's consistent copy: pg_dump -Fc in the running breeding-research-postgres (one
-# snapshot; local socket, no password) into pgdump/breeding_research.dump.partial (owner-only),
-# checked with pg_restore --list, then moved into place. One dump is kept: the NAS's ZFS snapshots of
-# the mirror hold its history. A failure removes the .partial and leaves the last good dump.
+# The database a dump was made from, out of pg_restore --list's header on stdin.
+dump_dbname() {
+  awk '/^; +dbname: / && !n { sub(/^; +dbname: /, ""); print; n = 1 }'
+}
+
+# dbrestore's and dbcheck's argument: a database name means its dump in pgdump/; anything with a / or
+# ending in .dump is a file.
+dump_file() {
+  case "$1" in
+    */* | *.dump) printf '%s' "$1" ;;
+    *) printf '%s/%s.dump' "$PG_DUMP_DIR" "$1" ;;
+  esac
+}
+
+# One database's consistent copy (do_pg_dump DB): pg_dump -Fc in the running breeding-research-postgres
+# (one snapshot; local socket, no password) into pgdump/DB.dump.partial (owner-only), checked with
+# pg_restore --list, then moved into place. One dump per database is kept: the NAS's ZFS snapshots of
+# the mirror hold the history. A failure removes the .partial and leaves the last good dump.
 # --no-acl: pg_dump does not carry roles, and a GRANT to one the target lacks (PG_RO_USER on a
-# rebuilt host or in dbcheck's container) would fail pg_restore --exit-on-error. dbreadonly makes
-# the only grants there are. dbrestore and dbcheck pass --no-acl too, for a dump made without it.
+# rebuilt host or in dbcheck's container) would fail pg_restore --exit-on-error. The only grants
+# there are come back from dbreadonly (breeding_research) and from breeding-research's
+# scripts/dsf_db.py --apply (dsf). dbrestore and dbcheck pass --no-acl too, for a dump made without it.
 do_pg_dump() {
-  local part="$PG_DUMP.partial"
-  if ! pg_running; then
-    echo "[ERROR] $PG_CONTAINER is not running; no pg_dump (start it: up)" >&2
-    return 1
-  fi
-  (umask 077 && mkdir -p "$PG_DUMP_DIR") || return 1
+  local db="$1" file part
+  file="$(dump_file "$db")"; part="$file.partial"
   rm -f "$part"
-  if ! (umask 077 && run_compose exec -T "$PG_SERVICE" pg_dump -U "$PG_USER" -d "$PG_DB" -Fc --no-acl </dev/null >"$part"); then
+  if ! (umask 077 && run_compose exec -T "$PG_SERVICE" pg_dump -U "$PG_USER" -d "$db" -Fc --no-acl </dev/null >"$part"); then
     rm -f "$part"
-    echo "[ERROR] pg_dump of $PG_DB failed; $PG_DUMP is the last good one" >&2
+    echo "[ERROR] pg_dump of $db failed; $file is the last good one, if there is one" >&2
     return 1
   fi
   if [ ! -s "$part" ] || ! pg_dump_readable "$part"; then
     rm -f "$part"
-    echo "[ERROR] the new dump of $PG_DB does not read back (pg_restore --list); $PG_DUMP is the last good one" >&2
+    echo "[ERROR] the new dump of $db does not read back (pg_restore --list); $file is the last good one, if there is one" >&2
     return 1
   fi
-  mv -f "$part" "$PG_DUMP" || return 1
-  echo "[INFO] pg_dump of $PG_DB read back (pg_restore --list) -> $PG_DUMP ($(wc -c <"$PG_DUMP" | tr -d ' ') bytes)"
+  mv -f "$part" "$file" || return 1
+  echo "[INFO] pg_dump of $db read back (pg_restore --list) -> $file ($(wc -c <"$file" | tr -d ' ') bytes)"
 }
 
-# The dump first (once pg-data exists), then the mirror of APP_ROOT without the live pg-data/ (as
-# tc-datalogger's mirror skips doltgres/) or a .partial. When the dump fails the mirror keeps the
-# last good one (an excluded path is not deleted) and backup exits 1.
+# The dumps first (once pg-data exists), then the mirror of APP_ROOT without the live pg-data/ (as
+# tc-datalogger's mirror skips doltgres/) or a .partial. Every database is tried, whatever happens to
+# another. Where a dump fails the mirror keeps that database's last good one (an excluded path is not
+# deleted), the other dumps still go there, and backup exits 1. A dump whose database the server no
+# longer has is an error too, not silence: the server lost it, or somebody dropped it.
 do_backup() {
-  local rc=0 excl=(--exclude=/pg-data/ --exclude=/pgdump/*.partial)
-  if [ -e "$PG_DATA" ]; then
-    do_pg_dump || { rc=1; excl+=(--exclude=/pgdump/); }
+  local rc=0 list db f seen=" " excl=(--exclude=/pg-data/ --exclude=/pgdump/*.partial)
+  if [ ! -e "$PG_DATA" ]; then
+    :
+  elif [ -e "$PG_PENDING" ]; then
+    echo "[ERROR] $PG_PENDING: the dumps of a restored host are not all loaded yet; no pg_dump, the dumps stay as they are (up loads them)" >&2
+    rc=1; excl+=(--exclude=/pgdump/)
+  elif ! pg_running; then
+    echo "[ERROR] $PG_CONTAINER is not running; no pg_dump (start it: up)" >&2
+    rc=1; excl+=(--exclude=/pgdump/)
+  elif ! list="$(pg_sql "$PG_DBS_SQL" postgres)" || [ -z "$list" ]; then
+    echo "[ERROR] could not list the databases of $PG_CONTAINER; no pg_dump" >&2
+    rc=1; excl+=(--exclude=/pgdump/)
+  elif ! (umask 077 && mkdir -p "$PG_DUMP_DIR"); then
+    rc=1; excl+=(--exclude=/pgdump/)
+  else
+    while IFS= read -r db; do
+      if ! pg_name_ok "$db"; then
+        echo "[ERROR] the database '$db' is not backed up: this script takes names of A-Za-z0-9_- only" >&2
+        rc=1; continue
+      fi
+      do_pg_dump "$db" || { rc=1; excl+=("--exclude=/pgdump/$db.dump"); }
+    done <<<"$list"
+    for f in "$PG_DUMP_DIR"/*.dump "$BACKUP_DIR"/pgdump/*.dump; do
+      [ -e "$f" ] || continue
+      db="${f##*/}"; db="${db%.dump}"
+      case "$seen" in *" $db "*) continue ;; esac
+      seen="$seen$db "
+      if ! grep -qxF -- "$db" <<<"$list"; then
+        echo "[ERROR] $f: $PG_CONTAINER has no database $db any more. Lost: dbrestore $db. Dropped on purpose: move $db.dump out of $PG_DUMP_DIR and $BACKUP_DIR/pgdump" >&2
+        rc=1; excl+=("--exclude=/pgdump/$db.dump")
+      fi
+    done
   fi
   do_rsync_mirror_backup "$APP_ROOT" "$BACKUP_DIR" -- "${excl[@]}" || rc=$?
   return "$rc"
 }
 
-# dbrestore [FILE]: a dump (default pgdump/breeding_research.dump, which restore brings back from the
-# mirror) into the running breeding-research-postgres, in one transaction, stopping at the first
-# error (pg_restore --single-transaction --exit-on-error): a failed restore changes nothing.
+# Says what the desktop login (PG_RO_USER) still needs in a database just restored: no dump carries
+# the role or its rights. In a database that was there before, its default privileges cover the
+# tables pg_restore made, and there is nothing to say.
+pg_ro_note() {
+  local db="$1" n fix
+  n="$(pg_sql "SELECT CASE WHEN NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '$PG_RO_USER') THEN 'none' ELSE (SELECT count(*)::text FROM pg_catalog.pg_roles r, pg_catalog.pg_class c WHERE r.rolname = '$PG_RO_USER' AND c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT has_table_privilege(r.oid, c.oid, 'SELECT')) END" "$db")" || return 0
+  case "$db" in
+    "$PG_DB") fix="dbreadonly again (dbclient_from_workstation.sh setup)" ;;
+    dsf) fix="dbreadonly (dbclient_from_workstation.sh setup) if the role is missing, then breeding-research's scripts/dsf_db.py --apply" ;;
+    *) fix="dbreadonly if the role is missing, then $db's own grants" ;;
+  esac
+  case "$n" in
+    0) ;;
+    none) echo "[INFO] dbrestore: no $PG_RO_USER role here (a dump carries none): a desktop client needs $fix" ;;
+    *) echo "[INFO] dbrestore: $PG_RO_USER cannot read $n table(s) and view(s) of $db (a dump carries no grants): a desktop client needs $fix" ;;
+  esac
+}
+
+# dbrestore DB|FILE: one dump into the running breeding-research-postgres, in one transaction,
+# stopping at the first error (pg_restore --single-transaction --exit-on-error): a failed restore
+# changes nothing. DB means pgdump/DB.dump (which restore brings back from the mirror). It writes
+# only to the database the dump was made from, which the dump itself names, and prints that name;
+# with no argument it refuses, so nobody restores the wrong one. A database the server does not have
+# is created (and dropped again if its restore fails).
 # Refused while the database has a user table, unless RESTORE_FORCE=1, which replaces them (--clean
 # --if-exists; the NAS snapshots keep older dumps). The app is stopped meanwhile and started again
-# if it was running. Needs no password (local socket). PG_RO_USER's access needs nothing afterwards
-# in the same cluster (its default privileges cover the tables pg_restore creates); a new cluster has
-# no such role until dbreadonly runs again, and dbrestore says so.
+# if it was running. Needs no password (local socket). PG_RO_USER's access: pg_ro_note.
 do_dbrestore() {
-  local file="${1:-$PG_DUMP}" n app_id rc=0 clean=()
+  local target="${1:-}" file toc db n=0 app_id rc=0 app_rc=0 clean=() created=0
+  if [ -z "$target" ]; then
+    echo "[ERROR] dbrestore: say which database to write to: dbrestore DB (from $PG_DUMP_DIR/DB.dump), or dbrestore FILE (into the database FILE was made from); nothing changed" >&2
+    return 1
+  fi
+  file="$(dump_file "$target")"
   if [ ! -s "$file" ]; then
     echo "[ERROR] dbrestore: no dump at $file" >&2
     return 1
@@ -247,29 +336,53 @@ do_dbrestore() {
     echo "[ERROR] dbrestore: $PG_CONTAINER is not running (start it: up)" >&2
     return 1
   fi
-  pg_dump_readable "$file" || { echo "[ERROR] dbrestore: $file is not a dump pg_restore can read; nothing changed" >&2; return 1; }
-  n="$(pg_sql "SELECT count(*) FROM ($PG_TABLES_SQL) t")" || return 1
+  toc="$(run_compose exec -T "$PG_SERVICE" pg_restore --list <"$file")" \
+    || { echo "[ERROR] dbrestore: $file is not a dump pg_restore can read; nothing changed" >&2; return 1; }
+  db="$(dump_dbname <<<"$toc")"
+  if ! pg_name_ok "$db"; then
+    echo "[ERROR] dbrestore: $file names the database '$db', which this script does not take; nothing changed" >&2
+    return 1
+  fi
+  if [ "$file" != "$target" ] && [ "$db" != "$target" ]; then
+    echo "[ERROR] dbrestore: $file is a dump of $db, not of $target; nothing changed" >&2
+    return 1
+  fi
+  pg_db_exists "$db" || case $? in 1) created=1 ;; *) return 1 ;; esac
+  if [ "$created" = 0 ]; then n="$(pg_sql "SELECT count(*) FROM ($PG_TABLES_SQL) t" "$db")" || return 1; fi
   if [ "$n" != 0 ]; then
     if [ "${RESTORE_FORCE:-0}" != 1 ]; then
-      echo "[ERROR] dbrestore: $PG_DB has $n user table(s); refusing to restore over them (RESTORE_FORCE=1 replaces them)" >&2
+      echo "[ERROR] dbrestore: $db has $n user table(s); refusing to restore over them (RESTORE_FORCE=1 replaces them)" >&2
       return 1
     fi
     clean=(--clean --if-exists)
   fi
   app_id="$(run_compose ps -q --status running breeding-research 2>/dev/null </dev/null)" || app_id=""
   if [ -n "$app_id" ]; then run_compose stop breeding-research </dev/null || return 1; fi
-  echo "[INFO] dbrestore: $file -> $PG_DB${clean[0]:+ (RESTORE_FORCE=1: replacing $n table(s))}"
-  run_compose exec -T "$PG_SERVICE" pg_restore -U "$PG_USER" -d "$PG_DB" --no-acl --single-transaction --exit-on-error \
-    ${clean[@]+"${clean[@]}"} <"$file" || rc=$?
-  if [ -n "$app_id" ]; then run_compose start breeding-research </dev/null || rc=1; fi
+  echo "[INFO] dbrestore: $file -> database $db${clean[0]:+ (RESTORE_FORCE=1: replacing $n table(s))}"
+  if [ "$created" = 1 ]; then
+    echo "[INFO] dbrestore: $PG_CONTAINER has no database $db: creating it"
+    pg_sql "CREATE DATABASE \"$db\"" postgres >/dev/null || rc=$?
+    if [ "$rc" -ne 0 ]; then created=0; fi
+  fi
+  if [ "$rc" -eq 0 ]; then
+    run_compose exec -T "$PG_SERVICE" pg_restore -U "$PG_USER" -d "$db" --no-acl --single-transaction --exit-on-error \
+      ${clean[@]+"${clean[@]}"} <"$file" || rc=$?
+  fi
+  # An empty database left behind would be dumped over the good dump by the next backup.
+  if [ "$rc" -ne 0 ] && [ "$created" = 1 ]; then
+    pg_sql "DROP DATABASE \"$db\"" postgres >/dev/null || echo "[ERROR] dbrestore: could not drop the empty $db it had made; drop it before the next backup" >&2
+  fi
+  if [ -n "$app_id" ] && ! run_compose start breeding-research </dev/null; then
+    echo "[ERROR] dbrestore: could not start the app again (start it: up)" >&2
+    app_rc=1
+  fi
   if [ "$rc" -ne 0 ]; then
-    echo "[ERROR] dbrestore: pg_restore failed (exit $rc); the transaction rolled back, $PG_DB is as it was" >&2
+    echo "[ERROR] dbrestore: the restore of $db failed (exit $rc); it is one transaction, so $db is as it was" >&2
     return 1
   fi
-  echo "[INFO] dbrestore: done, $(pg_sql "SELECT count(*) FROM ($PG_TABLES_SQL) t") user table(s)"
-  if [ "$(pg_sql "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname = '$PG_RO_USER'")" = 0 ]; then
-    echo "[INFO] dbrestore: no $PG_RO_USER role here (a dump carries none): a desktop client needs dbreadonly again (dbclient_from_workstation.sh setup)"
-  fi
+  echo "[INFO] dbrestore: $db done, $(pg_sql "SELECT count(*) FROM ($PG_TABLES_SQL) t" "$db") user table(s)"
+  pg_ro_note "$db"
+  return "$app_rc"
 }
 
 # The expected table list and row counts, from the dump itself: pg_restore's SQL script has one
@@ -290,14 +403,38 @@ dump_table_counts() {
   ' | LC_ALL=C sort
 }
 
-# dbcheck [FILE]: the restore test. The dump (default pgdump/breeding_research.dump) is restored into
-# a throwaway container of the same image (--network none, --pull never, trust auth: it has no
-# network and no password; no bind mount, removed with its volume afterwards), then its tables and
-# each one's row count (SELECT count(*) FROM ONLY) are compared with what the dump holds. Exit 1 on
-# any difference or failure. Never touches the live database; a table the live one has and the dump
-# lacks (a dump older than the schema) is a warning.
+# dbcheck [DB|FILE]: the restore test, of one dump or (no argument) of every database the server has
+# and every dump in pgdump/; a database without a dump fails it. Exit 1 when any dump fails.
 do_dbcheck() {
-  local file="${1:-$PG_DUMP}" image name want got rc=0 i live
+  local rc=0 names="" db f
+  if [ -n "${1:-}" ]; then check_dump "$1"; return; fi
+  if pg_running; then
+    names="$(pg_sql "$PG_DBS_SQL" postgres)" || { echo "[ERROR] dbcheck: could not list the databases of $PG_CONTAINER" >&2; rc=1; names=""; }
+  fi
+  for f in "$PG_DUMP_DIR"/*.dump; do
+    [ -e "$f" ] || continue
+    db="${f##*/}"; db="${db%.dump}"
+    grep -qxF -- "$db" <<<"$names" || names="$names${names:+$'\n'}$db"
+  done
+  if [ -z "$names" ]; then
+    echo "[ERROR] dbcheck: no dump in $PG_DUMP_DIR" >&2
+    return 1
+  fi
+  while IFS= read -r db; do
+    check_dump "$db" || rc=1
+  done <<<"$names"
+  return "$rc"
+}
+
+# One dump, restored into a throwaway container of the same image (--network none, --pull never,
+# trust auth: it has no network and no password; no bind mount, removed with its volume afterwards);
+# then its tables and each one's row count (SELECT count(*) FROM ONLY) are compared with what the
+# dump holds: any difference or failure is exit 1. Then the same counts are read from the live
+# database, which nothing here writes to: a difference there is a warning, since the live one moves
+# on after its dump (a later write, or a newer schema).
+check_dump() {
+  local target="$1" file image name want got="" rc=0 i db="" live
+  file="$(dump_file "$target")"
   if [ ! -s "$file" ]; then
     echo "[ERROR] dbcheck: no dump at $file" >&2
     return 1
@@ -307,7 +444,7 @@ do_dbcheck() {
     echo "[ERROR] dbcheck: the postgres image of compose.yml (${image:-none}) is not on this host (update pulls it)" >&2
     return 1
   fi
-  name="breeding-research-dbcheck-$$"
+  name="breeding-research-dbcheck-$$-$RANDOM"
   docker run -d --name "$name" --network none --pull never --cpus 1 --memory 1g \
     -e POSTGRES_USER="$PG_USER" -e POSTGRES_DB="$PG_DB" -e POSTGRES_HOST_AUTH_METHOD=trust \
     "$image" </dev/null >/dev/null || { echo "[ERROR] dbcheck: could not start $name" >&2; return 1; }
@@ -318,28 +455,36 @@ do_dbcheck() {
   done
   if ! docker exec "$name" pg_isready -q -h 127.0.0.1 -U "$PG_USER" -d "$PG_DB" </dev/null; then
     echo "[ERROR] dbcheck: $name was not ready in ${PG_WAIT_S}s" >&2; rc=1
+  elif ! db="$(docker exec -i "$name" pg_restore --list <"$file" | dump_dbname)" || [ -z "$db" ]; then
+    echo "[ERROR] dbcheck: $file is not a dump pg_restore can read" >&2; rc=1
+  elif [ "$file" != "$target" ] && [ "$db" != "$target" ]; then
+    echo "[ERROR] dbcheck: $file is a dump of $db, not of $target" >&2; rc=1
   elif ! docker exec -i "$name" pg_restore -U "$PG_USER" -d "$PG_DB" --no-acl --single-transaction --exit-on-error <"$file"; then
     echo "[ERROR] dbcheck: $file does not restore" >&2; rc=1
   elif ! want="$(docker exec -i "$name" pg_restore -f - <"$file" | dump_table_counts)"; then
     echo "[ERROR] dbcheck: could not read the tables and rows $file holds" >&2; rc=1
-  elif ! got="$(docker exec "$name" psql -X -v ON_ERROR_STOP=1 -At -F $'\t' -U "$PG_USER" -d "$PG_DB" -c \
-      "SELECT t, (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM ONLY %s', t), false, true, '')))[1]::text FROM ($PG_TABLES_SQL) s(t)" </dev/null | LC_ALL=C sort)"; then
+  elif ! got="$(docker exec "$name" psql -X -v ON_ERROR_STOP=1 -At -U "$PG_USER" -d "$PG_DB" -c "$PG_COUNTS_SQL" </dev/null | LC_ALL=C sort)"; then
     echo "[ERROR] dbcheck: could not count the restored tables" >&2; rc=1
   elif [ "$want" != "$got" ]; then
     echo "[ERROR] dbcheck: the restored database differs from the dump (< dump, > restored):" >&2
     diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") >&2 || true
     rc=1
   else
-    echo "[INFO] dbcheck: $file restores: $(printf '%s\n' "$got" | grep -c . || true) table(s), $(printf '%s\n' "$got" | awk -F'\t' '{s += $2} END {print s + 0}') row(s), each table's count as in the dump"
+    echo "[INFO] dbcheck: $db: $file restores: $(printf '%s\n' "$got" | grep -c . || true) table(s), $(printf '%s\n' "$got" | awk -F'\t' '{s += $2} END {print s + 0}') row(s), each table's count as in the dump"
   fi
   docker rm -f -v "$name" </dev/null >/dev/null || { echo "[ERROR] dbcheck: could not remove $name" >&2; rc=1; }
-  if [ "$rc" -eq 0 ] && pg_running; then
-    live="$(pg_sql "$PG_TABLES_SQL")" || live=""
-    for i in $(LC_ALL=C comm -23 <(printf '%s\n' "$live" | LC_ALL=C sort) <(printf '%s\n' "$got" | cut -f1)); do
-      echo "[WARN] dbcheck: the live $PG_DB has $i, which the dump lacks (a dump older than the schema: backup makes a new one)" >&2
-    done
+  [ "$rc" -eq 0 ] || return "$rc"
+  if ! pg_running || ! pg_name_ok "$db" || ! pg_db_exists "$db"; then
+    echo "[WARN] dbcheck: $db: not compared with a live database (no running $PG_CONTAINER with a database $db)" >&2
+  elif ! live="$(pg_sql "$PG_COUNTS_SQL" "$db" | LC_ALL=C sort)"; then
+    echo "[ERROR] dbcheck: could not count the live $db's tables" >&2
+    return 1
+  elif [ "$live" = "$got" ]; then
+    echo "[INFO] dbcheck: $db: the live database has the same tables and row counts"
+  else
+    echo "[WARN] dbcheck: $db: the live database differs from the dump, changed since it was made or a dump older than the schema (< dump, > live; backup makes a new one):" >&2
+    diff <(printf '%s\n' "$got") <(printf '%s\n' "$live") >&2 || true
   fi
-  return "$rc"
 }
 
 # The app image's own database tools (breeding-research repo scripts/, central breed DB milestone
@@ -500,15 +645,44 @@ do_verify() {
   fi
 }
 
-# A restored host (pg-data empty, a dump in pgdump/ from the mirror): postgres starts alone and the
-# dump is loaded before the app starts, so the app never starts on an empty database.
+# A restored host (pg-data empty, dumps in pgdump/ from the mirror): postgres starts alone and every
+# dump is loaded before the app starts, so the app never starts on an empty or missing database.
+# PG_PENDING stays until all are in, so after a failure the next up goes on with the dumps not yet
+# loaded (each is one transaction: a database with tables is complete).
+load_dumps() {
+  local f db n rc=0
+  : >"$PG_PENDING" || return 1
+  echo "[INFO] starting postgres alone and loading the dumps in $PG_DUMP_DIR first"
+  run_compose up -d --wait --wait-timeout "$PG_WAIT_S" "$PG_SERVICE" || return
+  for f in "$PG_DUMP_DIR"/*.dump; do
+    [ -e "$f" ] || continue
+    db="${f##*/}"; db="${db%.dump}"
+    if pg_name_ok "$db" && pg_db_exists "$db" && n="$(pg_sql "SELECT count(*) FROM ($PG_TABLES_SQL) t" "$db")" && [ "$n" != 0 ]; then
+      echo "[INFO] $db is loaded already ($n tables)"
+      continue
+    fi
+    do_dbrestore "$db" || rc=1
+  done
+  if [ "$rc" -ne 0 ]; then
+    echo "[ERROR] not every dump in $PG_DUMP_DIR is loaded; not starting the app. Fix or move away the dump named above, then up again" >&2
+    return 1
+  fi
+  rm -f "$PG_PENDING"
+}
+
+have_dumps() {
+  local f
+  for f in "$PG_DUMP_DIR"/*.dump; do
+    if [ -e "$f" ]; then return 0; fi
+  done
+  return 1
+}
+
 do_up() {
   pg_password || return
   ensure_image || return
-  if [ -s "$PG_DUMP" ] && pg_data_empty; then
-    echo "[INFO] $PG_DATA is empty and $PG_DUMP exists: starting postgres alone and loading the dump first"
-    run_compose up -d --wait --wait-timeout "$PG_WAIT_S" "$PG_SERVICE" || return
-    do_dbrestore "$PG_DUMP" || return
+  if [ -e "$PG_PENDING" ] || { have_dumps && pg_data_empty; }; then
+    load_dumps || return
   fi
   run_compose up -d
 }
@@ -529,7 +703,8 @@ run_cmd() {
     down) run_compose down ;;
     restart) pg_password && run_compose down && do_up ;;
     verify) do_verify ;;
-    # dbrestore and dbcheck take the dump in pgdump/; a FILE only as `$0 dbrestore|dbcheck FILE`.
+    # Alone, dbrestore refuses (it must be told which database) and dbcheck checks every dump; one
+    # database or file only as `$0 dbrestore|dbcheck DB|FILE`.
     dbrestore) do_dbrestore ;;
     dbcheck) do_dbcheck ;;
     # The app image's database tools; dbload reads a tar of an export directory on stdin.
@@ -545,7 +720,8 @@ run_cmd() {
 
 usage() {
   echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly ..." >&2
-  echo "       $0 dbrestore FILE | dbcheck FILE   (a dump other than $PG_DUMP; RESTORE_FORCE=1 dbrestore replaces existing tables)" >&2
+  echo "       $0 dbrestore DB|FILE   (DB: $PG_DUMP_DIR/DB.dump; writes to the database the dump was made from; RESTORE_FORCE=1 replaces existing tables)" >&2
+  echo "       $0 dbcheck [DB|FILE]   (restore-test every dump, or one, in a throwaway container)" >&2
   echo "       $0 dbmigrate | dbstatus   (apply | list the app image's schema migrations)" >&2
   echo "       $0 dbload < EXPORT.tar    (load a tar of an export directory; dbload_from_workstation.sh EXPORT_DIR sends one)" >&2
   echo "       $0 dbreadonly   (create or update $PG_RO_USER, password on stdin; dbclient_from_workstation.sh setup sends it)" >&2

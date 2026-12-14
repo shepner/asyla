@@ -188,7 +188,7 @@ if br dbcheck "$T/acl.dump" </dev/null; then ok "dbcheck passes on a dump that c
 
 # 10. dbrestore over the live tables: the role still reads all of them, and still cannot write.
 owner "DELETE FROM dogs" >/dev/null
-if FORCE=1 br dbrestore </dev/null && ! has "$OUT" "no breeding_research_ro role" \
+if FORCE=1 br dbrestore breeding_research </dev/null && ! has "$OUT" "no breeding_research_ro role" \
     && [ "$(ro "SELECT count(*) FROM dogs" "SELECT id FROM latest_later" | tr '\n' ' ')" = "2 7 " ] \
     && has "$(ro "$OFF" "DELETE FROM dogs")" "permission denied"; then
   ok "RESTORE_FORCE=1 dbrestore: the role reads the restored tables, and cannot write"

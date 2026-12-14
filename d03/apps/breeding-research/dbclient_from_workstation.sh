@@ -9,6 +9,7 @@
 #   copy-password  puts the read-only login's password on the macOS clipboard; prints no value.
 #   setup          sends that password on ssh's stdin to d03's `breeding-research.sh dbreadonly`,
 #                  which creates or updates the login. Changes the database's roles and rights.
+#                  Its rights in dsf are breeding-research's: scripts/dsf_db.py --apply, after this.
 # copy-password and setup take the password from BREEDING_RESEARCH_RO_PASSWORD in their environment,
 # put there by the credentials capability for this one process:
 #   cd ~/local/asyla && python3 core/tools/credentials.py exec BREEDING_RESEARCH_RO_PASSWORD -- \
@@ -24,6 +25,7 @@ SSH=(ssh -o BatchMode=yes)
 PG_CONTAINER="breeding-research-postgres"
 PG_NETWORK="breeding_research_net"
 PG_DB="breeding_research"
+PG_DSF_DB="dsf"
 PG_RO_USER="breeding_research_ro"
 
 usage() {
@@ -71,7 +73,7 @@ do_tunnel() {
     return 1
   fi
   echo "[INFO] Opening 127.0.0.1:$port -> $PG_CONTAINER ($ip:5432) through $D03_SSH"
-  echo "[INFO] In the client: host 127.0.0.1, port $port, user $PG_RO_USER, database $PG_DB"
+  echo "[INFO] In the client: host 127.0.0.1, port $port, user $PG_RO_USER, database $PG_DB or $PG_DSF_DB (Danish-Swedish Farmdog)"
   echo "[INFO] Leave this window open; Ctrl-C closes the tunnel. If the client stops connecting, or \"open failed\" shows here, the container has a new address: Ctrl-C and run this again."
   # A connection of its own (no ControlMaster), so that Ctrl-C ends the forward.
   exec "${SSH[@]}" -o ControlMaster=no -o ControlPath=none -o ExitOnForwardFailure=yes \

@@ -35,7 +35,7 @@ or `BREEDING_RESEARCH_SRC` (a clone of the private repo needs a read credential 
 
 `breeding-research-postgres` (`postgres:16.16-bookworm`, pinned by digest in `compose.yml`) is the
 central breed database (personal breeding-research plan central-breed-db, phase 1): role and
-database `breeding_research`, data in `/mnt/docker/breeding-research/pg-data`, no host port (a desktop client uses a tunnel and a
+database `breeding_research`, and the database `dsf` with the same owner, data in `/mnt/docker/breeding-research/pg-data`, no host port (a desktop client uses a tunnel and a
 read-only login: below, Desktop client). The app
 reaches it on `breeding_research_net` through `DATABASE_URL`
 (`postgresql://breeding_research:<password>@breeding-research-postgres:5432/breeding_research`),
@@ -55,24 +55,49 @@ the new value and deploy.
 
 ### Backup, restore, restore test
 
-- `backup` first runs `pg_dump -Fc` in the container (local socket, which the image trusts: no
-  password) into `pgdump/breeding_research.dump.partial` (owner-only), reads it back with
-  `pg_restore --list`, then moves it into place; then the usual mirror to
-  `/mnt/nas/data1/docker/breeding-research/mirror`, without the live `pg-data/`. One dump is kept;
-  the NAS's ZFS snapshots of the mirror hold the history. A failed dump leaves the last good one, in
-  `pgdump/` and in the mirror, and `backup` exits 1. The dump is made and restored with `--no-acl`:
-  it carries no roles, and a grant to a role the target lacks fails `--exit-on-error`.
-- `dbrestore [FILE]` loads a dump (default `pgdump/breeding_research.dump`) into the running
-  container in one transaction (`--single-transaction --exit-on-error`: a failure changes nothing).
-  Refused while the database has a user table, unless `RESTORE_FORCE=1` (`--clean --if-exists`). The
-  app is stopped meanwhile and started again if it was running.
-- `dbcheck [FILE]` is the restore test: the dump goes into a throwaway container of the same image
-  (`--network none`, removed afterwards, the live database untouched), and its table list and each
-  table's row count are compared with what the dump holds; exit 1 on any difference.
+The server holds two databases: `breeding_research` and `dsf` (Danish-Swedish Farmdog, made and
+migrated by the breeding-research repo's `scripts/dsf_db.py`). `backup` and `dbcheck` ask the server
+which databases it has, so a later third one is covered without a change here.
+
+- `backup` runs `pg_dump -Fc` for each database (local socket, which the image trusts: no password)
+  into `pgdump/DB.dump.partial` (owner-only), reads it back with `pg_restore --list`, then moves it
+  into place as `pgdump/DB.dump`; then the usual mirror to
+  `/mnt/nas/data1/docker/breeding-research/mirror`, without the live `pg-data/`. One dump per
+  database is kept; the NAS's ZFS snapshots of the mirror hold the history. The dumps are made and
+  restored with `--no-acl`: they carry no roles, and a grant to a role the target lacks fails
+  `--exit-on-error`.
+- A failed dump leaves that database's last good one, in `pgdump/` and in the mirror; the other
+  databases are still dumped and mirrored, and `backup` exits 1. host-maintenance's nightly backup
+  run on d03 then reports a failed backup of breeding-research.
+- `backup` also exits 1 when `pgdump/` or the mirror has a dump of a database the server no longer
+  has, and keeps that dump. Lost: `dbrestore DB`. Dropped on purpose: move its dump out of both
+  places.
+- `dbrestore DB` loads `pgdump/DB.dump`; `dbrestore FILE` (a path, or a name ending in `.dump`)
+  loads another file. Both write only to the database the dump itself says it was made from, and
+  print its name; without an argument it refuses. One transaction
+  (`--single-transaction --exit-on-error`: a failure changes nothing). A database the server lacks
+  is created. Refused while the database has a user table, unless `RESTORE_FORCE=1`
+  (`--clean --if-exists`). The app is stopped meanwhile and started again if it was running.
+- `dbcheck` is the restore test of every database, `dbcheck DB|FILE` of one: each dump goes into a
+  throwaway container of the same image (`--network none`, removed afterwards), and its table list
+  and each table's row count are compared with what the dump holds; exit 1 on any difference, or when
+  a database has no dump. Then it reads the same counts from the live database: equal is said, a
+  difference is a warning with the tables and counts, since the live one can change after its dump.
 - A rebuilt host: `restore` brings `pgdump/` back from the mirror; the deploy's `up` then finds
-  `pg-data` empty with a dump present, starts postgres alone and runs `dbrestore` before the app
-  starts, so the app never starts on an empty database. Deleting `pg-data` by hand does the same on
-  the next `up`.
+  `pg-data` empty with dumps present, starts postgres alone and loads every dump before the app
+  starts. If one does not load, the app stays down, `backup` leaves every dump as it is
+  (`pgdump/.restore-pending` marks this), and the next `up` goes on with the ones still missing.
+  Deleting `pg-data` by hand does the same on the next `up`.
+- The read-only desktop login's rights are in no dump. A `dbrestore` into a database that is still
+  there keeps them. After a rebuilt host, or once a database was created again, in this order:
+  `dbclient_from_workstation.sh setup` (below) makes the login and its rights in
+  `breeding_research`; then, in the breeding-research repo, `scripts/dsf_db.py --apply` gives it
+  `SELECT` in `dsf` (it applies no migration again: the dump has `schema_migrations`). `dbrestore`
+  says which of these is missing.
+
+Tests: `scripts/tests/test_breeding_research_backup_sh.sh` (offline, a docker stub) and
+`scripts/tests/test_breeding_research_databases_pg.sh` (throwaway Postgres containers; needs a
+running docker).
 
 ### Desktop client (read-only)
 
@@ -84,7 +109,7 @@ Every time:
 1. Open the tunnel, and leave its window open (Ctrl-C closes it):
    `~/local/asyla/projects/asyla-hosts/d03/apps/breeding-research/dbclient_from_workstation.sh`
 2. Connect the client to host `127.0.0.1`, port `15432`, user `breeding_research_ro`, database
-   `breeding_research`. The client's own SSH option stays off.
+   `breeding_research` or `dsf` (one connection each). The client's own SSH option stays off.
 
 The first time, put the password on the clipboard (nothing is printed), paste it into the client,
 then clear the clipboard with `pbcopy </dev/null`:
@@ -107,7 +132,9 @@ keeps them has not been checked.
   open transaction (which would otherwise block `dbmigrate`). Its sessions start read-only, but what
   prevents writes is the missing rights, since any session can turn that setting off. The role can
   change its own password and settings, as any Postgres role can; `setup` puts them back.
-- `setup` creates or updates the login, with the password from OpenBao on ssh's stdin. Run it once,
+- `setup` creates or updates the login and its rights in `breeding_research`; its rights in `dsf`
+  come from the breeding-research repo's `scripts/dsf_db.py --apply`, run after it.
+  It takes the password from OpenBao on ssh's stdin. Run it once,
   after a password change, and after Postgres starts on an empty `pg-data` (a rebuilt host):
   `dbrestore` brings back the data but not the role, and says so. A `dbrestore` into the same
   Postgres keeps the login working.
@@ -117,8 +144,9 @@ cd ~/local/asyla && python3 core/tools/credentials.py exec BREEDING_RESEARCH_RO_
   projects/asyla-hosts/d03/apps/breeding-research/dbclient_from_workstation.sh setup
 ```
 
-To remove it, as the owner in `psql`: `DROP OWNED BY breeding_research_ro; DROP ROLE
-breeding_research_ro;` (it owns nothing, so this drops only its grants).
+To remove it, as the owner in `psql`: `DROP OWNED BY breeding_research_ro;` in `dsf` and in
+`breeding_research`, then `DROP ROLE breeding_research_ro;` (it owns nothing, so this drops only its
+grants).
 
 Tests: `scripts/tests/test_breeding_research_dbclient_sh.sh` (offline) and
 `scripts/tests/test_breeding_research_readonly_pg.sh` (a throwaway Postgres; needs a running docker).
