@@ -68,6 +68,9 @@ services:
       # Name only: breeding-research.sh builds it (role and database breeding_research,
       # breeding-research-postgres:5432).
       - DATABASE_URL
+      # Name only: the OFA page's own login to the dsf database (breeding-research.sh ofa_login);
+      # empty when there is none, and then only that page is without a connection.
+      - DSF_OFA_DATABASE_URL
     ports:
       - "8080:8080"
     volumes:

@@ -170,6 +170,38 @@ pg_password() {
   POSTGRES_PASSWORD="$BREEDING_RESEARCH_PG_PASSWORD"
   DATABASE_URL="postgresql://$PG_USER:$POSTGRES_PASSWORD@$PG_CONTAINER:5432/$PG_DB"
   export BREEDING_RESEARCH_PG_PASSWORD POSTGRES_PASSWORD DATABASE_URL
+  ofa_login
+}
+
+# The web app's OFA page has a login of its own in the dsf database (role breeding_research_ofa: reads
+# what the page shows, adds OFA rows, changes and deletes nothing; made by the breeding-research
+# repo's scripts/dsf_ofa_login.py). Its password is BREEDING_RESEARCH_OFA_PASSWORD, from a deploy
+# (d03/host.toml start_env_optional), else what the app's container has, running or stopped, as in
+# pg_password. Optional: with neither, or a password that would need encoding, DSF_OFA_DATABASE_URL is
+# empty, the app starts as before, with a [WARN], and only that page has no connection. Never printed.
+ofa_login() {
+  local id v=""
+  if [ -n "${BREEDING_RESEARCH_OFA_PASSWORD:-}" ]; then
+    case "$BREEDING_RESEARCH_OFA_PASSWORD" in
+      *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
+        echo "[WARN] BREEDING_RESEARCH_OFA_PASSWORD has a character outside A-Za-z0-9._~-; not used" >&2 ;;
+      *) v="postgresql://breeding_research_ofa:$BREEDING_RESEARCH_OFA_PASSWORD@$PG_CONTAINER:5432/dsf" ;;
+    esac
+  elif [ -n "${DSF_OFA_DATABASE_URL:-}" ]; then
+    v="$DSF_OFA_DATABASE_URL"  # read earlier in this run: restart comes here again after `down`
+  else
+    id="$(run_compose ps -aq breeding-research 2>/dev/null </dev/null)" || id=""
+    id="${id%%$'\n'*}"
+    if [ -n "$id" ]; then
+      v="$(docker inspect -f '{{range .Config.Env}}{{if eq (index (split . "=") 0) "DSF_OFA_DATABASE_URL"}}{{.}}{{end}}{{end}}' "$id" 2>/dev/null </dev/null)" || v=""
+      v="${v#DSF_OFA_DATABASE_URL=}"
+    fi
+  fi
+  if [ -z "$v" ]; then
+    echo "[WARN] BREEDING_RESEARCH_OFA_PASSWORD is not set and the app's container has no login to keep: the OFA page gets no connection" >&2
+  fi
+  DSF_OFA_DATABASE_URL="$v"
+  export DSF_OFA_DATABASE_URL
 }
 
 pg_running() {

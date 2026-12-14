@@ -53,6 +53,17 @@ when it initialises an empty `pg-data`, so a value that differs from the running
 refused. To rotate: `ALTER ROLE breeding_research PASSWORD '...'` in the container first, then store
 the new value and deploy.
 
+### The OFA page's login
+
+The app's page `/ofa` reaches the `dsf` database through a login of its own, `breeding_research_ofa`
+(`DSF_OFA_DATABASE_URL`), which reads what the page shows, adds OFA rows, and changes or deletes
+nothing. The breeding-research repo's `scripts/dsf_ofa_login.py --apply` makes it and sets its
+password, `BREEDING_RESEARCH_OFA_PASSWORD` (OpenBao). A deploy sends that too (`start_env_optional`);
+a run without it keeps what the app's container has. With neither the app runs, and only that page
+says it has no connection. Dumps carry no roles or grants (`--no-acl`), so after a rebuild or a restore
+run the script again: it makes the role, its rights and its password, and is safe to repeat.
+Offline test: `scripts/tests/test_breeding_research_ofa_login_sh.sh`.
+
 ### Backup, restore, restore test
 
 The server holds two databases: `breeding_research` and `dsf` (Danish-Swedish Farmdog, made and
