@@ -5,8 +5,8 @@
 # SPIFFE identity and answers the edge's sign-in check, and the TLS edge (web) that serves the page
 # on 10.0.0.65:3042 only, behind that sign-in.
 # From theOrg living-ops DEPLOY.md, docker-compose.yml, scripts/deploy.sh and scripts/smoke.sh at
-# f4a3654 (f4a365403e4aea0b8563d9097af9d191b795bde8, PR #18's merge; scripts/ unchanged since
-# 97cc077); asyla's changes are listed at the top of compose.yml.
+# c6e73e2 (c6e73e24bed48cec7e7d67404e961f7a008d8edf, PR #20's merge; in scripts/ only smoke.sh
+# changed since 97cc077: /harness.json); asyla's changes are listed at the top of compose.yml.
 # Usage: living-ops.sh [switch ...]: pull|images|up|down|verify; switches can be combined
 # (`pull up verify`). `logs [SERVICE]`, `image-id SERVICE` (the id of the image here that
 # compose.yml names for it: d05 lists the collector's and oauth2-proxy's, living_ops_holder.py) and
@@ -114,10 +114,10 @@ VERIFY_OK="[INFO] collector reads Prometheus through Grafana by its SPIFFE ident
 # from OpenBao by it); living_ops_holder.py waits for it before d05 drops oauth2-proxy's older ids.
 VERIFY_PROXY_OK="[INFO] oauth2-proxy read its secrets from OpenBao by its SPIFFE identity"
 # oauth2-proxy's launcher's line once it has its secrets (theOrg oauth2-proxy/launcher.py at
-# f4a3654, unchanged since 97cc077; DEPLOY.md, The launcher's flow): fixed text, no value.
+# c6e73e2, unchanged since 97cc077; DEPLOY.md, The launcher's flow): fixed text, no value.
 PROXY_READ_LINE="secrets read from OpenBao as role spiffe-living-ops-oauth2-proxy"
 # The collector's log lines about its JWT-SVID (theOrg collector/svid.py GrafanaSvid.token at
-# f4a3654, unchanged since 044cc56): a miss is logged once per reason, a recovery once.
+# c6e73e2, unchanged since 044cc56): a miss is logged once per reason, a recovery once.
 SVID_LINE="JWT-SVID for Grafana"
 SVID_MISS="no JWT-SVID for Grafana"
 
@@ -493,11 +493,11 @@ edge_answer() {
 
 # verify's web check, each fatal: the container healthy within LIVING_OPS_WAIT_S, publishing 443
 # on 10.0.0.65:3042 and nothing else; then the sign-in gate shut, as theOrg's scripts/smoke.sh
-# checks it: / answers 302 to /oauth2/start (relative), /data.json 401, /oauth2/start 302 to the
-# issuer's authorization endpoint (oauth2-proxy has its config). The Location of /oauth2/start is
+# checks it: / answers 302 to /oauth2/start (relative), /data.json and /harness.json 401,
+# /oauth2/start 302 to the issuer's authorization endpoint (oauth2-proxy has its config). The Location of /oauth2/start is
 # compared, never printed (state and a PKCE challenge); of the others only the status is printed.
 check_web() {
-  local ids health deadline ports got rc=0
+  local ids health deadline ports got file rc=0
   ids="$(docker ps -aq --filter "name=^${WEB_CONTAINER}\$" </dev/null)" || {
     echo "[ERROR] web: docker ps failed: its state could not be read" >&2
     return 1
@@ -535,12 +535,14 @@ check_web() {
     echo "[ERROR] https://$TLS_NAME/ without a session answered status '${got%% *}' (want 302 to /oauth2/start; via $WEB_LISTEN): the gate is not shut, or TLS failed" >&2
     rc=1
   fi
-  if got="$(edge_answer "$RUN_TMP/root_ca.crt" /data.json)" && [ "${got%% *}" = 401 ]; then
-    echo "[INFO] https://$TLS_NAME/data.json without a session: 401"
-  else
-    echo "[ERROR] https://$TLS_NAME/data.json without a session answered status '${got%% *}' (want 401): the gate is not shut, or TLS failed" >&2
-    rc=1
-  fi
+  for file in /data.json /harness.json; do
+    if got="$(edge_answer "$RUN_TMP/root_ca.crt" "$file")" && [ "${got%% *}" = 401 ]; then
+      echo "[INFO] https://$TLS_NAME$file without a session: 401"
+    else
+      echo "[ERROR] https://$TLS_NAME$file without a session answered status '${got%% *}' (want 401): the gate is not shut, or TLS failed" >&2
+      rc=1
+    fi
+  done
   if got="$(edge_answer "$RUN_TMP/root_ca.crt" /oauth2/start)" && [[ "$got" == "302 $SIGNIN_PREFIX"* ]]; then
     echo "[INFO] https://$TLS_NAME/oauth2/start: 302 to ${SIGNIN_PREFIX%\?}"
   else
@@ -802,7 +804,8 @@ usage() {
   echo "             image id, data.json written since its start with prometheus real and no HTTP 401/403" >&2
   echo "             or svid unavailable, its last SVID log line not a miss; oauth2-proxy healthy on its" >&2
   echo "             image id, its log saying it read its secrets; web healthy, publishing $WEB_PORT_LINE" >&2
-  echo "             only, / 302 to /oauth2/start, /data.json 401, /oauth2/start 302 to Keycloak" >&2
+  echo "             only, / 302 to /oauth2/start, /data.json and /harness.json 401, /oauth2/start 302" >&2
+  echo "             to Keycloak" >&2
   echo "  logs     - logs [SERVICE], alone: follow the logs" >&2
   echo "  image-id - image-id SERVICE, alone: the id of the image here that compose.yml names for it" >&2
   echo "  hub-refresh - alone: pull hub-data's image alone (the token as for pull), run hub-data alone again" >&2

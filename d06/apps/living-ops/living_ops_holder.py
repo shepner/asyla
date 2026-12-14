@@ -3,7 +3,7 @@
 
 The collector reads Prometheus through Grafana and its Vikunja reader token from OpenBao (theOrg
 #1638), and oauth2-proxy reads its two secrets from OpenBao, each with the JWT-SVID d06's SPIRE agent answers it (asyla #1948, theOrg #1635; theOrg living-ops
-DEPLOY.md at f4a3654). d05's SPIRE gives each its identity (HOLDERS: spiffe://theorg.asyla.org/d06/
+DEPLOY.md at c6e73e2). d05's SPIRE gives each its identity (HOLDERS: spiffe://theorg.asyla.org/d06/
 living-ops/collector and .../oauth2-proxy) to the container of compose project living-ops, that
 service, on d06, and only while it runs an image whose id d05's hostid/image-digests.json lists for
 it. This script puts both ids there. Run on the workstation, from ~/local/asyla (the value comes
@@ -95,7 +95,7 @@ HOLDER_TIMEOUT = {"add": 285, "only": 90}   # s
 IMAGES_TIMEOUT = 900      # s: `images` pulls what d06 lacks
 IMAGE_ID_TIMEOUT = 60     # s: local only
 # s: verify waits up to LIVING_OPS_WAIT_S (180 s) each for the collector, oauth2-proxy and the web,
-# then three requests of up to 15 s to the edge.
+# then four requests of up to 15 s to the edge.
 VERIFY_TIMEOUT = 720
 
 COMPOSE = HERE / "compose.yml"

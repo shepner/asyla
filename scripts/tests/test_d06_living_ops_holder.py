@@ -42,7 +42,7 @@ OK_LINE = (C_OK + " (data.json since its start: prometheus real, no HTTP 401/403
            + CID + ")")
 PROXY_OK_LINE = P_OK + " (healthy since 2026-12-07T14:00:05Z; image " + PID + ")"
 VERIFY_OUT = f"[INFO] collector healthy\n{OK_LINE}\n{PROXY_OK_LINE}\n[INFO] web healthy, publishing 443/tcp -> 10.0.0.65:3042 only\n"
-PIN = "f4a365403e4aea0b8563d9097af9d191b795bde8"
+PIN = "c6e73e24bed48cec7e7d67404e961f7a008d8edf"
 
 
 def _no_contact(*a, **kw):
@@ -146,19 +146,19 @@ class LivingOpsHolderTest(unittest.TestCase):
 
     def test_verify_timeout_covers_every_wait(self):
         # living-ops.sh verify: the collector's, oauth2-proxy's and the web's waits, each
-        # LIVING_OPS_WAIT_S (180 s), then three edge requests of up to --max-time each.
+        # LIVING_OPS_WAIT_S (180 s), then four edge requests of up to --max-time each.
         text = (REPO / "d06/apps/living-ops/living-ops.sh").read_text()
         wait = int(re.search(r'LIVING_OPS_WAIT_S="\$\{LIVING_OPS_WAIT_S:-(\d+)\}"', text).group(1))
         req = int(re.search(r"--max-time (\d+)", text).group(1))
         self.assertEqual(len(re.findall(r'^  wait_healthy ', text, re.M)), 2)
-        self.assertGreater(lh.VERIFY_TIMEOUT, 3 * wait + 3 * req + 60)
+        self.assertGreater(lh.VERIFY_TIMEOUT, 3 * wait + 4 * req + 60)
 
-    def test_pins_are_compose_yml_at_f4a3654(self):
+    def test_pins_are_compose_yml_at_c6e73e2(self):
         self.assertEqual(self.pins, {
             "collector": f"gitea.asyla.org/theorg/living-ops-collector:{PIN}@sha256:"
-                         "11bba84356388a942eefb68b7f95f05055d98e671cf9e4d4c57458916e9981f8",
+                         "6ef03afaff750a4d86ad1c15918a6e87d53da6dce21475712cf2c62ac4c27dc1",
             "oauth2-proxy": f"gitea.asyla.org/theorg/living-ops-oauth2-proxy:{PIN}@sha256:"
-                            "60e8aba717aac6408008849593c9e8c68de4600aee4bf2124ed82f89e775ae0e"})
+                            "1652d1260ebb86bffdd2ace5df0d9be9593c88106c12d148c6f5776df6a79502"})
         for service, pin in self.pins.items():
             self.assertTrue(lh.pin_ref(service).fullmatch(pin))
 

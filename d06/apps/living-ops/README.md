@@ -5,13 +5,14 @@ from Vikunja, by its SPIFFE identity and writes `data.json` every 60 s, the one-
 of the hub's files it reads its structure from, `oauth2-proxy`, which reads its two secrets from
 OpenBao by its own SPIFFE identity and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
-`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `f4a3654`
-(`f4a365403e4aea0b8563d9097af9d191b795bde8`, living-ops PR #18's merge, the Staff harness debugger),
-for asyla #1948, #2192 and #2209 (theOrg's hand-offs, theOrg #1947, #1635 and #1638). From
-`ac1e4af` (the open tickets), the pin before it, that commit changes the page, its build, docs,
-tools and tests only (deployed 2026-12-13 15:59Z): the Staff harness debugger takes the Memory Constellation's place, and
-`docker-compose.yml`, `DEPLOY.md`, `scripts/`, `nginx/`, `collector/` and `oauth2-proxy/` are
-unchanged. theOrg's own `deploy.sh`
+`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `c6e73e2`
+(`c6e73e24bed48cec7e7d67404e961f7a008d8edf`, living-ops PR #20's merge, the live Staff harness feed),
+for asyla #1948, #2192, #2209 and #2238 (theOrg's hand-offs, theOrg #1947, #1635, #1638 and #2171).
+From `f4a3654` (the Staff harness debugger, deployed 2026-12-13 15:59Z), the pin before it, that
+commit adds the collector's read of Staff's turns (below, Live Staff harness) and the page that plays
+them. `docker-compose.yml` gains the collector's two harness settings and 192m of memory instead of
+128m, nginx serves `/harness.json` behind the session, and `scripts/smoke.sh` checks that (all
+carried here). `scripts/deploy.sh` and `oauth2-proxy/` are unchanged. theOrg's own `deploy.sh`
 does not run here.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
@@ -46,7 +47,7 @@ and `leaf-status` in `switch_env` (`scripts/app_switch.sh`).
 
 - Compose project `living-ops`, theOrg's fixed container names `living-ops-collector-1`,
   `living-ops-oauth2-proxy-1` and `living-ops-nginx-1`, network `living-ops-net`. Volumes, by
-  theOrg's fixed names: `living-ops-data` (data.json), `living-ops-hub` (the hub's files),
+  theOrg's fixed names: `living-ops-data` (data.json and harness.json), `living-ops-hub` (the hub's files),
   `living-ops-tls-certs` (the TLS leaf; external, never made here) and
   `workload-identity-agent-socket` (external: the workload-identity-agent app owns it). `up`
   refuses, touching nothing, without either external volume.
@@ -56,9 +57,9 @@ and `leaf-status` in `switch_env` (`scripts/app_switch.sh`).
   any other publication. oauth2-proxy's settings in compose.yml are addresses and names only
   (`https://vault.asyla.org`, issuer `https://id.asyla.org/realms/theorg`, redirect
   `https://living-ops.asyla.org/oauth2/callback`).
-- `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls` at `f4a3654`, each by
-  the digest theOrg's publish-images run 37665 gave for that tag (each read from the registry by tag
-  through d03's login, 2026-12-13); `hub-docs-seed:latest` for
+- `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls` at `c6e73e2`, each by
+  the digest theOrg's publish-images run 38150 gave for that tag (each read from the registry by tag
+  through d03's login, 2026-12-14); `hub-docs-seed:latest` for
   hub-data, which `pull` takes anew on every deploy (DEPLOY.md's default) and `hub-refresh` between
   deploys. Pulls never log in and
   never write a credential: a throwaway `DOCKER_CONFIG` names only the helper, which hands Docker the
@@ -76,8 +77,8 @@ oauth2-proxy its config on stdin; asyla handles neither secret.
 
 Two holders, each tied to its image:
 
-- The collector calls Grafana's datasource proxy (`https://grafana.asyla.org`, datasource
-  `prom-reporting`) with a JWT-SVID for `spiffe://theorg.asyla.org/d06/living-ops/collector`;
+- The collector calls Grafana's datasource proxy (`https://grafana.asyla.org`, datasources
+  `prom-reporting` and `loki-reporting`) with a JWT-SVID for `spiffe://theorg.asyla.org/d06/living-ops/collector`;
   Grafana maps that ID to Viewer (theOrg #1946). With another one, for the audience `openbao`, it
   logs in to OpenBao (role `spiffe-living-ops-collector`) for its Vikunja reader token.
 - oauth2-proxy logs in to OpenBao with a JWT-SVID for
@@ -202,7 +203,8 @@ copy (about a second, the volume is emptied first) can miss files; the next one 
 
 ## No backup
 
-Nothing here is stateful (DEPLOY.md): `data.json` is rewritten every 60 s, the hub's files are
+Nothing here is stateful (DEPLOY.md): `data.json` is rewritten every 60 s and `harness.json` every
+15 s (after a start, from Loki's last 24 hours), the hub's files are
 copied anew at every `up` and `hub-refresh`, the leaf is the deployer's, and sessions live in people's cookies. There
 is no `backup` or `restore` switch, so d06's nightly backup skips the app, and `restore = false`.
 
@@ -219,16 +221,16 @@ Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
   (counted, never printed). Then it prints `[INFO] oauth2-proxy read its secrets from OpenBao by its
   SPIFFE identity ...`.
 - The web: present (absent is a failure), healthy, and publishing `443/tcp -> 10.0.0.65:3042` only.
-  Then the sign-in gate, as theOrg's `scripts/smoke.sh` checks it: three anonymous requests with
+  Then the sign-in gate, as theOrg's `scripts/smoke.sh` checks it: four anonymous requests with
   d06's own `curl` to `https://living-ops.asyla.org` through `--connect-to` to `10.0.0.65:3042` (no
   DNS, no d03 route), trusting only the leaf's `root_ca.crt` read from the web's mount: `/` answers
-  302 to `/oauth2/start`, `/data.json` 401, and `/oauth2/start` 302 to Keycloak's authorization
+  302 to `/oauth2/start`, `/data.json` and `/harness.json` 401, and `/oauth2/start` 302 to Keycloak's authorization
   endpoint (its Location, which carries state and a PKCE challenge, is compared, never printed).
 
 `living_ops_holder.py only` waits for both OK lines and exit 0 before d05 drops older image ids.
 
 Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from theOrg's
-`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af and f4a3654):
+`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654 and c6e73e2):
 
 - `svid unavailable` and `HTTP <code>` are never in `docker logs`, as DEPLOY.md said; they are in
   `data.json` `live.errors` (e.g. `prometheus up: HTTP 403`). The log says `no JWT-SVID for
@@ -239,6 +241,8 @@ Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from 
 - A `tickets: ...` line in `live.errors` is shown, never a failure: theOrg's ticket reader says
   `status 403`, never `HTTP 403`, so tickets cannot fail a deploy. So verify does not prove tickets:
   read `sources.tickets` too (below, Tickets).
+- The harness feed is not in `data.json`, so verify does not prove that the collector may read Loki:
+  run the check below (Live Staff harness).
 - `living-ops-data` survives a recreate, so an old `data.json` proves nothing: its `generated_at`
   must be at or after the container's start (compared at whole seconds).
 
@@ -264,6 +268,37 @@ bootstrap --apply`), then `living_ops_holder.py deploy`. Without the install the
 file, passes, and leaves tickets on: it tells an old tree by the image pins only, which do not change
 here. Afterwards tickets are unavailable and nothing else changes.
 
+## Live Staff harness (asyla #2238, theOrg #2171)
+
+The page's STAFF HARNESS view plays real Staff turns, marked LIVE. Every 15 s the collector reads the
+lines that start with `hx1 ` of the `staff-*` containers from Loki, through Grafana's datasource
+`loki-reporting` with the JWT-SVID it already has, and writes the last turns (20 at most, under 24
+hours old) to `harness.json`, which nginx serves behind the same session as `data.json`. Its settings
+are `LIVING_OPS_HARNESS` and `GRAFANA_LOKI_UID` in `compose.yml`, and no credential is new.
+
+- **What it shows** is what Staff writes: at theOrg staff's main on 2026-12-14 only the `qa` role
+  records, in its mode `events` (steps, times and sizes; every text reads "not recorded").
+- **What the collector could read** is more: any Grafana Viewer may query a whole datasource, so this
+  identity can read every log in d06's Loki. Only the query fixed in its code
+  (`collector/harness_source.py`, `QUERY`) keeps it to Staff's harness lines. The image pinned here is
+  what d05 gives the identity to, so a new query needs a new pin.
+- **Check** after a deploy, on d06 (it prints no turn text):
+
+  ```bash
+  docker exec living-ops-collector-1 python3 -c 'import json; d=json.load(open("/data/harness.json")); print(d["read_at"], d["tried_at"], d["error"], d["left_out"], len((d["feed"] or {"turns": []})["turns"]), "turns")'
+  ```
+
+  `error` must be `None` and `read_at` seconds old. `status 403` means that Grafana refused the
+  collector for the datasource. `docker logs living-ops-collector-1` has a `harness feed:` line for
+  each change. A failed read never touches `data.json`, and `verify` still passes. Then ask
+  staff-qa-1 something: its turn shows within about a minute.
+- **The way off:** set `LIVING_OPS_HARNESS: "off"` (quoted) in `compose.yml` (and in the check of it
+  in `scripts/tests/test_living_ops_sh.sh`), merge, install master on d06 (`build_host.py d06 build
+  --only bootstrap --apply`), then `living_ops_holder.py deploy`. As with tickets, the install must
+  come first. The collector removes `harness.json` and the page shows its examples again.
+- **Back to `f4a3654`:** revert the whole commit of this pin, not the three images alone: that
+  version's nginx has no `/harness.json` and sends it to sign-in (302), so this `verify` would fail.
+
 ## The route (asyla #1637)
 
 People reach the page as `https://living-ops.asyla.org` through d03's Caddy: a route to
@@ -278,7 +313,7 @@ web serves behind sign-in). `verify` never uses it.
 2. Pin the new collector, oauth2-proxy and web images in `compose.yml`: the 40-hex commit tag and
    the digest the registry gives for it (a HEAD of the manifest with the pull token). The tests
    check the form. Nothing to do in Gitea: d04 keeps an image pinned by digest
-   (`d04/apps/gitea/README.md`, How a pinned image is kept), and `f4a3654`, `ac1e4af` (the back-out),
+   (`d04/apps/gitea/README.md`, How a pinned image is kept), and `f4a3654` (the back-out), `ac1e4af`,
    `393fefc`, `97cc077` and `044cc56` are fixed commits in its rule.
 3. Merge, then install master on d06 (`build_host.py d06 build --only bootstrap --apply`).
 4. `living_ops_holder.py deploy` (above): it adds both new image ids on d05 first, deploys, and once
@@ -287,5 +322,9 @@ web serves behind sign-in). `verify` never uses it.
 
 ## Not yet true
 
+- `c6e73e2` is not deployed: d06 runs `f4a3654` (2026-12-14). Its deploy is asyla #2238, steps 3 and 4
+  above.
+- That Grafana lets the collector query `loki-reporting` is read from theOrg reporting's settings and
+  Grafana's documentation, never tried live (asyla #2238): the check in Live Staff harness shows it.
 - A non-member's 403 is not measured live: the operator has no Keycloak account outside
   `ops-viewer` (asyla #1948).
