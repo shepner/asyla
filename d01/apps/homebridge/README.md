@@ -16,6 +16,17 @@ Homebridge runs on d01 with **host network** (required for mDNS/HomeKit discover
 ~/scripts/d01/apps/homebridge/homebridge.sh update  # pull latest images and start (same as refresh)
 ```
 
+## Backup
+
+`homebridge.sh backup` mirrors the app directory to `${DOCKER_D1}/homebridge/mirror` every night
+(host-maintenance); history is the NAS's snapshots. Homebridge writes the HomeKit pairing files in
+`persist/` as root with mode `0600` (since 2.5.1), so the backup first makes the `docker` user the
+owner of any file it cannot read (`sudo -n chown`; the mode does not change). Without that, every
+backup from 2026-12-01 to 2026-12-14 ended in rsync exit 23 (asyla #2236). host-maintenance also
+skips Homebridge's updates while there is no recent good backup.
+
+Test: `scripts/tests/test_homebridge_backup.sh`.
+
 ## First-time setup
 
 1. Ensure **cloudflared** and **internal-access** are running (they attach to `homebridge_net`). Start homebridge so the proxy is on `homebridge_net`.

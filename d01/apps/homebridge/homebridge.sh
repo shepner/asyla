@@ -2,7 +2,7 @@
 # Homebridge on d01. Usage: homebridge.sh [switch ...] e.g. backup|up|down|logs|refresh|update|restart
 # Switches can be combined (e.g. down backup up). Run from anywhere; loads ~/scripts/docker/common.env.
 # Homebridge uses host network (mDNS/HomeKit); homebridge-proxy exposes UI to tunnel.
-# Backups: daily-friendly rsync snapshots with hardlinks, under ${DOCKER_D1}/homebridge/<stamp>/.
+# Backups: one rsync mirror at ${DOCKER_D1}/homebridge/mirror (history: nas01 ZFS snapshots).
 
 set -euo pipefail
 
@@ -37,7 +37,22 @@ remove_stale_container() {
   docker rm -f cameraui-proxy 2>/dev/null || true
 }
 
+# Homebridge runs as root and, since 2.5.1 (hap-nodejs 2.3.1, HAPFileStorage.js), writes the HomeKit
+# pairing files in persist/ with mode 0600, so this user's rsync could not read them and every backup
+# from 2026-12-01 failed with exit 23 (asyla #2236). Each write replaces the file, so this runs before
+# every backup. Only the owner changes: the files stay 0600 and root in the container still reads them.
+# Skips the directories the mirror leaves out.
+own_unreadable_files() {
+  find "$APP_ROOT" \
+    -type d \( -name logs -o -name .npm -o -name .cache -o -name node_modules \) -prune \
+    -o ! -type l ! -readable -prune -print0 \
+    | xargs -0 -r sudo -n chown -R "$(id -u):$(id -g)" --
+}
+
 do_backup() {
+  # A failure here is only a warning: the mirror still copies the rest, and rsync's own exit code
+  # reports any file it could not read.
+  own_unreadable_files || echo "[WARN] could not take over the files this user cannot read" >&2
   # Keep: config.json, persist/ (HomeKit pairings — critical), accessories/.
   # Skip: logs (churn), .npm cache, node_modules within plugins (regenerable).
   do_rsync_mirror_backup \
