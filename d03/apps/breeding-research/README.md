@@ -203,6 +203,29 @@ Operator steps, each approved on its own:
 The app's own mount (`/mnt/docker/breeding-research` as `/data/app`, uid 65534) covers `pg-data/`
 (Postgres's, 0700) and `pgdump/` (the docker user's, 0700); it can read neither.
 
+## Scheduled jobs
+
+One container per job, from the app's image: compose service `job-<name>`, container
+`breeding-research-<name>`. What a job does, and its days, are the breeding-research repo's
+(`scripts/job_runner.py`); its files are in `/mnt/docker/breeding-research/jobs/<name>/` (the docker
+user's, 0700), in the nightly mirror.
+
+| Job | What | When (America/Chicago) |
+| --- | --- | --- |
+
+- `breeding-research.sh jobs`: each job's state, last and next run. Its output is in `job.log`.
+- A job that meets a block, an error or anything unexpected stops and is **not** started again, on any
+  day or by any restart: host-maintenance makes a ticket from `status.json`. Read `job.log`, decide with
+  the operator, then `breeding-research.sh jobs resume NAME`. For a block by the site: do not resume before the
+  operator decided.
+- To stop a job for good, or for now: `docker compose stop job-NAME` lasts until the next `up`
+  (the weekly `refresh`); to keep it off, remove its service from `compose.yml`.
+- `breeding-research.sh jobs run NAME` starts it now, once; the schedule stays.
+- A weekly `refresh` or a reboot interrupts a job; it goes on where it was.
+
+The app image must have `scripts/job_runner.py` before this compose file reaches d03, or the new container
+restarts over and over and host-maintenance rolls the update back.
+
 Moved off the retired k3s cluster on 2026-05-29. The one-time data migration script is in the
 breeding-research repo's history (`scripts/migrate-data-k3s-to-d03.sh`, removed in `48099ba`).
 

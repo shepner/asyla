@@ -77,3 +77,9 @@ services:
       - ${DOCKER_DL:-/mnt/docker}/breeding-research:/data/app:rw
     networks:
       - breeding_research_net
+
+  # The scheduled jobs of the breeding-research repo (its scripts/job_runner.py: what each does and when),
+  # one service each, named job-<name>, from the app's image. One waits most of the month and starts its job
+  # itself, so a job cannot run twice and goes on after a restart. `breeding-research.sh jobs` shows them.
+  # Its findings are in jobs/<name>/status.json, which host-maintenance reads ([[status]]). Healthy means
+  # only that it is alive: an unhealthy container makes host-maintenance roll back the whole app's update.

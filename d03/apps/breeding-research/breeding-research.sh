@@ -1,5 +1,5 @@
 #!/bin/bash
-# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly]
+# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME]]
 # Image: gitea.asyla.org/personal/breeding-research:latest (its CI publishes it from main and
 # rebuilds it weekly). up and restart pull it only when it is not on this host, so a running app
 # never moves to a new image by itself (host-maintenance's rollback re-tags the old image, then runs
@@ -11,6 +11,7 @@
 # (breeding_research, dsf, and any later one) into pgdump/DB.dump (the live pg-data/ never goes into
 # the mirror); dbrestore loads one, dbcheck restore-tests each in a throwaway container.
 # dbreadonly makes the read-only login a desktop client uses (dbclient_from_workstation.sh).
+# jobs shows the scheduled jobs (compose services job-<name>), starts one now, or lets a stopped one go on.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -63,6 +64,7 @@ PG_DUMP_DIR="$APP_ROOT/pgdump"
 # There while a restored host's dumps are being loaded (do_up): the app does not start and backup
 # keeps every dump as it is until all of them are in.
 PG_PENDING="$PG_DUMP_DIR/.restore-pending"
+JOBS_DIR="$APP_ROOT/jobs"
 PG_WAIT_S="${BREEDING_RESEARCH_PG_WAIT_S:-120}"
 # The databases to back up are the server's own list, not a list kept here, so one added later
 # (dsf came that way, #2199) is never left out. postgres is the image's empty maintenance database.
@@ -169,7 +171,8 @@ pg_password() {
   esac
   POSTGRES_PASSWORD="$BREEDING_RESEARCH_PG_PASSWORD"
   DATABASE_URL="postgresql://$PG_USER:$POSTGRES_PASSWORD@$PG_CONTAINER:5432/$PG_DB"
-  export BREEDING_RESEARCH_PG_PASSWORD POSTGRES_PASSWORD DATABASE_URL
+  DSF_DATABASE_URL="$DATABASE_URL"   # the jobs': the same server; they name their database
+  export BREEDING_RESEARCH_PG_PASSWORD POSTGRES_PASSWORD DATABASE_URL DSF_DATABASE_URL
   ofa_login
 }
 
@@ -675,6 +678,26 @@ do_dbreadonly() {
   echo "[INFO] dbreadonly: $PG_RO_USER reads all $total tables and views of $PG_DB and can write none (password set, not printed)"
 }
 
+# jobs: each scheduled job's state, last and next run. `jobs run NAME` starts one now, once; `jobs
+# resume NAME` lets one that stopped go on, after somebody has looked at why (README.md, Scheduled
+# jobs). Both are refused by job_runner.py when the job is not in that state.
+do_jobs() {
+  local action="${1:-status}" name="${2:-}" names rc=0
+  names="$(run_compose config --services 2>/dev/null </dev/null | sed -n 's/^job-//p' | LC_ALL=C sort)"
+  if [ "$action" = status ] && [ -z "$name" ]; then
+    for name in $names; do
+      run_compose exec -T "job-$name" python scripts/job_runner.py "$name" status </dev/null || { echo "[ERROR] $name: no answer from its container" >&2; rc=1; }
+    done
+    return "$rc"
+  fi
+  case "$action" in run|resume) ;; *) usage; return 2 ;; esac
+  if [ -z "$name" ] || ! grep -qxF -- "$name" <<<"$names"; then
+    echo "[ERROR] jobs: no job '$name'; there is: ${names//$'\n'/ }" >&2
+    return 2
+  fi
+  run_compose exec -T "job-$name" python scripts/job_runner.py "$name" "$action" </dev/null
+}
+
 do_update() {
   if use_registry_pull; then
     echo "[INFO] Pulling $BREEDING_RESEARCH_IMAGE"
@@ -743,6 +766,9 @@ do_up() {
   if [ -e "$PG_PENDING" ] || { have_dumps && pg_data_empty; }; then
     load_dumps || return
   fi
+  # Made here, by the docker user and closed to the app container (which has APP_ROOT mounted): the
+  # jobs' files can have people's contact details. Docker would make it root's.
+  mkdir -p "$APP_ROOT" && (umask 077 && mkdir -p "$JOBS_DIR") || return
   run_compose up -d
 }
 
@@ -772,18 +798,20 @@ run_cmd() {
     dbload) do_dbload ;;
     # The desktop client's read-only login; its password is on stdin.
     dbreadonly) do_dbreadonly ;;
+    jobs) do_jobs ;;
     logs) run_compose logs -f ;;
     *) echo "[ERROR] Unknown: $1" >&2; usage; return 2 ;;
   esac
 }
 
 usage() {
-  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly ..." >&2
+  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs ..." >&2
   echo "       $0 dbrestore DB|FILE   (DB: $PG_DUMP_DIR/DB.dump; writes to the database the dump was made from; RESTORE_FORCE=1 replaces existing tables)" >&2
   echo "       $0 dbcheck [DB|FILE]   (restore-test every dump, or one, in a throwaway container)" >&2
   echo "       $0 dbmigrate | dbstatus   (apply | list the app image's schema migrations)" >&2
   echo "       $0 dbload < EXPORT.tar    (load a tar of an export directory; dbload_from_workstation.sh EXPORT_DIR sends one)" >&2
   echo "       $0 dbreadonly   (create or update $PG_RO_USER, password on stdin; dbclient_from_workstation.sh setup sends it)" >&2
+  echo "       $0 jobs | jobs run NAME | jobs resume NAME   (the scheduled jobs: show, start one now, let a stopped one go on)" >&2
 }
 
 if [ $# -eq 0 ]; then
@@ -794,6 +822,12 @@ fi
 if [ "$1" = "logs" ]; then
   run_compose logs -f "${@:2}"
   exit 0
+fi
+
+if [ "$1" = jobs ] && [ $# -gt 1 ]; then
+  rc=0
+  do_jobs "${@:2}" || rc=$?
+  exit "$rc"
 fi
 
 if { [ "$1" = dbrestore ] || [ "$1" = dbcheck ]; } && [ $# -eq 2 ]; then
