@@ -136,11 +136,13 @@ if br backup; then ok "backup passes again once dsf can be dumped"; else bad "ba
 # 5. A new cluster with the mirror's dumps (a rebuilt host): both databases come back, and the missing
 # login is named. (up itself also starts the app, whose image this test does not pull: its order is
 # test_breeding_research_backup_sh.sh's.)
+SEQ1="$(echo "SELECT last_value, is_called FROM dogs_id_seq" | sql dsf)"
 wipe; rm -rf "$DUMPS"; cp -R "$MIRROR/pgdump" "$DUMPS"; pg_up
 if br dbrestore breeding_research && br dbrestore dsf && has "$OUT" "creating it" && has "$OUT" "no breeding_research_ro role" && has "$OUT" "dsf_db.py --apply" \
     && [ "$(sum_dsf)" = "$DSF1" ] && [ "$(sum_br)" = "$BR2" ] \
-    && [ "$(echo "INSERT INTO dogs (name) VALUES ('next') RETURNING id" | sql dsf)" = 2002 ]; then
+    && SEQ2="$(echo "SELECT last_value, is_called FROM dogs_id_seq" | sql dsf)" && [ "$SEQ1" = "2000|t" ] && [ "$SEQ2" = "$SEQ1" ] \
+    && NEXT="$(echo "INSERT INTO dogs (name) VALUES ('next') RETURNING id" | sql dsf)" && [ "$NEXT" = 2001 ]; then
   ok "a new cluster: both databases restored, every row, and dsf's next id follows on"
-else bad "a new cluster" "$OUT"; fi
+else bad "a new cluster" "dsf's id sequence before '$SEQ1', after '${SEQ2:-}', next id '${NEXT:-}': $OUT"; fi
 
 exit "$fail"
