@@ -77,7 +77,10 @@ which databases it has, so a later third one is covered without a change here.
   print its name; without an argument it refuses. One transaction
   (`--single-transaction --exit-on-error`: a failure changes nothing). A database the server lacks
   is created. Refused while the database has a user table, unless `RESTORE_FORCE=1`
-  (`--clean --if-exists`). The app is stopped meanwhile and started again if it was running.
+  (`--clean --if-exists`). The app and every `job-*` service of `compose.yml` are stopped meanwhile;
+  those that were running, and only those, are started again, also when the restore fails. If the
+  service list cannot be read or one of them does not stop, nothing is restored. Give a `job-*`
+  service no compose `profiles`: `docker compose config --services` leaves such a service out.
 - `dbcheck` is the restore test of every database, `dbcheck DB|FILE` of one: each dump goes into a
   throwaway container of the same image (`--network none`, removed afterwards), and its table list
   and each table's row count are compared with what the dump holds; exit 1 on any difference, or when

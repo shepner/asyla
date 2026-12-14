@@ -312,6 +312,16 @@ pg_ro_note() {
   esac
 }
 
+# Starts the services do_dbrestore stopped: their names, separated by spaces, or none. Each is tried,
+# whatever happens to another.
+start_services() {
+  local svc rc=0
+  for svc in $1; do
+    run_compose start "$svc" </dev/null || { echo "[ERROR] dbrestore: could not start $svc again (start it: up)" >&2; rc=1; }
+  done
+  return "$rc"
+}
+
 # dbrestore DB|FILE: one dump into the running breeding-research-postgres, in one transaction,
 # stopping at the first error (pg_restore --single-transaction --exit-on-error): a failed restore
 # changes nothing. DB means pgdump/DB.dump (which restore brings back from the mirror). It writes
@@ -319,10 +329,14 @@ pg_ro_note() {
 # with no argument it refuses, so nobody restores the wrong one. A database the server does not have
 # is created (and dropped again if its restore fails).
 # Refused while the database has a user table, unless RESTORE_FORCE=1, which replaces them (--clean
-# --if-exists; the NAS snapshots keep older dumps). The app is stopped meanwhile and started again
-# if it was running. Needs no password (local socket). PG_RO_USER's access: pg_ro_note.
+# --if-exists; the NAS snapshots keep older dumps). What writes to the databases is stopped meanwhile:
+# the app and every job-* service of compose.yml. Those that were running are started again, and only
+# those, also when the restore fails. Refused when compose's service list cannot be read (a job could
+# be writing); when one does not stop, those already stopped are started again and nothing is restored.
+# A job service with a compose profile is not in that list: give a job-* service none.
+# Needs no password (local socket). PG_RO_USER's access: pg_ro_note.
 do_dbrestore() {
-  local target="${1:-}" file toc db n=0 app_id rc=0 app_rc=0 clean=() created=0
+  local target="${1:-}" file toc db n=0 svcs svc stopped="" rc=0 start_rc=0 clean=() created=0
   if [ -z "$target" ]; then
     echo "[ERROR] dbrestore: say which database to write to: dbrestore DB (from $PG_DUMP_DIR/DB.dump), or dbrestore FILE (into the database FILE was made from); nothing changed" >&2
     return 1
@@ -356,8 +370,20 @@ do_dbrestore() {
     fi
     clean=(--clean --if-exists)
   fi
-  app_id="$(run_compose ps -q --status running breeding-research 2>/dev/null </dev/null)" || app_id=""
-  if [ -n "$app_id" ]; then run_compose stop breeding-research </dev/null || return 1; fi
+  if ! svcs="$(run_compose config --services </dev/null)" || [ -z "$svcs" ]; then
+    echo "[ERROR] dbrestore: could not read the services of $COMPOSE_FILE, so not which ones to stop; nothing changed" >&2
+    return 1
+  fi
+  while IFS= read -r svc; do
+    case "$svc" in breeding-research | job-*) ;; *) continue ;; esac
+    [ -n "$(run_compose ps -q --status running "$svc" 2>/dev/null </dev/null)" ] || continue
+    if ! run_compose stop "$svc" </dev/null; then
+      echo "[ERROR] dbrestore: could not stop $svc; nothing restored" >&2
+      start_services "$stopped" || true
+      return 1
+    fi
+    stopped="$stopped $svc"
+  done <<<"$svcs"
   echo "[INFO] dbrestore: $file -> database $db${clean[0]:+ (RESTORE_FORCE=1: replacing $n table(s))}"
   if [ "$created" = 1 ]; then
     echo "[INFO] dbrestore: $PG_CONTAINER has no database $db: creating it"
@@ -372,17 +398,14 @@ do_dbrestore() {
   if [ "$rc" -ne 0 ] && [ "$created" = 1 ]; then
     pg_sql "DROP DATABASE \"$db\"" postgres >/dev/null || echo "[ERROR] dbrestore: could not drop the empty $db it had made; drop it before the next backup" >&2
   fi
-  if [ -n "$app_id" ] && ! run_compose start breeding-research </dev/null; then
-    echo "[ERROR] dbrestore: could not start the app again (start it: up)" >&2
-    app_rc=1
-  fi
+  start_services "$stopped" || start_rc=1
   if [ "$rc" -ne 0 ]; then
     echo "[ERROR] dbrestore: the restore of $db failed (exit $rc); it is one transaction, so $db is as it was" >&2
     return 1
   fi
   echo "[INFO] dbrestore: $db done, $(pg_sql "SELECT count(*) FROM ($PG_TABLES_SQL) t" "$db") user table(s)"
   pg_ro_note "$db"
-  return "$app_rc"
+  return "$start_rc"
 }
 
 # The expected table list and row counts, from the dump itself: pg_restore's SQL script has one

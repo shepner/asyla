@@ -5,8 +5,8 @@
 # failed dump is reported, makes backup exit 1, keeps that database's last good dump (here and in
 # the mirror) and does not stop the other's; a dump whose database is gone is an error; dbcheck
 # checks each dump against itself and the live database; dbrestore refuses without a name, over
-# existing tables and for another database's dump, and writes only to the one named; a restored
-# host's up loads every dump before the app starts, and goes on after a failure.
+# existing tables and for another database's dump, writes only to the one named, and stops the app and
+# the running job-* services meanwhile, then starts exactly those again; a restored host's up loads every dump before the app starts, and goes on after a failure.
 # The same against a real Postgres: test_breeding_research_databases_pg.sh (needs docker).
 # Nothing here reaches a registry, the vault or a host.
 # Run: bash scripts/tests/test_breeding_research_backup_sh.sh
@@ -37,6 +37,8 @@ fi
 # The server: $S/live/DB/TABLE, one line per row; it runs when $S/running exists. A dump is a text
 # file: "DUMP DB", then "TABLE ROW" lines. $S/fail-dump-DB, $S/bad-dump-DB (a dump that does not
 # read back) and $S/fail-restore-DB make that step fail; $S/lose-row makes a restore lose a row.
+# compose's services are postgres, breeding-research and the job-* names in $S/jobs; one runs when
+# $S/app-running or $S/job-NAME-running exists. $S/fail-services and $S/fail-stop-SERVICE fail.
 S="$T/server"
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
@@ -48,6 +50,12 @@ tables() { ls "$root/$db" 2>/dev/null; }
 case "$*" in
   *"ps -q --status running postgres") if [ -e "$S/running" ]; then echo pg1; fi ;;
   *"ps -q --status running breeding-research") if [ -e "$S/app-running" ]; then echo app1; fi ;;
+  *"ps -q --status running job-"*) if [ -e "$S/$sql-running" ]; then echo "$sql-id"; fi ;;
+  *"config --services") [ ! -e "$S/fail-services" ] || exit 1
+    echo postgres; echo breeding-research; cat "$S/jobs" 2>/dev/null; exit 0 ;;
+  *" stop "*) if [ -e "$S/fail-stop-$sql" ]; then echo "stub: cannot stop $sql" >&2; exit 1; fi
+    case "$sql" in breeding-research) rm -f "$S/app-running" ;; job-*) rm -f "$S/$sql-running" ;; *) exit 9 ;; esac ;;
+  *" start job-"*) touch "$S/$sql-running" ;;
   "inspect -f"*) echo "POSTGRES_PASSWORD=stub" ;;
   *"config --images") echo "postgres:stub" ;;
   "image inspect"*) ;;
@@ -55,7 +63,6 @@ case "$*" in
   "rm -f -v"*) rm -rf "$S/throwaway" ;;
   *" up -d"*) touch "$S/running"; mkdir -p "$S/live/breeding_research"; : > "$STUB_PGDATA/PG_VERSION"
     case "$*" in *" postgres") ;; *) touch "$S/app-running" ;; esac ;;
-  *" stop breeding-research") rm -f "$S/app-running" ;;
   *" start breeding-research") touch "$S/app-running" ;;
   *pg_isready*) ;;
   *" pg_dump "*)
@@ -228,6 +235,39 @@ rm "$S/fail-restore-dsf"
 if RO=none br dbrestore dsf && [ "$(grep -c . "$S/live/dsf/dogs")" = 2 ] && has "$OUT" "no breeding_research_ro role" && has "$OUT" "scripts/dsf_db.py --apply"; then
   ok "dbrestore dsf creates the missing database and names dsf's own rights step"
 else bad "dbrestore dsf creates the missing database" "$OUT"; fi
+
+# 9b. dbrestore stops the app and the running job-* services before it writes, and starts again
+# exactly those. STEPS: the stops, the restore and the starts, in the order they ran.
+steps() { STEPS="$(sed -nE 's/^docker compose -f compose.yml (stop|start) (.*)$/\1 \2/p; s/^.* pg_restore -U .*$/restore/p' <<< "$LOG" | tr '\n' ',')"; }
+restored() { [ "$(tr '\n' ' ' < "$S/live/dsf/dogs")" = "1 2 " ]; }
+fresh; br backup; rows dsf dogs 9
+if FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "stop breeding-research,restore,start breeding-research," ] && restored; then
+  ok "dbrestore with no job service: only the app is stopped and started again"
+else bad "dbrestore with no job service: ${STEPS:-}" "$OUT"; fi
+fresh; br backup; rm "$S/app-running"; rows dsf dogs 9
+if FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "restore," ] && restored && [ ! -e "$S/app-running" ]; then
+  ok "dbrestore with nothing running starts nothing"
+else bad "dbrestore with nothing running: ${STEPS:-}" "$OUT"; fi
+# Two jobs, job-b running and job-a not.
+with_jobs() { fresh; printf 'job-a\njob-b\n' > "$S/jobs"; touch "$S/job-b-running"; br backup; rows dsf dogs 9; }
+as_before() { [ -e "$S/app-running" ] && [ -e "$S/job-b-running" ] && [ ! -e "$S/job-a-running" ]; }
+with_jobs
+if FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "stop breeding-research,stop job-b,restore,start breeding-research,start job-b," ] && restored && as_before; then
+  ok "dbrestore stops the running job before it writes and starts it again; the stopped one stays stopped"
+else bad "dbrestore with a running and a stopped job: ${STEPS:-}" "$OUT"; fi
+with_jobs; touch "$S/fail-restore-dsf"
+if ! FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "stop breeding-research,stop job-b,restore,start breeding-research,start job-b," ] && as_before; then
+  ok "a failed restore: exit 1, the app and the running job are started again, only those"
+else bad "a failed restore starts the job again: ${STEPS:-}" "$OUT"; fi
+with_jobs; touch "$S/fail-services"
+if ! FORCE=1 br dbrestore dsf && steps && [ -z "$STEPS" ] && has "$OUT" "could not read the services" && as_before && [ "$(cat "$S/live/dsf/dogs")" = 9 ]; then
+  ok "an unreadable service list: refused, nothing stopped or changed"
+else bad "an unreadable service list: ${STEPS:-}" "$OUT"; fi
+with_jobs; touch "$S/fail-stop-job-b"
+if ! FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "stop breeding-research,stop job-b,start breeding-research," ] && has "$OUT" "could not stop job-b" \
+    && as_before && [ "$(cat "$S/live/dsf/dogs")" = 9 ]; then
+  ok "a job that does not stop: exit 1, the app is started again, nothing restored"
+else bad "a job that does not stop: ${STEPS:-}" "$OUT"; fi
 
 # 10. A restored host: both are loaded before the app starts.
 lost_host() { fresh; br backup; rm -rf "$S" "$APP"; mkdir -p "$S" "$APP/pg-data"; cp -R "$MIRROR/pgdump" "$DUMPS"; }
