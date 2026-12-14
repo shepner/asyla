@@ -212,6 +212,7 @@ user's, 0700), in the nightly mirror.
 
 | Job | What | When (America/Chicago) |
 | --- | --- | --- |
+| `akc_fastcat` | AKC's public Fast CAT rankings of the breed: lifetime, this year, and from January to April last year too; 2 or 3 requests, loaded into `dsf` | the 20th, 10:00 |
 
 - `breeding-research.sh jobs`: each job's state, last and next run. Its output is in `job.log`.
 - A job that meets a block, an error or anything unexpected stops and is **not** started again, on any
@@ -220,6 +221,9 @@ user's, 0700), in the nightly mirror.
   operator decided.
 - To stop a job for good, or for now: `docker compose stop job-NAME` lasts until the next `up`
   (the weekly `refresh`); to keep it off, remove its service from `compose.yml`.
+- `akc_fastcat` loads `dsf` itself, all lists or none, and makes a new year's table (`akc_fastcat_dsf_<year>`) when AKC
+  first ranks dogs for it. After a stop the page AKC sent is in `jobs/akc_fastcat/pulls/<UTC time>/<year>/`; do not ask AKC
+  again to find out. The rest is in the breeding-research repo's `AGENTS.md` (AKC Fast CAT, monthly on d03).
 - `breeding-research.sh jobs run NAME` starts it now, once; the schedule stays.
 - A weekly `refresh` or a reboot interrupts a job; it goes on where it was.
 
