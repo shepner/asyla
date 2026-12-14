@@ -341,6 +341,7 @@ user's, 0700), in the nightly mirror.
 | --- | --- | --- |
 | `akc_fastcat` | AKC's public Fast CAT rankings of the breed: lifetime, this year, and from January to April last year too; 2 or 3 requests, loaded into `dsf` | the 20th, 10:00 |
 | `ofa_reminder` | one Vikunja task from the 1st of a month until OFA's list is uploaded on the app's page `/ofa`; asks only `dsf`, never OFA | every day, 09:10 |
+| `rasdata` | rasdata.nu: looks for new Swedish Kennel Club data, reads what changed into `jobs/rasdata/harvests/` | the 5th, 12:00 |
 
 - `breeding-research.sh jobs`: each job's state, last and next run. Its output is in `job.log`.
 - A job that meets a block, an error or anything unexpected stops and is **not** started again, on any
@@ -354,6 +355,8 @@ user's, 0700), in the nightly mirror.
   again to find out. The rest is in the breeding-research repo's `AGENTS.md` (AKC Fast CAT, monthly on d03).
 - `ofa_reminder` uses the OFA page's login (above), so it needs that. A test task for an hour:
   `docker exec -e JOB_DIR=/data/jobs/ofa_reminder breeding-research-ofa_reminder python scripts/ofa_reminder.py --test`.
+- What `rasdata` read is loaded into the `dsf` database after the operator's yes:
+  `docker exec breeding-research-rasdata sh -c 'JOB_DIR=/data/jobs/rasdata python scripts/rasdata_monthly.py load'`.
 - `breeding-research.sh jobs run NAME` starts it now, once; the schedule stays.
 - A weekly `refresh` or a reboot interrupts a job; it goes on where it was.
 

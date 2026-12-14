@@ -307,3 +307,31 @@ services:
     mem_limit: 256m
     networks:
       - breeding_research_net
+
+  job-rasdata:
+    image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
+    container_name: breeding-research-rasdata
+    command: ["python", "scripts/job_runner.py", "rasdata"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import os, time; assert time.time() - os.path.getmtime("/data/jobs/rasdata/status.json") < 600']
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    user: "${DOCKER_UID:-1003}:${DOCKER_GID:-1000}"
+    environment:
+      - TZ=${LOCAL_TZ:-America/Chicago}
+      - JOBS_DIR=/data/jobs
+      # Name only: breeding-research.sh sets it. The job names its database (dsf) itself.
+      - DSF_DATABASE_URL
+    volumes:
+      - ${DOCKER_DL:-/mnt/docker}/breeding-research/jobs:/data/jobs:rw
+    cpus: 1
+    mem_limit: 2g   # a load of the whole site takes about 1.1 GB (estimate), a monthly one much less
+    networks:
+      - breeding_research_net
