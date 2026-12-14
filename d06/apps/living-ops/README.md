@@ -277,9 +277,9 @@ hours old) to `harness.json`, which nginx serves behind the same session as `dat
 are `LIVING_OPS_HARNESS` and `GRAFANA_LOKI_UID` in `compose.yml`, and no credential is new.
 
 - **What it shows** is what Staff writes: at theOrg staff's main on 2026-12-14 only the `qa` role
-  records, in its mode `events` (steps, times and sizes; every text reads "not recorded"). That mode alone keeps the text
-  out: the collector passes on whatever Staff records. If theOrg sets Staff to `full`, redacted prompts
-  and replies show to everyone who can sign in here, with no change by asyla.
+  records, in its mode `events` (steps, times and sizes; every text reads "not recorded"). That
+  mode alone keeps the text out: the collector passes on whatever Staff records. If theOrg sets Staff to
+  `full`, redacted prompts and replies show to everyone who can sign in here, with no change by asyla.
 - **What the collector could read** is more: any Grafana Viewer may query a whole datasource, so this
   identity can read every log in d06's Loki. Only the query fixed in its code
   (`collector/harness_source.py`, `QUERY`) keeps it to Staff's harness lines. The image pinned here is
@@ -324,10 +324,8 @@ web serves behind sign-in). `verify` never uses it.
 
 ## Not yet true
 
-- `c6e73e2` is not deployed: d06 runs `f4a3654` (2026-12-14). Its deploy is asyla #2238, steps 3 and 4
-  above.
-- That the collector can read Staff's log lines is not shown live yet. Grafana did answer its identity
-  for `loki-reporting` (200 for the list of label names, 2026-12-14, asyla #2238); the log query itself
-  is shown by the check in Live Staff harness.
+- `c6e73e2` runs on d06 since 2026-12-14 03:30Z (asyla #2238), and its harness feed read two real `qa`
+  turns from Loki. Both were recorded before the deploy: a new turn appearing while the page is open has
+  not been watched.
 - A non-member's 403 is not measured live: the operator has no Keycloak account outside
   `ops-viewer` (asyla #1948).
