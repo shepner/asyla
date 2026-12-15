@@ -64,6 +64,35 @@ says it has no connection. Dumps carry no roles or grants (`--no-acl`), so after
 run the script again: it makes the role, its rights and its password, and is safe to repeat.
 Offline test: `scripts/tests/test_breeding_research_ofa_login_sh.sh`.
 
+### The dog-info backend
+
+Service `intake-backend` (container `breeding-research-intake-backend`, port 8090, no host port) runs
+the breeding-research repo's query backend (`app/intake_backend.py`, plan `docs/intake-d03.md`; asyla
+#2263) from the app's image. It is LAN only. internal-access's Caddy serves it as
+`dsf-intake-backend.asyla.org` to ws02 (10.0.0.150) only, where the dog-info page runs for now (option A;
+theOrg #2264). Nothing about it is in external-access.
+
+- It reaches `dsf` through a login of its own, `breeding_research_intake`. That login adds capture rows
+  (`intake_sessions`, `intake_messages`, `intake_files`) and reads the AKC lookup columns. It changes or
+  deletes nothing, and has no rights on `inbox`.
+- The repo's `scripts/dsf_intake_login.py --apply` makes the login and sets its password,
+  `BREEDING_RESEARCH_INTAKE_PASSWORD` (OpenBao).
+- Callers send `BREEDING_RESEARCH_INTAKE_BACKEND_KEY` (OpenBao, at least 24 characters) as a bearer key.
+  The container gets it as `INTAKE_BACKEND_KEY`.
+- A deploy sends both (`start_env_optional`). A run without them keeps what the backend's container
+  has, so the weekly refresh and a rollback need no OpenBao. Without either, the backend starts and
+  answers 503 to everything but `/healthz`.
+- After a rebuild or a `dbrestore`, run `dsf_intake_login.py --apply` again: dumps carry no roles or
+  grants. `dbrestore` stops this service too, since it writes to `dsf`.
+- The captures are personal data. Never `docker inspect` this container, and never list it with
+  `--no-trunc`: both show its environment.
+
+Check from d03's Caddy container:
+- `GET http://breeding-research-intake-backend:8090/healthz` answers `{"status": "ok"}`.
+- `POST /v1/lookup` without a key answers 401. A 503 means the key is not set.
+
+Offline test: `scripts/tests/test_breeding_research_intake_login_sh.sh`.
+
 ### Backup, restore, restore test
 
 The server holds two databases: `breeding_research` and `dsf` (Danish-Swedish Farmdog, made and

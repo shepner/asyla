@@ -78,6 +78,39 @@ services:
     networks:
       - breeding_research_net
 
+  # The dog-info page's query backend (the breeding-research repo's app/intake_backend.py and
+  # docs/intake-d03.md; asyla #2263): AKC lookups and the page's captures in dsf, through its own login
+  # breeding_research_intake. LAN only: no host port; internal-access's Caddy reaches it as
+  # breeding-research-intake-backend:8090 (dsf-intake-backend.asyla.org, ws02 only), and nothing is in
+  # external-access. Same image as the app; its CMD is uvicorn, on the image's PATH.
+  intake-backend:
+    image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
+    container_name: breeding-research-intake-backend
+    command: ["uvicorn", "app.intake_backend:app", "--host", "0.0.0.0", "--port", "8090"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # /healthz needs no key and no database.
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8090/healthz", timeout=4)']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    user: "65534:65534"
+    environment:
+      - TZ=${LOCAL_TZ:-America/Chicago}
+      # Names only: breeding-research.sh sets both (intake_login); never printed. Do not `docker inspect`
+      # this container or list it with --no-trunc: that shows them.
+      - DSF_INTAKE_DATABASE_URL
+      - INTAKE_BACKEND_KEY
+    cpus: 1
+    # A capture body can be 110 MB (the backend's MAX_CAPTURE_BODY), held in memory and base64-decoded.
+    mem_limit: 1g
+    networks:
+      - breeding_research_net
+
   # The scheduled jobs of the breeding-research repo (its scripts/job_runner.py: what each does and when),
   # one service each, named job-<name>, from the app's image. One waits most of the month and starts its job
   # itself, so a job cannot run twice and goes on after a restart. `breeding-research.sh jobs` shows them.

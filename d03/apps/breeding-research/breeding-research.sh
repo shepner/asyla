@@ -174,6 +174,7 @@ pg_password() {
   DSF_DATABASE_URL="$DATABASE_URL"   # the jobs': the same server; they name their database
   export BREEDING_RESEARCH_PG_PASSWORD POSTGRES_PASSWORD DATABASE_URL DSF_DATABASE_URL
   ofa_login
+  intake_login
 }
 
 # The web app's OFA page has a login of its own in the dsf database (role breeding_research_ofa: reads
@@ -205,6 +206,66 @@ ofa_login() {
   fi
   DSF_OFA_DATABASE_URL="$v"
   export DSF_OFA_DATABASE_URL
+}
+
+# service_env SERVICE NAME: NAME's value in SERVICE's container, running or stopped (empty if none).
+# Only that one variable is read, and it is never printed.
+service_env() {
+  local id v=""
+  id="$(run_compose ps -aq "$1" 2>/dev/null </dev/null)" || id=""
+  id="${id%%$'\n'*}"
+  if [ -n "$id" ]; then
+    v="$(docker inspect -f "{{range .Config.Env}}{{if eq (index (split . \"=\") 0) \"$2\"}}{{.}}{{end}}{{end}}" "$id" 2>/dev/null </dev/null)" || v=""
+    v="${v#"$2"=}"
+  fi
+  printf '%s' "$v"
+}
+
+# The dog-info query backend (service intake-backend: the breeding-research repo's app/intake_backend.py,
+# LAN only; asyla #2263) has a login of its own in dsf (role breeding_research_intake: adds capture rows,
+# reads the AKC lookup columns, changes and deletes nothing; made by the repo's scripts/dsf_intake_login.py)
+# and a bearer key the page sends (INTAKE_BACKEND_KEY, at least 24 characters). Their sources are
+# BREEDING_RESEARCH_INTAKE_PASSWORD and BREEDING_RESEARCH_INTAKE_BACKEND_KEY, from a deploy (d03/host.toml
+# start_env_optional), else what the backend's container has, running or stopped, as in ofa_login.
+# Optional: with neither, or a value it cannot use, that variable is empty, everything starts, with a
+# [WARN], and the backend answers 503 to all but /healthz. Never printed.
+intake_login() {
+  local url="" key=""
+  if [ -n "${BREEDING_RESEARCH_INTAKE_PASSWORD:-}" ]; then
+    case "$BREEDING_RESEARCH_INTAKE_PASSWORD" in
+      *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
+        echo "[WARN] BREEDING_RESEARCH_INTAKE_PASSWORD has a character outside A-Za-z0-9._~-; not used" >&2 ;;
+      *) url="postgresql://breeding_research_intake:$BREEDING_RESEARCH_INTAKE_PASSWORD@$PG_CONTAINER:5432/dsf" ;;
+    esac
+  elif [ -n "${DSF_INTAKE_DATABASE_URL:-}" ]; then
+    url="$DSF_INTAKE_DATABASE_URL"  # read earlier in this run: restart comes here again after `down`
+  else
+    url="$(service_env intake-backend DSF_INTAKE_DATABASE_URL)"
+  fi
+  if [ -n "${BREEDING_RESEARCH_INTAKE_BACKEND_KEY:-}" ]; then
+    case "$BREEDING_RESEARCH_INTAKE_BACKEND_KEY" in
+      *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
+        echo "[WARN] BREEDING_RESEARCH_INTAKE_BACKEND_KEY has a character outside A-Za-z0-9._~-; not used" >&2 ;;
+      *) if [ "${#BREEDING_RESEARCH_INTAKE_BACKEND_KEY}" -ge 24 ]; then
+           key="$BREEDING_RESEARCH_INTAKE_BACKEND_KEY"
+         else
+           echo "[WARN] BREEDING_RESEARCH_INTAKE_BACKEND_KEY is shorter than 24 characters; not used" >&2
+         fi ;;
+    esac
+  elif [ -n "${INTAKE_BACKEND_KEY:-}" ]; then
+    key="$INTAKE_BACKEND_KEY"  # read earlier in this run
+  else
+    key="$(service_env intake-backend INTAKE_BACKEND_KEY)"
+  fi
+  if [ -z "$url" ]; then
+    echo "[WARN] BREEDING_RESEARCH_INTAKE_PASSWORD is not set and the intake backend's container has no login to keep: the backend gets no database" >&2
+  fi
+  if [ -z "$key" ]; then
+    echo "[WARN] BREEDING_RESEARCH_INTAKE_BACKEND_KEY is not set and the intake backend's container has no key to keep: the backend answers 503" >&2
+  fi
+  DSF_INTAKE_DATABASE_URL="$url"
+  INTAKE_BACKEND_KEY="$key"
+  export DSF_INTAKE_DATABASE_URL INTAKE_BACKEND_KEY
 }
 
 pg_running() {
@@ -369,7 +430,7 @@ start_services() {
 # is created (and dropped again if its restore fails).
 # Refused while the database has a user table, unless RESTORE_FORCE=1, which replaces them (--clean
 # --if-exists; the NAS snapshots keep older dumps). What writes to the databases is stopped meanwhile:
-# the app and every job-* service of compose.yml. Those that were running are started again, and only
+# the app, the intake backend and every job-* service of compose.yml. Those that were running are started again, and only
 # those, also when the restore fails. Refused when compose's service list cannot be read (a job could
 # be writing); when one does not stop, those already stopped are started again and nothing is restored.
 # A job service with a compose profile is not in that list: give a job-* service none.
@@ -414,7 +475,7 @@ do_dbrestore() {
     return 1
   fi
   while IFS= read -r svc; do
-    case "$svc" in breeding-research | job-*) ;; *) continue ;; esac
+    case "$svc" in breeding-research | intake-backend | job-*) ;; *) continue ;; esac
     [ -n "$(run_compose ps -q --status running "$svc" 2>/dev/null </dev/null)" ] || continue
     if ! run_compose stop "$svc" </dev/null; then
       echo "[ERROR] dbrestore: could not stop $svc; nothing restored" >&2
