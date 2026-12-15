@@ -621,7 +621,7 @@ job and the last job's four addresses and relabelling.
 | --- | --- | --- |
 | `workload-identity-issuer` | `d05.asyla.org:9987` | `OTHER_STACK_JOBS`: there, health not judged |
 | `workload-identity-server` | `d05.asyla.org:9988` | the same |
-| `workload-identity-agent` | `d05.asyla.org:9989`, `d06.asyla.org:9989` | the same, both and no other |
+| `workload-identity-agent` | `d05.asyla.org:9989`, `d06.asyla.org:9989`, `d03.asyla.org:9989` | the same, all three and no other |
 | `workload-identity-endpoints` | `blackbox-exporter`, for four addresses at `https://spiffe.asyla.org` | `STACK_JOBS`: up |
 
 - The first three are another stack's, so they do not fail a deploy here, nor a replica's (the ports

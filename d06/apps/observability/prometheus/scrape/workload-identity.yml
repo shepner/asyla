@@ -30,6 +30,9 @@ scrape_configs:
         labels: {host: d05}
       - targets: [d06.asyla.org:9989]
         labels: {host: d06}
+      # asyla #2272: d03's agent, enrolled 2026-12-15.
+      - targets: [d03.asyla.org:9989]
+        labels: {host: d03}
 
   # What OpenBao, the agents and the hosts ask for through d05's Caddy, at the address they use, with
   # its certificate verified and the body read, by this stack's blackbox-exporter. All four: each has

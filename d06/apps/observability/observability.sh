@@ -187,12 +187,13 @@ STACK_JOBS="prometheus:prometheus alert-relay:alert-relay alertmanager:alertmana
 #   needs communications and internal-access, which d06's build starts after this stack
 #   (host.toml), and a replica has neither (ChatApiUnavailable).
 # - the three workload-identity jobs of prometheus/scrape/workload-identity.yml (asyla #1745), the
-#   same instances as there (test_d06_deploy_role.py checks): d05's services and the agents on d05
-#   and d06, whose ports admit only d06, so a replica reads them down
+#   same instances as there (test_d06_deploy_role.py checks): d05's services and the agents on d05,
+#   d06 and d03 (asyla #2272), whose ports admit only d06, so a replica reads them down
 #   (WorkloadIdentityIssuerDown, SpireServerDown, SpireAgentDown).
 OTHER_STACK_JOBS="chat-api:theorg.asyla.org:443
   workload-identity-issuer:d05.asyla.org:9987 workload-identity-server:d05.asyla.org:9988
-  workload-identity-agent:d05.asyla.org:9989 workload-identity-agent:d06.asyla.org:9989"
+  workload-identity-agent:d05.asyla.org:9989 workload-identity-agent:d06.asyla.org:9989
+  workload-identity-agent:d03.asyla.org:9989"
 # A rule group from theOrg's alerts/theorg/ (MONITOR_THEORG), which theOrg's deploy.yml also
 # requires at 04f31709: loaded from /etc/prometheus/alerts-enabled/ (check_theorg_rules).
 THEORG_RULE_GROUP="chat-api"

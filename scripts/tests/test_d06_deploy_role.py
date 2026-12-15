@@ -2584,7 +2584,7 @@ def stack_targets_cases() -> list[bool]:
         out.append(check(f"targets: {name}", got[0] == code and all(n in got[1] for n in needles), repr(got)))
 
     case("every listed target there passes, the other stacks' down", run(mine + others), 0,
-         f"{agent} has a target at {d05} and {d06} (another stack, health not judged)",
+         f"{agent} has a target at {d05} and {d06} and d03.asyla.org:9989 (another stack, health not judged)",
          "chat-api has a target at theorg.asyla.org:443 (")
     case("one of the agent's two instances missing fails, naming it", run(mine + without), 1,
          f"{agent}: no target at {d06}")
