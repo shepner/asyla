@@ -104,9 +104,20 @@ and its name is a Pi-hole CNAME only. Nothing about it is in external-access.
 
 - No secret of any kind: no secret in its environment, no env file, no stdin. Its settings
   (`INTAKE_BACKEND_URL`, `INTAKE_PUBLIC_URL`, `INTAKE_MODEL`) are plain names and addresses.
-- It has no backend key until SPIRE runs on d03 (asyla #2272), when it reads the key from OpenBao by its
-  SPIFFE identity. Until then saving is disabled: the pages load and ask, and the first capture answers
-  that nothing could be saved. `/healthz` says `"saving": "no backend key yet"`.
+- Its backend key comes from OpenBao by its SPIFFE identity (asyla #2272; the repo's
+  `app/intake_spiffe.py`, `docs/intake-d03.md` "Secrets by SPIFFE"). With `INTAKE_SECRETS=spiffe` it asks
+  d03's SPIRE agent for its identity through the external volume `workload-identity-agent-socket`
+  (mounted read-only at `/run/spire/agent/public`; workload-identity-agent creates it), logs in to OpenBao
+  as role `spiffe-breeding-research-intake-page`, reads
+  `secret/hubs/asyla/own/breeding-research-intake-backend-key` (field `value`), holds it in memory and
+  revokes its token. It retries until it has the key, and reads it again at each start.
+- No secret in compose: the client's defaults name the socket, OpenBao, the mount, the role and the KV
+  path, so compose sets only `INTAKE_SECRETS=spiffe`.
+- `/healthz` `saving` shows the stage: `waiting for workload identity`, `waiting for OpenBao login`,
+  `waiting for the backend key in OpenBao`, then `ready`. Until `ready`, the pages load and ask, and the
+  first capture answers that nothing could be saved.
+- The image is not pinned by digest (`BREEDING_RESEARCH_IMAGE`, as the other services), so SPIRE matches
+  the container on its compose labels, not its image (an operator choice on #2272).
 - No model yet (`INTAKE_MODEL_URL` unset until theOrg's broker is live): the chat asks fixed questions.
 - It writes to no database itself, so `dbrestore` does not stop it; while the backend is stopped the
   page still loads and a capture fails as above.

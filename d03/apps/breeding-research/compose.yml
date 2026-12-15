@@ -15,6 +15,13 @@ networks:
     name: breeding_research_net
     driver: bridge
 
+volumes:
+  # workload-identity-agent's (the SPIRE agent's) socket volume, for intake-page (asyla #2272); that stack
+  # creates it, and d03/host.toml deploys it before this app. Never made here: an empty one would give the
+  # page no identity and hide that the agent is missing. Absent, compose refuses to start.
+  workload-identity-agent-socket:
+    external: true
+
 services:
   postgres:
     # Pinned by digest, as d05's keycloak-db and d06's comms-postgres: the multi-arch index of
@@ -114,8 +121,10 @@ services:
   # The dog-info page (the breeding-research repo's app/intake.py, app/intake_chat.py; docs/intake-d03.md,
   # option B; asyla #2263). LAN only: no host port; internal-access's Caddy reaches it as
   # breeding-research-intake-page:8081 (dsf-intake.asyla.org), and nothing is in external-access.
-  # No secret here, of any kind. Until asyla #2272 (SPIRE on d03) it has no backend key: it answers and asks,
-  # and says saving is unavailable. Then it reads the key from OpenBao by its SPIFFE identity.
+  # No secret here, of any kind. It reads the backend key from OpenBao by its SPIFFE identity, which d03's
+  # SPIRE agent gives it through the socket volume below (asyla #2272; the repo's app/intake_spiffe.py and
+  # docs/intake-d03.md "Secrets by SPIFFE"). Until it holds the key it answers and asks, and says saving is
+  # unavailable. The image is not pinned: SPIRE matches it on compose labels (an operator choice on #2272).
   # It writes to no database itself, so dbrestore does not stop it.
   intake-page:
     image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
@@ -139,6 +148,13 @@ services:
       - INTAKE_PUBLIC_URL=https://dsf-intake.asyla.org
       - INTAKE_MODEL=gemma4-26b-mtp:q4km
       # INTAKE_MODEL_URL stays unset until theOrg's broker is live: fixed questions, no model.
+      # Secrets by SPIFFE (app/intake_spiffe.py). Its defaults name the socket, OpenBao, the mount, the
+      # role and the key's KV path, so none is set here.
+      - INTAKE_SECRETS=spiffe
+    volumes:
+      # The SPIRE agent's Workload API socket: the directory, not the socket (the agent replaces api.sock
+      # when it starts), read-only. The volume belongs to workload-identity-agent (external, below).
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
     cpus: 1
     # A message with files can be 80 MB (the page's MAX_BODY), read before it goes to the backend.
     mem_limit: 512m
