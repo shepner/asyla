@@ -1,0 +1,14 @@
+# The rules for workload-identity's metrics ports, put in before each start of Docker. A template: lib.sh
+# fills in @ALLOW@ and installs it at `up`. No RemainAfterExit, so that a restart of Docker runs it again.
+# If it fails, Docker starts all the same (Wants=): `verify` and `systemctl --failed` show it.
+[Unit]
+Description=workload-identity: firewall for the metrics ports 9987-9989
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/workload-identity-metrics-firewall apply @ALLOW@
+TimeoutStartSec=60
+
+[Install]
+WantedBy=docker.service

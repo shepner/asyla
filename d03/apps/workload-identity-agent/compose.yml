@@ -1,0 +1,77 @@
+# The SPIRE agent, on every host with a virtual TPM (d05 and d06): the example asyla's
+# <host>/apps/workload-identity-agent/compose.yml is written from. No secret: the host proves itself
+# with a key that its TPM will not give up.
+#
+# WORKLOAD_IDENTITY_ROOT holds:
+#   spire/agent.conf   from this repo
+#   devid/             devid.crt, devid.pub, devid.priv, written by `hostid host`; devid.priv is
+#                      encrypted to this host's TPM
+#
+# The variables are in host-certificate.env, for this file and for host-certificate.sh:
+#   docker compose --env-file host-certificate.env -f compose.yml up -d
+# A deploy holds the lock that host-certificate.sh describes.
+#
+# A holder of an identity mounts the volume workload-identity-agent-socket read-only, and nothing else.
+name: workload-identity-agent
+
+services:
+  spire-agent:
+    image: ghcr.io/spiffe/spire-agent:1.15.5@sha256:3652c732b0f0d36f4dd78394230a1b1cd0ddcc29548a46c67a996b1a78c14481
+    command: ["-config", "/etc/spire/agent.conf"]
+    ports:
+      - "${WORKLOAD_IDENTITY_METRICS_ADDRESS:-127.0.0.1}:9989:9988"   # metrics: DEPLOY.md, Ports
+    # It finds out which container is calling from the caller's process id, so it has to see them.
+    pid: host
+    devices:
+      - /dev/tpmrm0:/dev/tpmrm0
+    volumes:
+      - ${WORKLOAD_IDENTITY_ROOT:?}/spire/agent.conf:/etc/spire/agent.conf:ro
+      # The directory, not the files: they are replaced by rename.
+      - ${WORKLOAD_IDENTITY_ROOT:?}/devid:/etc/spire/devid:ro
+      # Read-only protects the socket file, not the API: this container can do anything Docker can.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - agent-data:/var/lib/spire/agent
+      - agent-socket:/run/spire/agent/public
+    healthcheck:
+      # Healthy only once the host has attested and the Workload API answers.
+      test: ["CMD", "/opt/spire/bin/spire-agent", "healthcheck", "-socketPath", "/run/spire/agent/public/api.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+    read_only: true
+    cap_drop: [ALL]
+    # /dev/tpmrm0 belongs to the user tss where Debian's TPM packages are installed, and then root
+    # without this capability may not open it.
+    cap_add: [DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 256m
+    restart: unless-stopped
+
+  # Not part of `up`: host-certificate.sh runs it (`docker compose run --rm`) when the certificate is due.
+  # `docker compose pull` leaves it out unless it is asked for: `--profile host-certificate`.
+  host-certificate:
+    profiles: [host-certificate]
+    image: ${HOSTID_IMAGE:?}
+    command: ["host", "-name", "${WORKLOAD_IDENTITY_HOST:?}", "-url", "https://spiffe.asyla.org/host-certificates"]
+    devices:
+      - /dev/tpmrm0:/dev/tpmrm0
+    volumes:
+      - ${WORKLOAD_IDENTITY_ROOT:?}/devid:/devid
+      # The image holds one program and no CA certificates.
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    read_only: true
+    cap_drop: [ALL]
+    # As for the agent, and to write to devid/, which belongs to the user docker.
+    cap_add: [DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 128m
+    restart: "no"
+
+volumes:
+  agent-data:
+  agent-socket:
+    name: workload-identity-agent-socket

@@ -29,14 +29,14 @@ fail() { echo "[ERROR] $*" >&2; exit 1; }
 
 # --- where this runs -----------------------------------------------------------------------------
 
-# production: d05 or d06 itself. rehearsal: test01, asked for by WORKLOAD_IDENTITY_REHEARSAL=test01; on
+# production: d03, d05 or d06 itself. rehearsal: test01, asked for by WORKLOAD_IDENTITY_REHEARSAL=test01; on
 # any other machine that name does nothing. replica: everything else, where nothing starts.
 # shellcheck disable=SC2034   # the scripts read it
 MODE=replica
 PROMETHEUS=10.0.0.65   # d06
 EK_CERTIFICATES=2      # vmh01's and vmh02's
 case "$(hostname -s)" in
-  d05 | d06)
+  d03 | d05 | d06)
     if [ "$(hostname -s)" = "$HOST" ]; then MODE=production; fi ;;
   test01)
     if [ "${WORKLOAD_IDENTITY_REHEARSAL:-}" = test01 ]; then

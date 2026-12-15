@@ -77,6 +77,7 @@ tags
 # Exception: workload-identity's Docker credential helper (as ticketing's; it holds no value)
 !/d05/apps/workload-identity-agent/docker-credential-workload-identity-env
 !/d06/apps/workload-identity-agent/docker-credential-workload-identity-env
+!/d03/apps/workload-identity-agent/docker-credential-workload-identity-env
 *password*
 *.key
 *.pem

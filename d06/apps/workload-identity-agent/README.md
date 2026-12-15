@@ -1,11 +1,11 @@
-# workload-identity-agent (d05, d06)
+# workload-identity-agent (d03, d05, d06)
 
 The host's side of theOrg's SPIRE: an agent that gives containers on this host an identity, and the host's own
 certificate, whose key stays in the VM's virtual TPM. The server's side is on d05:
 [`d05/apps/workload-identity`](../../../d05/apps/workload-identity/README.md). asyla ticket #1745.
 
-This directory is the same on d05 and d06 (this file too), but for the host's name and address in
-`host-certificate.conf`. `scripts/tests/test_workload_identity_files.sh` checks that. Change one, copy it to the other.
+This directory is the same on d03, d05 and d06 (this file too), but for the host's name and address in
+`host-certificate.conf`. `scripts/tests/test_workload_identity_files.sh` checks that. Change one, copy it to the others.
 
 | What | From |
 | --- | --- |
@@ -100,7 +100,7 @@ The build runs `up`. It does not enrol, and it does not install the timer.
 
 The same steps, from 3, are for a VM that was only given a new TPM.
 
-**No vzdump of VM 105 (d05) or VM 106 (d06), no clone, and no snapshot rollback.** A copy of the TPM's volume is a copy of the host, and a
+**No vzdump of VM 113 (d03), VM 105 (d05) or VM 106 (d06), no clone, and no snapshot rollback.** A copy of the TPM's volume is a copy of the host, and a
 rollback looks like one: the issuer raises `HostTPMCopied` and refuses the host. Read DEPLOY.md, "A copy alert",
 before you roll one back, not after.
 
@@ -108,7 +108,7 @@ before you roll one back, not after.
 
 `spire-agent` publishes 9989 on the host's LAN address: metrics, with no password and no TLS. They hold no secret.
 `up` installs the firewall first (`workload-identity-metrics-firewall.service`, before Docker at each boot) and starts
-nothing without it. It covers 9987 to 9989 on both hosts. On d05 only d06 (10.0.0.65, Prometheus) may come in. On d06 nobody from outside may, and its
+nothing without it. It covers 9987 to 9989 on every host. On d03 and d05 only d06 (10.0.0.65, Prometheus) may come in. On d06 nobody from outside may, and its
 own containers may. If the unit fails at a boot, Docker and the agent start all the same: `verify` says so, and
 `systemctl --failed`.
 
@@ -122,7 +122,7 @@ own containers may. If the unit fails at a boot, Docker and the agent start all 
 ## A new pin
 
 **`HOSTID_IMAGE`.** theOrg's release prints the line. d04's registry has to keep that tag (`gitea.sh verify` on d04 shows the
-pattern). Change the line in both hosts' `host-certificate.conf`, in one commit.
+pattern). Change the line in every host's `host-certificate.conf`, in one commit.
 
 The hosts keep no registry login, so only `up`, with the pull token, can fetch the new image. Until that has worked the timer
 goes on with the old pin from `host-certificate.env`, also after the updater (02:30 each night) has brought the new line. So there is
@@ -131,6 +131,7 @@ no hurry; `verify` says `run up` meanwhile. Once the files are on the host (`~/u
 ```bash
 cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d05 build --apply --only apps --app workload-identity --app workload-identity-agent
 cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d06 build --apply --only apps --app workload-identity-agent
+cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d03 build --apply --only apps --app workload-identity-agent
 ```
 
 A restart of the issuer drops the waiting requests. The hosts ask again within 5 minutes. To go back, put the old line back and do the same.

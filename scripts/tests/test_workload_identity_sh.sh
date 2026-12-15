@@ -205,7 +205,7 @@ certificate() { mkdir -p "$T/root/devid"; cp "$B/other.pem" "$T/root/devid/devid
 old() { echo "running 2020-01-02T03:04:05.123456789Z healthy" >"$T/c/$1"; }
 
 # --- refusals, and nothing has started or is installed -------------------------------------------------
-for app in "$S d05 $PULL_S" "$A d05 $PULL_A" "$A d06 $PULL_A"; do
+for app in "$S d05 $PULL_S" "$A d05 $PULL_A" "$A d06 $PULL_A" "$A d03 $PULL_A"; do
   read -r s h token <<<"$app"
   host "$h"; certificate; rm "$T/tpm"; run "$s" up "$token"
   [ $? = 1 ] && says "no virtual TPM" && untouched; verdict $? "$h $s: no TPM: refuses and has done nothing"
@@ -352,6 +352,11 @@ host d06; run $A up "$PULL_A"
 [ $? = 0 ] && says "no certificate yet" && nothing_started && no_timer; verdict $? "agent: without a certificate up starts no agent and no timer, 0"
 [ "$(cat "$T/chains/WI-METRICS")" = "$(printf -- '-A WI-METRICS %s\n' "-i br-+ -j RETURN" "-i docker0 -j RETURN" "-j DROP")" ]
 verdict $? "d06: the firewall lets in its own containers only"
+host d03; run $A up "$PULL_A"
+[ $? = 0 ] && says "no certificate yet" && nothing_started && no_timer &&
+  [ "$(cat "$T/chains/WI-METRICS")" = "$(printf '%s\n' "-A WI-METRICS -s 10.0.0.65/32 -j RETURN" "-A WI-METRICS -j DROP")" ]
+verdict $? "d03: up is production there (asyla #2272), and its firewall lets in d06 only"
+host d06; run $A up "$PULL_A"
 run $A verify; [ $? = 0 ] && says "not enrolled"; verdict $? "agent: verify says not enrolled, and 0"
 certificate; : >"$LOG"; run $A up
 [ $? = 0 ] && has "STARTED spire-agent" && ! has UNLOCKED && no_timer; verdict $? "agent: with a certificate up starts it, under the lock, and no timer"

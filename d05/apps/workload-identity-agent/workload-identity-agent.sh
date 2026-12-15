@@ -1,5 +1,5 @@
 #!/bin/bash
-# theOrg's workload-identity, the agent's side, on d05 and d06 (asyla #1745): SPIRE's agent, and through
+# theOrg's workload-identity, the agent's side, on d03, d05 and d06 (asyla #1745; d03: asyla #2272): SPIRE's agent, and through
 # theOrg's host-certificate.sh beside this file the host's certificate. No secret here; the host's key
 # stays in its TPM. As the user docker:
 #

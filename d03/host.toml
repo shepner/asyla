@@ -15,6 +15,14 @@ os_disk = { storage = "local-data2", size = "32G" }
 data_disk = { storage = "local-data2", size = "32G" }   # /mnt/docker
 cloudinit_storage = "local-data2"
 startup = "order=15"       # set at create, checked by verify
+# A virtual TPM for theOrg's SPIRE (asyla #2272, as d06's #1723/#1724): it holds the key of the host's
+# certificate, so breeding-research's containers read their secrets from OpenBao by SPIFFE identity
+# and none takes one in its environment. The running VM gets it at one stop and start
+# (scripts/add_vm_tpm.py d03 --apply), with the operator's approval; while it is missing `plan` says
+# DIFFERS and `up` of workload-identity-agent starts nothing. It is the host's identity: a VM that is
+# built again has another one and is enrolled again (apps/workload-identity-agent/README.md, A rebuilt
+# host). Never copy it: no vzdump of this VM, no copy of its volume.
+tpm_storage = "local-data2"
 
 # build/setup/, as d04 and test01: d03 left build_host.py's LEGACY_HOSTS and has no setup/ of its own.
 [setup]
@@ -117,6 +125,23 @@ self_address = "10.0.0.62"
 # tc-datalogger pull their images from gitea.asyla.org on d04, so d04 must be up before d03 is
 # built. (agent-commons retired 2026-10-08: ms-procedural on the Mini; archive in
 # /mnt/nas/data1/docker/agent-commons/mirror.)
+
+# SPIRE's agent on this host and the host's own certificate (apps/workload-identity-agent, the same app as
+# on d05 and d06; asyla #2272). Before breeding-research, whose intake-page gets its identity from this
+# agent (theOrg secrets-vault policies/spiffe.toml, holder d03/breeding-research/intake-page). No value but
+# the theorg-registry pull token, for the hostid image (WORKLOAD_IDENTITY_AGENT_REGISTRY_PULL_TOKEN). On a
+# host with no certificate `up` starts no agent and `verify` says "not enrolled", exit 0: a build ends there.
+# It never enrols, and it never installs host-certificate.timer: only `host-certificate.sh install` does, on
+# the host, once the operator has approved the schedule. Nothing to restore: a lost certificate is asked
+# for again. A replica of d03 starts no agent: name it in [replica] app_verify, or leave it out with `apps`.
+[[app]]
+name = "workload-identity-agent"
+start = ["up"]
+verify = ["verify"]
+restore = false
+pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
+switch_env = { "verify" = [], "status" = [], "firewall-status" = [] }
+
 [[app]]
 name = "breeding-research"
 # Runs gitea.asyla.org/personal/breeding-research:latest from Gitea's registry on d04 (gap G7); up
