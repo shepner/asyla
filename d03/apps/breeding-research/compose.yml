@@ -80,9 +80,9 @@ services:
 
   # The dog-info page's query backend (the breeding-research repo's app/intake_backend.py and
   # docs/intake-d03.md; asyla #2263): AKC lookups and the page's captures in dsf, through its own login
-  # breeding_research_intake. LAN only: no host port; internal-access's Caddy reaches it as
-  # breeding-research-intake-backend:8090 (dsf-intake-backend.asyla.org, ws02 only), and nothing is in
-  # external-access. Same image as the app; its CMD is uvicorn, on the image's PATH.
+  # breeding_research_intake. Internal only: no host port and no LAN name; only the dog-info page
+  # (intake-page, below) reaches it, as http://intake-backend:8090 on breeding_research_net, and nothing
+  # is in external-access. Same image as the app; its CMD is uvicorn, on the image's PATH.
   intake-backend:
     image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
     container_name: breeding-research-intake-backend
@@ -108,6 +108,40 @@ services:
     cpus: 1
     # A capture body can be 110 MB (the backend's MAX_CAPTURE_BODY), held in memory and base64-decoded.
     mem_limit: 1g
+    networks:
+      - breeding_research_net
+
+  # The dog-info page (the breeding-research repo's app/intake.py, app/intake_chat.py; docs/intake-d03.md,
+  # option B; asyla #2263). LAN only: no host port; internal-access's Caddy reaches it as
+  # breeding-research-intake-page:8081 (dsf-intake.asyla.org), and nothing is in external-access.
+  # No secret here, of any kind. Until asyla #2272 (SPIRE on d03) it has no backend key: it answers and asks,
+  # and says saving is unavailable. Then it reads the key from OpenBao by its SPIFFE identity.
+  # It writes to no database itself, so dbrestore does not stop it.
+  intake-page:
+    image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
+    container_name: breeding-research-intake-page
+    command: ["python", "-m", "app.intake_serve", "--host", "0.0.0.0", "--port", "8081"]
+    restart: unless-stopped
+    depends_on:
+      - intake-backend
+    # /healthz answers without a model and without the key ({"status": "ok", "saving": ...}).
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8081/healthz", timeout=4)']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    user: "65534:65534"
+    environment:
+      - TZ=${LOCAL_TZ:-America/Chicago}
+      # None of these is a secret.
+      - INTAKE_BACKEND_URL=http://intake-backend:8090
+      - INTAKE_PUBLIC_URL=https://dsf-intake.asyla.org
+      - INTAKE_MODEL=gemma4-26b-mtp:q4km
+      # INTAKE_MODEL_URL stays unset until theOrg's broker is live: fixed questions, no model.
+    cpus: 1
+    # A message with files can be 80 MB (the page's MAX_BODY), read before it goes to the backend.
+    mem_limit: 512m
     networks:
       - breeding_research_net
 

@@ -68,9 +68,10 @@ Offline test: `scripts/tests/test_breeding_research_ofa_login_sh.sh`.
 
 Service `intake-backend` (container `breeding-research-intake-backend`, port 8090, no host port) runs
 the breeding-research repo's query backend (`app/intake_backend.py`, plan `docs/intake-d03.md`; asyla
-#2263) from the app's image. It is LAN only. internal-access's Caddy serves it as
-`dsf-intake-backend.asyla.org` to ws02 (10.0.0.150) only, where the dog-info page runs for now (option A;
-theOrg #2264). Nothing about it is in external-access.
+#2263) from the app's image. It is internal only: no host port and no LAN name. Only the dog-info page
+(below) reaches it, as `http://intake-backend:8090` on `breeding_research_net` (plan option B). The
+earlier name `dsf-intake-backend.asyla.org` (option A, the page on ws02) is gone from internal-access's
+Caddy and from the Pi-holes. Nothing about it is in external-access.
 
 - It reaches `dsf` through a login of its own, `breeding_research_intake`. That login adds capture rows
   (`intake_sessions`, `intake_messages`, `intake_files`) and reads the AKC lookup columns. It changes or
@@ -92,6 +93,26 @@ Check from d03's Caddy container:
 - `POST /v1/lookup` without a key answers 401. A 503 means the key is not set.
 
 Offline test: `scripts/tests/test_breeding_research_intake_login_sh.sh`.
+
+### The dog-info page
+
+Service `intake-page` (container `breeding-research-intake-page`, port 8081, no host port) runs the
+breeding-research repo's dog-info page (`app/intake_serve.py`: chat at `/`, form at `/form`; plan
+`docs/intake-d03.md`, option B; asyla #2263) on d03, from the app's image. It is LAN only:
+internal-access's Caddy serves it as `dsf-intake.asyla.org` to any LAN client, with no `http://` block,
+and its name is a Pi-hole CNAME only. Nothing about it is in external-access.
+
+- No secret of any kind: no secret in its environment, no env file, no stdin. Its settings
+  (`INTAKE_BACKEND_URL`, `INTAKE_PUBLIC_URL`, `INTAKE_MODEL`) are plain names and addresses.
+- It has no backend key until SPIRE runs on d03 (asyla #2272), when it reads the key from OpenBao by its
+  SPIFFE identity. Until then saving is disabled: the pages load and ask, and the first capture answers
+  that nothing could be saved. `/healthz` says `"saving": "no backend key yet"`.
+- No model yet (`INTAKE_MODEL_URL` unset until theOrg's broker is live): the chat asks fixed questions.
+- It writes to no database itself, so `dbrestore` does not stop it; while the backend is stopped the
+  page still loads and a capture fails as above.
+
+Check from d03's Caddy container: `GET http://breeding-research-intake-page:8081/healthz` answers
+`{"status": "ok", "saving": ...}`.
 
 ### Backup, restore, restore test
 
