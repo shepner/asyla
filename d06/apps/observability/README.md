@@ -652,7 +652,7 @@ monitor: its `[[status]]` entry `alert-path-drill-d06` (`mail = true`) reads
 
 `theorg/alert_path_drill.sh` is theOrg observability's `scripts/alert_path_drill.sh`, vendored
 byte-identical: `alert_path_drill.sh` is theOrg's blob `6b4d23f8fd2e59aee1c5502d5c7fe7dda5e33eaf`
-(PR 403's merge commit 3572ad8, alert-relay's pin in `compose.yml`, the same blob as its head addb8b9; compare `git hash-object` with `git rev-parse <commit>:scripts/alert_path_drill.sh`
+(PR 403's merge commit 3572ad8, alert-relay's pin in `compose.yml` before 2026-12-15 (PR 419, 3671c67, is the pin now), the same blob as its head addb8b9; compare `git hash-object` with `git rev-parse <commit>:scripts/alert_path_drill.sh`
 in theOrg observability). Its header is the manual. Update it only by copying a later theOrg commit's
 file whole, with the blob here; `bash scripts/tests/test_d06_alert_path_drill.sh` checks both.
 
@@ -952,14 +952,15 @@ reads 0): `alert_relay_delivery_selftests_total{result="ok"}` 1 or more and `{re
 `alert_relay_delivery_pings_total{kind="success",result="sent"}` 1 or more, and
 `{kind="fail",result="sent"}` and `{kind="fail",result="error"}` (a `/fail` ping the endpoint did
 not take) 0; and `alert_relay_delivery_failures_total{sink="vikunja"}` (an alert the relay did not
-get into Vikunja) 0. A Vikunja HTTP 500 that a retry cleared (the relay tries a delivery again, up to 4 tries within 5 s of the first 500, since observability PR 419) is not a failure: it counts in `alert_relay_vikunja_retries_total` (theOrg `alert-relay/relay.py` `_deliver`), so a collision shows there and this check stays 0. Holding the ping URL, the relay runs the self-test as it starts: its token
+get into Vikunja) 0. A Vikunja HTTP 500 that a retry cleared (the relay tries a delivery again, up to 4 tries in all, none begun later than 5 s after the first 500, since observability PR 419) is not a failure: it counts in `alert_relay_vikunja_retries_total` (theOrg `alert-relay/relay.py` `_deliver`), so a collision shows there and this check stays 0. Holding the ping URL, the relay runs the self-test as it starts: its token
 reads project 170 (the `ALERT_PROJECTS` default), a GET, which passes on HTTP 200 (theOrg
 `alert-relay/relay.py` `delivery_selftest`, `selftest_loop`), and a pass pings the check's URL, a
 ping its endpoint took (`_send_ping`). So it proves that the token can read project 170 and the
 path to Vikunja, not that it can write there: verify creates no task. `alert-test` (below) proves
 the write. That first ping also arms the healthchecks.io check. It waits until `DELIVERY_WAIT_S`
 (180 s) after `alert-relay-1`'s `.State.StartedAt` (the read may take 20 s: one call, and a second only after a 401
-that a rotated token answers; an errored ping is tried again after 5, 10, 20 s ...). A
+that a rotated token answers. A 500 on that call is not retried: the self-test fails and pings `/fail`, so
+a verify that reads `selftest_failed` after a Vikunja lock points there. Its counters clear on `docker restart alert-relay-1`, as for any counted failure. An errored ping is tried again after 5, 10, 20 s ...). A
 later verify reads once, and so does a heal, for which any of this is only a warning. A failed self-test, a `/fail` ping
 (sent or errored) or a failed Vikunja
 delivery since the start fails at once: a counter never falls. The counters cover the relay's
@@ -1207,7 +1208,7 @@ pin: when a heal goes on without the pin, it still checks the image at `latest`.
 
 vector's `PATHS` are what theOrg's `Dockerfile.vector` copies into its `spiffe` target (at 14476a2c): the Vector stage's
 configs and entrypoint, and `vector-secretspec` (SecretSpec's profile and config, `spiffe-entrypoint.sh`).
-alert-relay's `PATHS` are what theOrg's `Dockerfile.alert-relay` copies (at 3572ad8). Its pin is the merge of observability PR 403;
+alert-relay's `PATHS` are what theOrg's `Dockerfile.alert-relay` copies (at 3572ad8). Its pin was, until 2026-12-15, the merge of observability PR 403;
 that image is an OCI index whose provenance names 3572ad8. Its pin is now the merge of observability PR 419, 3671c67 (asyla #1154: the Vikunja 500 retry); 3572ad8 is the one before it. `deploy_role.py` refuses a pin whose commit or digest is zeros, the
 placeholder that a change may carry before theOrg has published the image: a deploy and a heal stop then, with nothing minted.
 
