@@ -84,8 +84,8 @@ theOrg #2264). Nothing about it is in external-access.
   answers 503 to everything but `/healthz`.
 - After a rebuild or a `dbrestore`, run `dsf_intake_login.py --apply` again: dumps carry no roles or
   grants. `dbrestore` stops this service too, since it writes to `dsf`.
-- The captures are personal data. Never `docker inspect` this container, and never list it with
-  `--no-trunc`: both show its environment.
+- The captures are personal data. Never `docker inspect` this container: that shows its environment
+  (the login URL and the key).
 
 Check from d03's Caddy container:
 - `GET http://breeding-research-intake-backend:8090/healthz` answers `{"status": "ok"}`.

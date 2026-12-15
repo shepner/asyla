@@ -102,7 +102,7 @@ services:
     environment:
       - TZ=${LOCAL_TZ:-America/Chicago}
       # Names only: breeding-research.sh sets both (intake_login); never printed. Do not `docker inspect`
-      # this container or list it with --no-trunc: that shows them.
+      # this container: that shows them.
       - DSF_INTAKE_DATABASE_URL
       - INTAKE_BACKEND_KEY
     cpus: 1

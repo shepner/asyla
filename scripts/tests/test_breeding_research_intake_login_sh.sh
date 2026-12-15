@@ -24,7 +24,9 @@ cat >"$TMP/bin/docker" <<'D'
 printf '%s\n' "$*" >>"$T/argv"
 case "$*" in
   *" ps "*postgres) [ -e "$T/down" ] || echo pgid ;;
-  *" ps "*intake-backend) [ -e "$T/down" ] || [ ! -e "$T/intake_env" ] || echo intakeid ;;
+  # Only `ps -a` lists it: the backend stands in for a stopped container, as after a crash.
+  *" ps -aq intake-backend") [ -e "$T/down" ] || [ ! -e "$T/intake_env" ] || echo intakeid ;;
+  *" ps "*intake-backend) : ;;
   *" ps "*breeding-research) [ -e "$T/down" ] || echo appid ;;
   "inspect "*pgid) echo "POSTGRES_PASSWORD=stub" ;;
   "inspect "*DSF_INTAKE_DATABASE_URL*intakeid) grep '^DSF_INTAKE_DATABASE_URL=' "$T/intake_env" ;;
