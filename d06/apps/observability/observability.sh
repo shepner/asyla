@@ -212,7 +212,7 @@ EMPORIA_WANT='openbao_login=1 openbao_failure=0 channel_info=[1-9][0-9]*'
 WATCHDOG_WAIT_S="${OBSERVABILITY_WATCHDOG_WAIT_S:-450}"
 # How long after alert-relay-1 started its Vikunja self-test and the delivery check's ping may take
 # (check_delivery): the relay runs the self-test as it starts (a read of the default project with
-# a 20 s timeout, once more after a 401, and up to 3 more on a locked database), then pings; a ping
+# a 20 s timeout: one call, a second only after a 401 that a rotated token answers), then pings; a ping
 # that errors is tried again after 5, 10, 20, 40 s ... (theOrg alert-relay/relay.py
 # delivery_selftest, _request, PING_RETRY_FIRST_SECONDS).
 DELIVERY_WAIT_S="${OBSERVABILITY_DELIVERY_WAIT_S:-180}"
