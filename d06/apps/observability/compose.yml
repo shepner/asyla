@@ -158,7 +158,7 @@ services:
   # never exits for lack of a login and keeps every secret it has read (theOrg alert-relay/relay.py).
   # Nothing depends on it, so `up` starting it last delays no other service.
   alert-relay:
-    image: gitea.asyla.org/theorg/observability-alert-relay:3572ad8b14ca020ecf8eace649e9b1b4027a7585@sha256:e578b9f605c87cc456266eedf1f1eae0dce95d3e9b6a581bcdc8992325ac7719
+    image: gitea.asyla.org/theorg/observability-alert-relay:3671c673438e0fe7df2ff3cd1d845beff76a22fb@sha256:95569f1a6de52e26f5a8aefd04f8b4e6504839ad1dd11343690eaf7bfbd26f9b
     container_name: alert-relay-1
     ports:
       - "127.0.0.1:9111:9111"
