@@ -43,7 +43,10 @@ cp "$REPO/docker/backup_lib.sh" "$T/home/scripts/docker/"
 printf 'DOCKER_DL="${TEST_DL}"\nDOCKER_D1=%s\n' "$T/d1" > "$T/home/scripts/docker/common.env"
 cp "$APP_SRC/lib/docker-native-build.sh" "$T/app/lib/"
 cp "${BREEDING_RESEARCH_SH:-$APP_SRC/breeding-research.sh}" "$T/app/breeding-research.sh"
+# The services' dsf-intake-db attachments go (personal #2290): that network is external, made on d03 by
+# breeding-research.sh intake-networks, and postgres needs only the test's own network here.
 sed -e "s/breeding_research_net/$N-net/g" -e "s/container_name: breeding-research/container_name: $N/" \
+  -e '/^      dsf-intake-db:$/{N;d;}' \
   ${TEST_PG_IMAGE:+-e "s#image: postgres:.*#image: $TEST_PG_IMAGE#"} "$APP_SRC/compose.yml" > "$T/app/compose.yml"
 
 DL="$T/dl"

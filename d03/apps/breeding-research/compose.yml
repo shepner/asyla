@@ -14,6 +14,23 @@ networks:
   breeding_research_net:
     name: breeding_research_net
     driver: bridge
+  # The dog-info page's confinement (personal #2290; README.md, "The dog-info page's confinement"):
+  # `breeding-research.sh intake-networks` makes these four (fixed bridge names and subnets, which
+  # dsf-intake-firewall names); up, intake-up and rebuild make them first too. Never made by compose.
+  # edge: Caddy .2, page .3. backend: page .10, backend .11. db: backend .18, postgres .19 (all internal).
+  # egress: the page .26 alone, the only one with a route out (the firewall lets only the broker through).
+  dsf-intake-edge:
+    name: dsf-intake-edge
+    external: true
+  dsf-intake-backend:
+    name: dsf-intake-backend
+    external: true
+  dsf-intake-db:
+    name: dsf-intake-db
+    external: true
+  dsf-intake-egress:
+    name: dsf-intake-egress
+    external: true
 
 volumes:
   # workload-identity-agent's (the SPIRE agent's) socket volume, for intake-page (asyla #2272); that stack
@@ -45,8 +62,11 @@ services:
       start_period: 20s
     cpus: 1
     mem_limit: 1g
+    # The main app and the jobs on breeding_research_net; intake-backend alone on dsf-intake-db.
     networks:
-      - breeding_research_net
+      breeding_research_net: {}
+      dsf-intake-db:
+        ipv4_address: 10.213.3.19
 
   breeding-research:
     image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
@@ -88,8 +108,10 @@ services:
   # The dog-info page's query backend (the breeding-research repo's app/intake_backend.py and
   # docs/intake-d03.md; asyla #2263): AKC lookups and the page's captures in dsf, through its own login
   # breeding_research_intake. Internal only: no host port and no LAN name; only the dog-info page
-  # (intake-page, below) reaches it, as http://intake-backend:8090 on breeding_research_net, and nothing
-  # is in external-access. Same image as the app; its CMD is uvicorn, on the image's PATH.
+  # (intake-page, below) reaches it, as http://intake-backend:8090 on dsf-intake-backend, and nothing
+  # is in external-access. It reaches postgres on dsf-intake-db. Both networks are internal, so it has no
+  # route out at all (personal #2290). Same image as the app; its CMD is uvicorn, on the image's PATH.
+  # Read-only root, /tmp a tmpfs, no capabilities, no new privileges.
   intake-backend:
     image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
     container_name: breeding-research-intake-backend
@@ -112,15 +134,33 @@ services:
       # this container: that shows them.
       - DSF_INTAKE_DATABASE_URL
       - INTAKE_BACKEND_KEY
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
     cpus: 1
     # A capture body can be 110 MB (the backend's MAX_CAPTURE_BODY), held in memory and base64-decoded.
     mem_limit: 1g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
-      - breeding_research_net
+      dsf-intake-backend:
+        ipv4_address: 10.213.3.11
+      dsf-intake-db:
+        ipv4_address: 10.213.3.18
 
   # The dog-info page (the breeding-research repo's app/intake.py, app/intake_chat.py; docs/intake-d03.md,
   # option B; asyla #2263). LAN only: no host port; internal-access's Caddy reaches it as
-  # breeding-research-intake-page:8081 (dsf-intake.asyla.org), and nothing is in external-access.
+  # breeding-research-intake-page:8081 (dsf-intake.asyla.org) on dsf-intake-edge, and nothing is in
+  # external-access. Confined (personal #2290): it reaches its backend on dsf-intake-backend, and Dex and
+  # OpenBao only through Caddy on dsf-intake-edge (extra_hosts, below; Caddy refuses it all but those
+  # calls). dsf-intake-egress is its only route out, and dsf-intake-firewall lets only theOrg's model broker
+  # through. New egress (the mail relay) needs that firewall changed first. Read-only root, /tmp a tmpfs,
+  # no capabilities, no new privileges.
   # No secret here, of any kind. It reads the backend key from OpenBao by its SPIFFE identity, which d03's
   # SPIRE agent gives it through the socket volume below (asyla #2272; the repo's app/intake_spiffe.py and
   # docs/intake-d03.md "Secrets by SPIFFE"). Until it holds the key it answers and asks, and says saving is
@@ -162,15 +202,37 @@ services:
       # Secrets by SPIFFE (app/intake_spiffe.py). Its defaults name the socket, OpenBao, the mount, the
       # role and the key's KV path, so none is set here.
       - INTAKE_SECRETS=spiffe
+      # Caddy's fixed address on dsf-intake-edge: the only proxy whose forwarded client address it trusts.
+      - INTAKE_TRUSTED_PROXIES=10.213.3.2
+    # Dex and OpenBao through Caddy on dsf-intake-edge, never routed, and no external DNS for them.
+    extra_hosts:
+      - "dex.asyla.org:10.213.3.2"
+      - "vault.asyla.org:10.213.3.2"
     volumes:
       # The SPIRE agent's Workload API socket: the directory, not the socket (the agent replaces api.sock
       # when it starts), read-only. The volume belongs to workload-identity-agent (external, below).
       - workload-identity-agent-socket:/run/spire/agent/public:ro
+    read_only: true
+    tmpfs: ["/tmp:size=160m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
     cpus: 1
-    # A message with files can be 80 MB (the page's MAX_BODY), read before it goes to the backend.
-    mem_limit: 512m
+    # A message with files can be 80 MB (the page's MAX_BODY), read before it goes to the backend. 768m,
+    # not 512m: what the page writes to its /tmp tmpfs (up to 160m) counts against this limit too.
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
-      - breeding_research_net
+      dsf-intake-edge:
+        ipv4_address: 10.213.3.3
+      dsf-intake-backend:
+        ipv4_address: 10.213.3.10
+      dsf-intake-egress:
+        ipv4_address: 10.213.3.26
 
   # The scheduled jobs of the breeding-research repo (its scripts/job_runner.py: what each does and when),
   # one service each, named job-<name>, from the app's image. One waits most of the month and starts its job

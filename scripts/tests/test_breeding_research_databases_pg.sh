@@ -52,9 +52,12 @@ if ! stat -c %a / >/dev/null 2>&1; then
 fi
 cp "$APP_SRC/lib/docker-native-build.sh" "$T/app/lib/"
 cp "$APP_SRC/breeding-research.sh" "$T/app/breeding-research.sh"
+# The services' dsf-intake-db attachments go (personal #2290): that network is external, made on d03 by
+# breeding-research.sh intake-networks, and postgres needs only the test's own network here.
 sed -e "s/breeding_research_net/$N-net/g" -e "s/container_name: breeding-research/container_name: $N/" \
-  "$APP_SRC/compose.yml" > "$T/app/compose.yml"
-if ! grep -q "container_name: $PG\$" "$T/app/compose.yml" || grep -q 'container_name: breeding-research' "$T/app/compose.yml"; then
+  -e '/^      dsf-intake-db:$/{N;d;}' "$APP_SRC/compose.yml" > "$T/app/compose.yml"
+if ! grep -q "container_name: $PG\$" "$T/app/compose.yml" || grep -q 'container_name: breeding-research' "$T/app/compose.yml" \
+    || grep -q '^      dsf-intake-db:$' "$T/app/compose.yml"; then
   echo "FAIL the test's own container names are not in place; nothing started"; exit 1
 fi
 
