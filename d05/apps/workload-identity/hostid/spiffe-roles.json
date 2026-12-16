@@ -13,6 +13,21 @@
   },
   "roles": {
     "spiffe": {
+      "spiffe-breeding-research-intake-page": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d03/breeding-research/intake-page",
+        "token_policies": [
+          "breeding-research-d03-intake-page"
+        ],
+        "token_ttl": "1h",
+        "token_max_ttl": "24h",
+        "token_explicit_max_ttl": "24h",
+        "token_type": "service"
+      },
       "spiffe-communications-mail-relay": {
         "role_type": "jwt",
         "user_claim": "sub",
@@ -196,6 +211,14 @@
     }
   },
   "holders": [
+    {
+      "host": "d03",
+      "stack": "breeding-research",
+      "service": "intake-page",
+      "spiffe_id": "spiffe://theorg.asyla.org/d03/breeding-research/intake-page",
+      "role": "spiffe-breeding-research-intake-page",
+      "policy": "breeding-research-d03-intake-page"
+    },
     {
       "host": "d05",
       "stack": "identity-platform",
