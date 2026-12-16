@@ -133,7 +133,7 @@ services:
   # page").
   # It writes to no database itself, so dbrestore does not stop it.
   intake-page:
-    image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
+    image: gitea.asyla.org/personal/breeding-research:22884f907b61b24ef67023fd29e22cf9f53bf387@sha256:fd52de1f9a3cc107de03d6eaee4d30fc21b8c846b4c6fbc748205c7f6621ab8f
     container_name: breeding-research-intake-page
     command: ["python", "-m", "app.intake_serve", "--host", "0.0.0.0", "--port", "8081"]
     restart: unless-stopped
@@ -153,7 +153,12 @@ services:
       - INTAKE_BACKEND_URL=http://intake-backend:8090
       - INTAKE_PUBLIC_URL=https://dsf-intake.asyla.org
       - INTAKE_MODEL=gemma4-26b-mtp:q4km
-      # INTAKE_MODEL_URL stays unset until theOrg's broker is live: fixed questions, no model.
+      # theOrg's model broker on ws02 (breeding-research PR #51, docs/intake-d03.md): a Dex client-credentials
+      # token, its secret read from OpenBao by SPIFFE; the CA bundle is the image's theOrg-v2 root (default).
+      - INTAKE_MODEL_URL=https://10.0.0.150:8790
+      - INTAKE_MODEL_TOKEN_URL=https://dex.asyla.org/dex/token
+      - INTAKE_MODEL_CLIENT_ID=svc-breeding-research-chat-a
+      - INTAKE_MODEL_CLIENT_SECRET_KV=secret/v2/identity-platform/dex-client-svc-breeding-research-chat-a#client_secret
       # Secrets by SPIFFE (app/intake_spiffe.py). Its defaults name the socket, OpenBao, the mount, the
       # role and the key's KV path, so none is set here.
       - INTAKE_SECRETS=spiffe
