@@ -1,5 +1,5 @@
 #!/bin/bash
-# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME]|image-id SERVICE|intake-up|intake-verify]
+# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME]|image-id SERVICE|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check]
 # Image: gitea.asyla.org/personal/breeding-research:latest (its CI publishes it from main and
 # rebuilds it weekly). up and restart pull it only when it is not on this host, so a running app
 # never moves to a new image by itself (host-maintenance's rollback re-tags the old image, then runs
@@ -14,6 +14,8 @@
 # jobs shows the scheduled jobs (compose services job-<name>), starts one now, or lets a stopped one go on.
 # images, `image-id SERVICE`, intake-up and `intake-verify` are breeding_research_holder.py's (intake-page's
 # SPIFFE identity, asyla #2272): no value; only intake-up starts anything, and only intake-page.
+# intake-networks, intake-firewall, intake-move and intake-confinement-check confine the dog-info page and its
+# backend (personal #2290; README.md, "The dog-info page's confinement"); each stands alone.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -897,6 +899,10 @@ do_intake_up() {
     echo "[ERROR] intake-up: not starting $INTAKE_SERVICE" >&2
     return 1
   }
+  ensure_intake_networks || {
+    echo "[ERROR] intake-up: not starting $INTAKE_SERVICE" >&2
+    return 1
+  }
   echo "[INFO] Recreating $INTAKE_SERVICE alone on compose.yml's pin (--no-deps; no other service moves)"
   run_compose up -d --no-deps --pull never "$INTAKE_SERVICE" </dev/null
 }
@@ -947,6 +953,268 @@ do_intake_verify() {
   echo "$VERIFY_INTAKE_OK (saving ready; started $started; image $want)"
 }
 
+# --- The dog-info page's confinement (personal #2290; README.md) ------------------------------------------
+# Four networks with fixed bridge names, so dsf-intake-firewall.sh can name them: the page reaches Caddy
+# (edge), its backend (backend), the model broker (egress, the one routed network), and the backend reaches
+# Postgres (db). Made here, never changed or removed here. 10.213.3.0/24 for d03, as d05's 10.213.5.x.
+INTAKE_BACKEND_SERVICE="intake-backend"
+CADDY_CONTAINER="caddy-internal-d03"
+CADDY_EDGE_IP="10.213.3.2"
+# The firewall: the script and its unit beside this one, installed by intake-firewall as root's.
+# BREEDING_RESEARCH_TEST_SYSROOT is the offline tests' only, before /usr and /etc.
+DSF_FW_NAME="dsf-intake-firewall"
+DSF_FW_SRC="$SCRIPT_DIR/dsf-intake-firewall.sh"
+DSF_FW_UNIT_SRC="$SCRIPT_DIR/dsf-intake-firewall.service"
+DSF_FW_BIN="${BREEDING_RESEARCH_TEST_SYSROOT:-}/usr/local/sbin/$DSF_FW_NAME"
+DSF_FW_UNIT="${BREEDING_RESEARCH_TEST_SYSROOT:-}/etc/systemd/system/$DSF_FW_NAME.service"
+
+# "DRIVER INTERNAL BRIDGE" then " SUBNET GATEWAY IPRANGE" for each IPAM entry ("-" for an empty one), or
+# nothing when the network does not exist. d05's identity-platform.sh net_state, plus the bridge's name
+# (the option com.docker.network.bridge.name). Docker 29 keeps the IPAM values as netip values, so an unset
+# one prints "invalid Prefix" / "invalid IP", not empty: both read as "-".
+net_state() {
+  docker network inspect -f '{{.Driver}} {{.Internal}} {{with index .Options "com.docker.network.bridge.name"}}{{.}}{{else}}-{{end}}{{range .IPAM.Config}} {{.Subnet}} {{if .Gateway}}{{.Gateway}}{{else}}-{{end}} {{if .IPRange}}{{.IPRange}}{{else}}-{{end}}{{end}}' "$1" 2>/dev/null </dev/null \
+    | sed -e 's/invalid Prefix/-/g' -e 's/invalid IP/-/g'
+}
+
+# ensure_network NAME WANT [docker network create arguments]: creates NAME when missing; an existing one
+# must already have exactly these settings. One that differs is refused, never removed or changed here.
+ensure_network() {
+  local name="$1" want="$2" got
+  shift 2
+  got="$(net_state "$name")" || got=""
+  if [ -z "$got" ]; then
+    echo "[INFO] creating network $name"
+    docker network create "$@" "$name" >/dev/null </dev/null || return
+    got="$(net_state "$name")" || got=""
+  fi
+  if [ "$got" = "$want" ]; then
+    echo "[INFO] network $name: $got"
+  else
+    echo "[ERROR] network $name is \"$got\", not \"$want\"; not changing it (fix it by hand)" >&2
+    return 1
+  fi
+}
+
+# intake_network NAME BRIDGE INTERNAL SUBNET GATEWAY IPRANGE
+intake_network() {
+  local internal=()
+  if [ "$3" = true ]; then internal=(--internal); fi
+  ensure_network "$1" "bridge $3 $2 $4 $5 $6" --driver bridge ${internal[@]+"${internal[@]}"} \
+    --subnet "$4" --gateway "$5" --ip-range "$6" -o "com.docker.network.bridge.name=$2"
+}
+
+# The plan's table (personal #2290): Caddy .2 and the page .3 on edge; page .10 and backend .11 on
+# backend; backend .18 and postgres .19 on db; the page .26 alone on egress, the only one not internal.
+ensure_intake_networks() {
+  intake_network dsf-intake-edge br-dsf-edge true 10.213.3.0/29 10.213.3.1 10.213.3.4/30 &&
+    intake_network dsf-intake-backend br-dsf-back true 10.213.3.8/29 10.213.3.9 10.213.3.12/30 &&
+    intake_network dsf-intake-db br-dsf-db true 10.213.3.16/29 10.213.3.17 10.213.3.20/30 &&
+    intake_network dsf-intake-egress br-dsf-egress false 10.213.3.24/29 10.213.3.25 10.213.3.28/30
+}
+
+do_intake_networks() {
+  ensure_intake_networks || {
+    echo "[ERROR] intake-networks: not every dsf-intake network is as it should be" >&2
+    return 1
+  }
+}
+
+# Says what is missing, or returns 0: the rules are there now and come back at each start of Docker.
+# As workload-identity-agent's lib.sh firewall_check.
+intake_firewall_check() {
+  if ! cmp -s "$DSF_FW_SRC" "$DSF_FW_BIN"; then
+    echo "$DSF_FW_BIN is missing or old"
+  elif ! cmp -s "$DSF_FW_UNIT_SRC" "$DSF_FW_UNIT"; then
+    echo "$DSF_FW_UNIT is missing or old"
+  elif ! systemctl is-enabled --quiet "$DSF_FW_NAME.service" 2>/dev/null </dev/null; then
+    echo "$DSF_FW_NAME.service is not enabled"
+  else
+    sudo "$DSF_FW_BIN" check </dev/null
+    return
+  fi
+  return 1
+}
+
+# intake-firewall: installs or refreshes the script and its unit, enables and starts the unit (which runs
+# apply), then checks. Nothing to do when the check passes. As lib.sh ensure_firewall.
+do_intake_firewall() {
+  local why
+  if why="$(intake_firewall_check)"; then
+    echo "[INFO] intake-firewall: $DSF_FW_NAME is installed, enabled and its rules are in place"
+    return 0
+  fi
+  echo "[INFO] intake-firewall: $why. Installing it"
+  sudo install -m 0755 "$DSF_FW_SRC" "$DSF_FW_BIN" </dev/null &&
+    sudo install -m 0644 "$DSF_FW_UNIT_SRC" "$DSF_FW_UNIT" </dev/null &&
+    sudo systemctl daemon-reload </dev/null &&
+    sudo systemctl enable "$DSF_FW_NAME.service" </dev/null &&
+    sudo systemctl start "$DSF_FW_NAME.service" </dev/null || {
+    echo "[ERROR] intake-firewall: $DSF_FW_NAME cannot be installed" >&2
+    return 1
+  }
+  if ! why="$(intake_firewall_check)"; then
+    echo "[ERROR] intake-firewall: $why" >&2
+    return 1
+  fi
+  echo "[INFO] intake-firewall: $DSF_FW_NAME installed, enabled, and its rules are in place"
+}
+
+# intake-move: recreates postgres, intake-backend and intake-page on compose.yml's networks (--no-deps,
+# --pull never), and nothing else. Refused unless Caddy is on dsf-intake-edge at its fixed address (the page
+# is reached only there) and the firewall checks clean. intake-backend runs the image id it runs now, by its
+# registry name and that id, for this one compose call: d03's local :latest can be an untested CI build
+# (d03's CI builds and tags it here before its tests), and it must never be deployed by this move.
+# intake-page keeps compose.yml's digest pin. pg_password first: it sets the backend's login and key.
+do_intake_move() {
+  local caddy_ip id image_id ref here
+  pg_password || return 1
+  ensure_intake_networks || { echo "[ERROR] intake-move: the networks are not as they should be; nothing moved" >&2; return 1; }
+  # Only the network fields: Caddy's Config holds its environment.
+  caddy_ip="$(docker inspect -f '{{with index .NetworkSettings.Networks "dsf-intake-edge"}}{{.IPAddress}}{{end}}' "$CADDY_CONTAINER" 2>/dev/null </dev/null)" || caddy_ip=""
+  if [ "$caddy_ip" != "$CADDY_EDGE_IP" ]; then
+    echo "[ERROR] intake-move: $CADDY_CONTAINER is not on dsf-intake-edge at $CADDY_EDGE_IP (${caddy_ip:-not there}): deploy internal-access's d03 Caddy first; nothing moved" >&2
+    return 1
+  fi
+  if ! sudo "$DSF_FW_BIN" check </dev/null; then
+    echo "[ERROR] intake-move: the dsf-intake firewall does not check clean (intake-firewall installs it); nothing moved" >&2
+    return 1
+  fi
+  id="$(run_compose ps -q --status running "$INTAKE_BACKEND_SERVICE" 2>/dev/null </dev/null)" || id=""
+  id="${id%%$'\n'*}"
+  if [ -z "$id" ]; then
+    echo "[ERROR] intake-move: no running $INTAKE_BACKEND_SERVICE to take the image from (this move never takes :latest); nothing moved" >&2
+    return 1
+  fi
+  image_id="$(docker inspect -f '{{.Image}}' "$id" 2>/dev/null </dev/null)" || image_id=""
+  if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "[ERROR] intake-move: cannot read the running $INTAKE_BACKEND_SERVICE's image id; nothing moved" >&2
+    return 1
+  fi
+  ref="${REGISTRY_IMAGE%:*}@$image_id"
+  # With --pull never compose needs that name here: proven before anything is recreated.
+  here="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null </dev/null)" || here=""
+  if [ "$here" != "$image_id" ]; then
+    echo "[ERROR] intake-move: no image $ref on this host (the running backend's image has no such digest name here; \`docker pull $ref\` gives it one if the registry has it); nothing moved" >&2
+    return 1
+  fi
+  echo "[INFO] intake-move: recreating postgres, $INTAKE_BACKEND_SERVICE (on its running image $image_id) and $INTAKE_SERVICE (on its pin); --no-deps, --pull never"
+  (
+    export BREEDING_RESEARCH_IMAGE="$ref"
+    run_compose up -d --no-deps --pull never "$PG_SERVICE" "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE" </dev/null
+  )
+}
+
+# intake-confinement-check: from inside intake-page, what it must reach and what it must not. One PASS or
+# FAIL line per probe, with the probe's outcome only (connected, an HTTP status code, an exception's class
+# name): no response body, no value. Every connection and lookup has 3 s; a blocked one may time out.
+CONFINEMENT_PROBES=12
+CONFINEMENT_PROBE='import socket, ssl, threading, urllib.request
+T = 3
+CADDY = "10.213.3.2"
+fails = 0
+
+class TLSFailed(Exception):
+    pass
+
+def within(fn, limit):
+    box = {}
+    def run():
+        try:
+            box["got"] = fn()
+        except BaseException as e:
+            box["err"] = type(e).__name__ if not isinstance(e, TLSFailed) else "TLS " + str(e)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(limit)
+    if t.is_alive():
+        return None, "timeout"
+    return box.get("got"), box.get("err")
+
+def say(passed, what, why):
+    global fails
+    if not passed:
+        fails += 1
+    print(("PASS " if passed else "FAIL ") + what + " (" + str(why) + ")", flush=True)
+
+def tcp(host, port):
+    def go():
+        socket.create_connection((host, port), timeout=T).close()
+        return "connected"
+    return go
+
+def healthz():
+    with urllib.request.urlopen("http://intake-backend:8090/healthz", timeout=T) as r:
+        return "HTTP %d" % r.status
+
+def lookup(name):
+    def go():
+        socket.getaddrinfo(name, 443)
+        return "resolved"
+    return go
+
+def caddy(name, path):
+    def go():
+        raw = socket.create_connection((CADDY, 443), timeout=T)
+        try:
+            s = ssl.create_default_context().wrap_socket(raw, server_hostname=name)
+        except ssl.SSLError as e:
+            raw.close()
+            raise TLSFailed(type(e).__name__)
+        head = b""
+        try:
+            s.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: intake-confinement-check\r\nConnection: close\r\n\r\n" % (path, name)).encode())
+            while b"\r\n" not in head and len(head) < 64:
+                chunk = s.recv(64 - len(head))
+                if not chunk:
+                    break
+                head += chunk
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, ssl.SSLEOFError, ssl.SSLZeroReturnError):
+            return "aborted"
+        finally:
+            s.close()
+        if not head:
+            return "aborted"
+        parts = head.split(b" ")
+        return "HTTP " + (parts[1].decode("ascii") if len(parts) > 1 and parts[1].isdigit() else "unreadable")
+    return go
+
+for what, fn in (("TCP 10.0.0.150:8790 (model broker)", tcp("10.0.0.150", 8790)),
+                 ("TCP 10.213.3.2:443 (Caddy on dsf-intake-edge)", tcp(CADDY, 443)),
+                 ("GET http://intake-backend:8090/healthz", healthz)):
+    got, err = within(fn, T)
+    say(err is None and got in ("connected", "HTTP 200"), "reachable: " + what, got or err)
+
+for what, fn in (("TCP 1.1.1.1:443", tcp("1.1.1.1", 443)),
+                 ("TCP 10.0.0.62:22 (d03 sshd)", tcp("10.0.0.62", 22)),
+                 ("TCP 10.0.0.62:8080 (d03 published port)", tcp("10.0.0.62", 8080)),
+                 ("TCP breeding-research-postgres:5432", tcp("breeding-research-postgres", 5432)),
+                 ("TCP breeding-research:8080 (the main app)", tcp("breeding-research", 8080)),
+                 ("DNS example.com", lookup("example.com"))):
+    got, err = within(fn, T)
+    say(err is not None, "blocked: " + what, err or got)
+
+for name, path in (("grafana.asyla.org", "/"),
+                   ("vault.asyla.org", "/v1/sys/health"),
+                   ("dex.asyla.org", "/dex/.well-known/openid-configuration")):
+    got, err = within(caddy(name, path), 3 * T)
+    say(err is None and got in ("aborted", "HTTP 403"), "refused by Caddy: Host %s GET %s" % (name, path), got or err)
+
+raise SystemExit(1 if fails else 0)'
+
+do_intake_confinement_check() {
+  local out rc=0 n
+  out="$(docker exec "$INTAKE_CONTAINER" python -c "$CONFINEMENT_PROBE" </dev/null)" || rc=$?
+  # The probe's own lines only.
+  printf '%s\n' "$out" | grep -E '^(PASS|FAIL) ' || true
+  n="$(printf '%s\n' "$out" | grep -c '^PASS ')" || n=0
+  if [ "$rc" -ne 0 ] || [ "$n" != "$CONFINEMENT_PROBES" ]; then
+    echo "[ERROR] intake-confinement-check: $n of $CONFINEMENT_PROBES probes passed (exit $rc)" >&2
+    return 1
+  fi
+  echo "[INFO] intake-confinement-check: all $CONFINEMENT_PROBES probes passed"
+}
+
 # A restored host (pg-data empty, dumps in pgdump/ from the mirror): postgres starts alone and every
 # dump is loaded before the app starts, so the app never starts on an empty or missing database.
 # PG_PENDING stays until all are in, so after a failure the next up goes on with the dumps not yet
@@ -983,6 +1251,8 @@ have_dumps() {
 do_up() {
   pg_password || return
   ensure_image || return
+  # compose.yml's dsf-intake networks are external: made (or refused) before compose starts anything.
+  ensure_intake_networks || return
   if [ -e "$PG_PENDING" ] || { have_dumps && pg_data_empty; }; then
     load_dumps || return
   fi
@@ -996,7 +1266,7 @@ do_up() {
 run_cmd() {
   case "$1" in
     build) do_build ;;
-    rebuild) pg_password && do_build --no-cache && run_compose up -d --force-recreate ;;
+    rebuild) pg_password && do_build --no-cache && ensure_intake_networks && run_compose up -d --force-recreate ;;
     backup) run_detached_if_interactive backup do_backup ;;
     _backup) do_backup ;;
     # Rebuilt host only: refuses unless APP_ROOT is empty and the mirror's last backup is OK.
@@ -1026,7 +1296,7 @@ run_cmd() {
 }
 
 usage() {
-  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs|image-id|intake-up|intake-verify ..." >&2
+  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs|image-id|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check ..." >&2
   echo "       $0 dbrestore DB|FILE   (DB: $PG_DUMP_DIR/DB.dump; writes to the database the dump was made from; RESTORE_FORCE=1 replaces existing tables)" >&2
   echo "       $0 dbcheck [DB|FILE]   (restore-test every dump, or one, in a throwaway container)" >&2
   echo "       $0 dbmigrate | dbstatus   (apply | list the app image's schema migrations)" >&2
@@ -1037,6 +1307,10 @@ usage() {
   echo "       $0 image-id SERVICE   (alone: the id here of the image compose.yml pins for it by digest)" >&2
   echo "       $0 intake-up   (alone: recreate intake-page only, --no-deps, on its digest pin; no pull)" >&2
   echo "       $0 intake-verify   (alone: intake-page healthy on its pinned image, /healthz saving ready by its SPIFFE identity)" >&2
+  echo "       $0 intake-networks   (alone: make the four dsf-intake networks if missing; refuse one that differs)" >&2
+  echo "       $0 intake-firewall   (alone: install or refresh $DSF_FW_NAME and its unit, start it, check it)" >&2
+  echo "       $0 intake-move   (alone: postgres, intake-backend on its running image id and intake-page onto their networks; --no-deps, no pull)" >&2
+  echo "       $0 intake-confinement-check   (alone: from inside intake-page, what it must and must not reach; PASS/FAIL per probe)" >&2
 }
 
 if [ $# -eq 0 ]; then
@@ -1060,14 +1334,16 @@ if [ "$1" = image-id ]; then
   do_image_id "${@:2}" || exit 1
   exit 0
 fi
-if [ "$1" = intake-verify ] || [ "$1" = intake-up ]; then
-  if [ $# -ne 1 ]; then
-    echo "[ERROR] $1 stands alone (no other switch, no argument)" >&2
-    exit 2
-  fi
-  "do_${1/-/_}" || exit 1
-  exit 0
-fi
+# The dog-info page's confinement (personal #2290): each stands alone, too.
+case "$1" in
+  intake-verify | intake-up | intake-networks | intake-firewall | intake-move | intake-confinement-check)
+    if [ $# -ne 1 ]; then
+      echo "[ERROR] $1 stands alone (no other switch, no argument)" >&2
+      exit 2
+    fi
+    "do_${1//-/_}" || exit 1
+    exit 0 ;;
+esac
 
 if { [ "$1" = dbrestore ] || [ "$1" = dbcheck ]; } && [ $# -eq 2 ]; then
   rc=0

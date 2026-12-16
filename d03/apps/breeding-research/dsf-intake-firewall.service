@@ -1,0 +1,15 @@
+# The firewall of the dog-info page's networks (personal #2290), put in before each start of Docker, so it is
+# there before any container. breeding-research.sh intake-firewall installs it as is. No RemainAfterExit,
+# so that a restart of Docker runs it again. If it fails, Docker starts all the same (Wants=):
+# `breeding-research.sh intake-firewall` and `systemctl --failed` show it.
+[Unit]
+Description=dsf-intake: firewall for the dog-info page's networks (breeding-research, d03)
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dsf-intake-firewall apply
+TimeoutStartSec=60
+
+[Install]
+WantedBy=docker.service

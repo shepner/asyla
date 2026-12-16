@@ -26,6 +26,14 @@ cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s# --project-directory [^ ]*##" >> "$STUB_LOG"
 case "$*" in
+  # ensure_intake_networks (personal #2290): each dsf-intake network as breeding-research.sh makes it.
+  "network inspect "*) case "${*: -1}" in
+    dsf-intake-edge) echo "bridge true br-dsf-edge 10.213.3.0/29 10.213.3.1 10.213.3.4/30" ;;
+    dsf-intake-backend) echo "bridge true br-dsf-back 10.213.3.8/29 10.213.3.9 10.213.3.12/30" ;;
+    dsf-intake-db) echo "bridge true br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" ;;
+    dsf-intake-egress) echo "bridge false br-dsf-egress 10.213.3.24/29 10.213.3.25 10.213.3.28/30" ;;
+    *) exit 1 ;;
+  esac ;;
   *"config --services") printf 'postgres\nbreeding-research\njob-two\njob-one\n' ;;
   *"job_runner.py"*) cat >/dev/null; exit "${STUB_JOB_RC:-0}" ;;
   *" up -d") [ "$DSF_DATABASE_URL" = "$DATABASE_URL" ] && [ -n "$DATABASE_URL" ] && echo "url given" >> "$STUB_LOG"

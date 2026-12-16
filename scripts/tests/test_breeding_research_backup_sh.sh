@@ -48,6 +48,14 @@ if [ "$1" = exec ]; then root="$S/throwaway"; fi
 db=""; prev=""; for a in "$@"; do case "$prev" in -d) db="$a" ;; esac; prev="$a"; sql="$a"; done
 tables() { ls "$root/$db" 2>/dev/null; }
 case "$*" in
+  # ensure_intake_networks (personal #2290): each dsf-intake network as breeding-research.sh makes it.
+  "network inspect "*) case "${*: -1}" in
+    dsf-intake-edge) echo "bridge true br-dsf-edge 10.213.3.0/29 10.213.3.1 10.213.3.4/30" ;;
+    dsf-intake-backend) echo "bridge true br-dsf-back 10.213.3.8/29 10.213.3.9 10.213.3.12/30" ;;
+    dsf-intake-db) echo "bridge true br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" ;;
+    dsf-intake-egress) echo "bridge false br-dsf-egress 10.213.3.24/29 10.213.3.25 10.213.3.28/30" ;;
+    *) exit 1 ;;
+  esac ;;
   *"ps -q --status running postgres") if [ -e "$S/running" ]; then echo pg1; fi ;;
   *"ps -q --status running breeding-research") if [ -e "$S/app-running" ]; then echo app1; fi ;;
   *"ps -q --status running job-"*) if [ -e "$S/$sql-running" ]; then echo "$sql-id"; fi ;;

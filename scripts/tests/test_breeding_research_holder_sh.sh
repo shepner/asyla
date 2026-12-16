@@ -28,6 +28,14 @@ cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s# --project-directory [^ ]*##" >> "$STUB_LOG"
 case "$*" in
+  # ensure_intake_networks (personal #2290): each dsf-intake network as breeding-research.sh makes it.
+  "network inspect "*) case "${*: -1}" in
+    dsf-intake-edge) echo "bridge true br-dsf-edge 10.213.3.0/29 10.213.3.1 10.213.3.4/30" ;;
+    dsf-intake-backend) echo "bridge true br-dsf-back 10.213.3.8/29 10.213.3.9 10.213.3.12/30" ;;
+    dsf-intake-db) echo "bridge true br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" ;;
+    dsf-intake-egress) echo "bridge false br-dsf-egress 10.213.3.24/29 10.213.3.25 10.213.3.28/30" ;;
+    *) exit 1 ;;
+  esac ;;
   *" config --images") printf '%b' "${STUB_IMAGES:-}" ;;
   *" config --format json "*) printf '%s' "${STUB_CONF:-}" ;;
   "image inspect -f {{.Id}} "*) [ -n "${STUB_ID:-}" ] || exit 1; echo "$STUB_ID" ;;
@@ -141,10 +149,15 @@ if run_br STUB_CONF="$GOOD_CONF" STUB_ID="$DIGEST" -- intake-up \
 else bad "intake-up" "$OUT | $ERR | $LOG"; fi
 
 # No start value and no other service: no BREEDING_RESEARCH_PG_PASSWORD here (env -i), and nothing but the
-# pin's checks and that one up reaches docker (no ps for a password, no pull, no other service).
+# pin's checks, the four dsf-intake network checks (personal #2290; their -f format is net_state's, shown
+# here as FMT) and that one up reaches docker (no ps for a password, no pull, no other service).
 if run_br STUB_CONF="$GOOD_CONF" STUB_ID="$DIGEST" -- intake-up \
-    && [ "$LOG" = "$(printf '%s\n%s\n%s' "docker compose -f compose.yml config --format json intake-page" \
-                       "docker image inspect -f {{.Id}} $PIN" "$UP_LINE")" ] \
+    && [ "$(sed -E 's/^docker network inspect -f .* (dsf-intake-[a-z]+)$/docker network inspect -f FMT \1/' <<< "$LOG")" \
+         = "$(printf '%s\n' "docker compose -f compose.yml config --format json intake-page" \
+                "docker image inspect -f {{.Id}} $PIN" \
+                "docker network inspect -f FMT dsf-intake-edge" "docker network inspect -f FMT dsf-intake-backend" \
+                "docker network inspect -f FMT dsf-intake-db" "docker network inspect -f FMT dsf-intake-egress" \
+                "$UP_LINE")" ] \
     && ! has "$ERR" "BREEDING_RESEARCH_PG_PASSWORD"; then
   ok "intake-up needs no start value: no pg_password, no pull, nothing else run"
 else bad "intake-up needs no start value" "$ERR | $LOG"; fi
