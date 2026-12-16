@@ -208,6 +208,14 @@ services:
     extra_hosts:
       - "dex.asyla.org:10.213.3.2"
       - "vault.asyla.org:10.213.3.2"
+    # No external DNS at all (personal #2290): Docker's resolver forwards a name it does not know to the
+    # host's resolver from d03 itself (the host's 127.0.0.53, a loopback), which no firewall rule here sees,
+    # so the page could send data out in lookups. Pointed at dsf-intake-egress's gateway instead, its
+    # lookups leave from the page's own side and DSF-INTAKE-HOST drops them; container names (intake-backend)
+    # still resolve. A lookup of an outside name times out after ~17 s (measured on d03, 2026-12-16); the
+    # page makes none: Dex and OpenBao are in extra_hosts, the broker is an address.
+    dns:
+      - 10.213.3.25
     volumes:
       # The SPIRE agent's Workload API socket: the directory, not the socket (the agent replaces api.sock
       # when it starts), read-only. The volume belongs to workload-identity-agent (external, below).
