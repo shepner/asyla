@@ -147,6 +147,10 @@ name = "breeding-research"
 # Runs gitea.asyla.org/personal/breeding-research:latest from Gitea's registry on d04 (gap G7); up
 # pulls it only when it is not on the host, and host-maintenance's weekly apps run updates it
 # (breeding-research.sh refresh); a build leaves a running app on the image it has.
+# Except intake-page: its image line in compose.yml takes a registry digest pin for its SPIFFE identity (the
+# operator's decision, #2272); until it has one, apps/breeding-research/breeding_research_holder.py refuses.
+# Only that script's deploy moves the pin, and it recreates intake-page alone (breeding-research.sh
+# intake-up), not through this build (README.md, "The dog-info page").
 # Its Postgres password (breeding-research-postgres; phase 1 of the personal breeding-research plan
 # central-breed-db) is resolved from OpenBao on the workstation and sent over SSH stdin, never a file:
 #   cd ~/local/asyla && python3 core/tools/credentials.py exec BREEDING_RESEARCH_PG_PASSWORD -- python3 projects/asyla-hosts/scripts/build_host.py d03 build --only apps --app breeding-research --apply

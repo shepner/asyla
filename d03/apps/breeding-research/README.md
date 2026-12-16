@@ -116,8 +116,32 @@ and its name is a Pi-hole CNAME only. Nothing about it is in external-access.
 - `/healthz` `saving` shows the stage: `waiting for workload identity`, `waiting for OpenBao login`,
   `waiting for the backend key in OpenBao`, then `ready`. Until `ready`, the pages load and ask, and the
   first capture answers that nothing could be saved.
-- The image is not pinned by digest (`BREEDING_RESEARCH_IMAGE`, as the other services), so SPIRE matches
-  the container on its compose labels, not its image (an operator choice on #2272).
+- Its image line in `compose.yml` takes a registry digest pin, on its own line
+  (`gitea.asyla.org/personal/breeding-research[:<40 hex>]@sha256:<64 hex>`), not
+  `BREEDING_RESEARCH_IMAGE` as the other services (the operator's decision on #2272, 2026-12-15: "Pin by
+  digest"). The line still reads `BREEDING_RESEARCH_IMAGE` (`latest`) until it has one, and until then the
+  holder script below refuses. d05's SPIRE gives the page its identity only while it runs an image whose id
+  d05 lists for it, and d03's CI builds and tags `latest` on d03 before its tests, so only a pin names the
+  registry's image.
+- Only `breeding_research_holder.py deploy` (beside this README) moves the pin: it puts the new image id
+  on d05's list (`add`; its `images` pulls the pin every time, so d03 has it under its digest name even
+  when CI built the same image there), recreates intake-page alone (`breeding-research.sh intake-up`:
+  `compose up -d --no-deps --pull never intake-page`, refused unless the line is a digest pin), waits for
+  `breeding-research.sh intake-verify` (saving `ready` by its SPIFFE identity), then leaves only the new
+  id on d05's list (`only`). The deploy moves no other service: not `up` (build_host.py's `--only apps`),
+  whose whole-project `compose up -d` would recreate breeding-research, intake-backend and the jobs on any
+  untested `latest` d03's CI left there. It needs no value (intake-page's entries hold none). Run it on the
+  workstation, from `~/local/asyla` (`--dry-run` prints the plan and contacts nothing):
+
+  ```bash
+  cd ~/local/asyla && python3 projects/asyla-hosts/d03/apps/breeding-research/breeding_research_holder.py deploy
+  ```
+
+  `add` and `only` also run alone, as the script's docstring shows.
+- A new pin needs its holder `add` (or the whole `deploy`) run right after the merge, before d03's 02:30
+  install and the next weekly refresh: otherwise d03 starts an image whose id d05 does not list, and
+  intake-page loses its identity (saving goes back to `waiting for workload identity`). `add` checks
+  that d03 has this change's `compose.yml` and prints the bootstrap command if it does not.
 - No model yet (`INTAKE_MODEL_URL` unset until theOrg's broker is live): the chat asks fixed questions.
 - It writes to no database itself, so `dbrestore` does not stop it; while the backend is stopped the
   page still loads and a capture fails as above.

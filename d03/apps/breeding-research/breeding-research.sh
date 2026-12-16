@@ -1,5 +1,5 @@
 #!/bin/bash
-# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME]]
+# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME]|image-id SERVICE|intake-up|intake-verify]
 # Image: gitea.asyla.org/personal/breeding-research:latest (its CI publishes it from main and
 # rebuilds it weekly). up and restart pull it only when it is not on this host, so a running app
 # never moves to a new image by itself (host-maintenance's rollback re-tags the old image, then runs
@@ -12,6 +12,8 @@
 # the mirror); dbrestore loads one, dbcheck restore-tests each in a throwaway container.
 # dbreadonly makes the read-only login a desktop client uses (dbclient_from_workstation.sh).
 # jobs shows the scheduled jobs (compose services job-<name>), starts one now, or lets a stopped one go on.
+# images, `image-id SERVICE`, intake-up and `intake-verify` are breeding_research_holder.py's (intake-page's
+# SPIFFE identity, asyla #2272): no value; only intake-up starts anything, and only intake-page.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -788,6 +790,163 @@ do_verify() {
   fi
 }
 
+# The dog-info page's SPIFFE identity (asyla #2272). d05's SPIRE gives intake-page its identity only while
+# it runs an image whose id d05 lists for it; breeding_research_holder.py (beside this script, on the
+# workstation) puts the ids there and calls images, image-id, intake-up and intake-verify here. Not part of verify:
+# host-maintenance's weekly refresh runs verify, and an OpenBao outage must not roll the whole app back.
+INTAKE_SERVICE="intake-page"
+INTAKE_CONTAINER="breeding-research-intake-page"
+INTAKE_WAIT_S="${BREEDING_RESEARCH_INTAKE_WAIT_S:-240}"
+# The line intake-verify prints once intake-page is proven on its identity; breeding_research_holder.py
+# waits for it before d05 drops intake-page's older image ids.
+VERIFY_INTAKE_OK="[INFO] intake-page read its backend key from OpenBao by its SPIFFE identity"
+# /healthz's "saving" words (the repo's app/intake_store.py saving(): fixed words, never a value), cut to
+# plain words so nothing else is ever printed.
+SAVING_PROBE='import json, re, urllib.request
+s = json.load(urllib.request.urlopen("http://127.0.0.1:8081/healthz", timeout=4)).get("saving", "")
+print(s if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9 _.-]{1,80}", s) else "unexpected")'
+
+# Pulls each image of compose.yml that is not on this host (d03's own registry login; its lines to
+# stderr), then lists compose.yml's images, one per line, on stdout only (build_host.py's replica pull;
+# breeding_research_holder.py looks for intake-page's pin there). intake-page's digest pin is pulled every
+# time, even when an image answers to it here: d03's CI builds the same image here and tags it only
+# :latest and :<sha>, so the pin's digest name may be missing (image-id then finds nothing), and the pull
+# proves the registry still has it. Cheap when the image is here; a failed pull is an error.
+do_images() {
+  local img imgs intake_pin
+  # Not a process substitution: its failure would read as "nothing missing".
+  imgs="$(run_compose config --images </dev/null | awk 'NF && !seen[$0]++')" \
+    || { echo "[ERROR] docker compose config failed; not pulling" >&2; return 1; }
+  intake_pin="$(compose_field "$INTAKE_SERVICE" image)" || { echo "[ERROR] not pulling" >&2; return 1; }
+  [[ "$intake_pin" =~ @sha256:[0-9a-f]{64}$ ]] || intake_pin=""
+  while read -r img; do
+    [ -n "$img" ] || continue
+    if [ -n "$intake_pin" ] && [ "$img" = "$intake_pin" ]; then
+      echo "[INFO] Pulling $img ($INTAKE_SERVICE's digest pin: always, so it has its digest name here)" >&2
+    elif docker image inspect "$img" >/dev/null 2>&1 </dev/null; then
+      continue
+    else
+      echo "[INFO] Pulling $img (not on this host)" >&2
+    fi
+    docker pull -q "$img" >&2 </dev/null || { echo "[ERROR] pulling $img failed" >&2; return 1; }
+  done <<< "$imgs"
+  printf '%s\n' "$imgs"
+}
+
+# One field of compose.yml's service $1 as compose resolves it: `image`, or the environment entry named $2.
+# Only that value is printed; the rest of the config stays in this process.
+compose_field() {
+  local conf
+  conf="$(run_compose config --format json "$1" </dev/null)" \
+    || { echo "[ERROR] docker compose config failed" >&2; return 1; }
+  printf '%s' "$conf" | python3 -c '
+import json, sys
+svc = json.load(sys.stdin).get("services", {}).get(sys.argv[1], {})
+print(svc.get("image", "") if sys.argv[2] == "image" else ((svc.get("environment") or {}).get(sys.argv[2]) or ""))' "$1" "$2" \
+    || { echo "[ERROR] cannot read docker compose config" >&2; return 1; }
+}
+
+# The local id of the image compose.yml names for service $1, "sha256:<64 hex>". That image must be pinned
+# by digest (NAME[:TAG]@sha256:<64 hex>): d03's CI builds and tags :latest here before its tests, so only a
+# pin names the registry's image. Docker 29's containerd image store gives a pulled pin the id of its
+# digest; any other id is refused. Nothing and exit 1 otherwise. No pull.
+pinned_image_id() {
+  local ref id digest
+  ref="$(compose_field "$1" image)" || return 1
+  if [ -z "$ref" ]; then
+    echo "[ERROR] image-id: compose.yml has no service $1" >&2
+    return 1
+  fi
+  if [[ ! "$ref" =~ @(sha256:[0-9a-f]{64})$ ]]; then
+    echo "[ERROR] image-id: compose.yml's $1 image $ref is not pinned by digest (NAME@sha256:<64 hex>)" >&2
+    return 1
+  fi
+  digest="${BASH_REMATCH[1]}"
+  if ! id="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null </dev/null)" || [[ ! "$id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "[ERROR] image-id: no image $ref on this host (\`images\` pulls it)" >&2
+    return 1
+  fi
+  if [ "$id" != "$digest" ]; then
+    echo "[ERROR] image-id: the image here for $ref has the id $id, not its digest (not Docker 29's containerd store?)" >&2
+    return 1
+  fi
+  echo "$id"
+}
+
+# `image-id SERVICE`: what SPIRE's agent compares with d05's list before it gives intake-page its identity
+# (breeding_research_holder.py puts it there). Local only: no pull, no value, no start.
+do_image_id() {
+  if [ "$#" -ne 1 ] || [ -z "${1:-}" ]; then
+    echo "[ERROR] image-id takes one service name" >&2
+    return 1
+  fi
+  pinned_image_id "$1"
+}
+
+# intake-up: breeding_research_holder.py deploy's start. It recreates intake-page alone on compose.yml's
+# pin, with up's compose file and project directory (and so its project name), and moves nothing else:
+# --no-deps (intake-backend and postgres stay as they run), --pull never (no image is pulled; `images`
+# pulled the pin, and pinned_image_id proves it is here first). Not up: up's whole-project `compose up -d`
+# would recreate breeding-research, intake-backend and the jobs on whatever :latest is here, and d03's CI
+# builds and tags :latest here before its tests. Refused unless intake-page's image is a digest pin.
+# No start value: intake-page's own entries hold none (compose.yml: "No secret here, of any kind"), and
+# compose reads the other services' name-only entries (POSTGRES_PASSWORD, DATABASE_URL, ...) only for
+# those services, so pg_password does not run and the holder sends nothing over stdin.
+do_intake_up() {
+  pinned_image_id "$INTAKE_SERVICE" >/dev/null || {
+    echo "[ERROR] intake-up: not starting $INTAKE_SERVICE" >&2
+    return 1
+  }
+  echo "[INFO] Recreating $INTAKE_SERVICE alone on compose.yml's pin (--no-deps; no other service moves)"
+  run_compose up -d --no-deps --pull never "$INTAKE_SERVICE" </dev/null
+}
+
+# intake-verify, each step fatal: compose gives intake-page INTAKE_SECRETS=spiffe (then the page takes no key
+# from its environment: the repo's app/intake_serve.py refuses one); it runs and is healthy within
+# INTAKE_WAIT_S on compose.yml's pinned image id; and within the same time its /healthz says saving "ready",
+# so it read the backend key from OpenBao by its SPIFFE identity. Reads the container's State, its image id
+# and /healthz's saving words only, never its Config (which holds its environment).
+do_intake_verify() {
+  local want mode deadline st status started health got saving
+  want="$(pinned_image_id "$INTAKE_SERVICE")" || return 1
+  mode="$(compose_field "$INTAKE_SERVICE" INTAKE_SECRETS)" || return 1
+  if [ "$mode" != spiffe ]; then
+    echo "[ERROR] compose.yml does not give $INTAKE_SERVICE INTAKE_SECRETS=spiffe" >&2
+    return 1
+  fi
+  deadline=$(( $(date +%s) + INTAKE_WAIT_S ))
+  while :; do
+    st="$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$INTAKE_CONTAINER" </dev/null 2>/dev/null)" || {
+      echo "[ERROR] $INTAKE_SERVICE: no container $INTAKE_CONTAINER (up starts it)" >&2
+      return 1
+    }
+    status="" started="" health=""
+    read -r status started health <<< "$st"
+    [ "$status:${health:-}" != running:healthy ] || break
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "[ERROR] $INTAKE_SERVICE is ${status:-unknown}${health:+ ($health)}, not running and healthy after $INTAKE_WAIT_S s; docker logs $INTAKE_CONTAINER has the reason" >&2
+      return 1
+    fi
+    sleep 5
+  done
+  got="$(docker inspect -f '{{.Image}}' "$INTAKE_CONTAINER" </dev/null 2>/dev/null)" || got=""
+  if [ "$got" != "$want" ]; then
+    echo "[ERROR] $INTAKE_SERVICE runs the image ${got:-unknown}, not compose.yml's $want: up recreates it" >&2
+    return 1
+  fi
+  echo "[INFO] $INTAKE_SERVICE healthy on compose.yml's image $want (started $started)"
+  while :; do
+    saving="$(docker exec "$INTAKE_CONTAINER" python -c "$SAVING_PROBE" </dev/null 2>/dev/null)" || saving=""
+    [ "$saving" != ready ] || break
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "[ERROR] $INTAKE_SERVICE's /healthz says saving '${saving:-no answer}', not 'ready', after $INTAKE_WAIT_S s: it has no key from OpenBao by its SPIFFE identity. d05 must list this image id (breeding_research_holder.py), and d03's SPIRE agent must run (workload-identity-agent.sh verify); docker logs $INTAKE_CONTAINER names the stage" >&2
+      return 1
+    fi
+    sleep 5
+  done
+  echo "$VERIFY_INTAKE_OK (saving ready; started $started; image $want)"
+}
+
 # A restored host (pg-data empty, dumps in pgdump/ from the mirror): postgres starts alone and every
 # dump is loaded before the app starts, so the app never starts on an empty or missing database.
 # PG_PENDING stays until all are in, so after a failure the next up goes on with the dumps not yet
@@ -849,6 +1008,7 @@ run_cmd() {
     down) run_compose down ;;
     restart) pg_password && run_compose down && do_up ;;
     verify) do_verify ;;
+    images) do_images ;;
     # Alone, dbrestore refuses (it must be told which database) and dbcheck checks every dump; one
     # database or file only as `$0 dbrestore|dbcheck DB|FILE`.
     dbrestore) do_dbrestore ;;
@@ -866,13 +1026,17 @@ run_cmd() {
 }
 
 usage() {
-  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs ..." >&2
+  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs|image-id|intake-up|intake-verify ..." >&2
   echo "       $0 dbrestore DB|FILE   (DB: $PG_DUMP_DIR/DB.dump; writes to the database the dump was made from; RESTORE_FORCE=1 replaces existing tables)" >&2
   echo "       $0 dbcheck [DB|FILE]   (restore-test every dump, or one, in a throwaway container)" >&2
   echo "       $0 dbmigrate | dbstatus   (apply | list the app image's schema migrations)" >&2
   echo "       $0 dbload < EXPORT.tar    (load a tar of an export directory; dbload_from_workstation.sh EXPORT_DIR sends one)" >&2
   echo "       $0 dbreadonly   (create or update $PG_RO_USER, password on stdin; dbclient_from_workstation.sh setup sends it)" >&2
   echo "       $0 jobs | jobs run NAME | jobs resume NAME   (the scheduled jobs: show, start one now, let a stopped one go on)" >&2
+  echo "       $0 images   (pull compose.yml's images that are not here and intake-page's digest pin always, then list them; breeding_research_holder.py)" >&2
+  echo "       $0 image-id SERVICE   (alone: the id here of the image compose.yml pins for it by digest)" >&2
+  echo "       $0 intake-up   (alone: recreate intake-page only, --no-deps, on its digest pin; no pull)" >&2
+  echo "       $0 intake-verify   (alone: intake-page healthy on its pinned image, /healthz saving ready by its SPIFFE identity)" >&2
 }
 
 if [ $# -eq 0 ]; then
@@ -889,6 +1053,20 @@ if [ "$1" = jobs ] && [ $# -gt 1 ]; then
   rc=0
   do_jobs "${@:2}" || rc=$?
   exit "$rc"
+fi
+
+# breeding_research_holder.py's: each stands alone.
+if [ "$1" = image-id ]; then
+  do_image_id "${@:2}" || exit 1
+  exit 0
+fi
+if [ "$1" = intake-verify ] || [ "$1" = intake-up ]; then
+  if [ $# -ne 1 ]; then
+    echo "[ERROR] $1 stands alone (no other switch, no argument)" >&2
+    exit 2
+  fi
+  "do_${1/-/_}" || exit 1
+  exit 0
 fi
 
 if { [ "$1" = dbrestore ] || [ "$1" = dbcheck ]; } && [ $# -eq 2 ]; then
