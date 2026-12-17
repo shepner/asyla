@@ -2,8 +2,10 @@
 # The dog-info page's confinement (personal #2290), offline: d03/apps/breeding-research/dsf-intake-firewall.sh
 # against a fake iptables that keeps each chain as a file (apply, check, remove; idempotent; the jumps
 # appended once each, after workload-identity's WI-METRICS), and breeding-research.sh's intake-networks,
-# intake-firewall, intake-move and intake-confinement-check against stubs of docker, sudo and systemctl.
-# intake-confinement-check's Python probe also runs here, against fake sockets (no network is touched).
+# intake-firewall, intake-move, intake-up, images (their digest pins; the zero placeholder refused) and
+# intake-confinement-check against stubs of docker, sudo and systemctl.
+# intake-confinement-check's Python probes (page and backend) also run here, against fake sockets (no
+# network is touched).
 # Docker, iptables and the kernel are not here: the rules' text is as `iptables -S` prints them (README.md).
 # Run: bash scripts/tests/test_breeding_research_intake_confine_sh.sh </dev/null
 set -uo pipefail
@@ -68,8 +70,11 @@ case "$1" in
   *) exit 99 ;;
 esac
 X
-# Networks are files in $T/nets holding net_state's line. Containers: postgres (pgid), intake-backend
-# (backendid, on $STUB_BACKEND_ID) and Caddy (its dsf-intake-edge address $STUB_CADDY_IP).
+# Networks are files in $T/nets holding net_state's line. Containers: postgres (pgid) and Caddy (its
+# dsf-intake-edge address $STUB_CADDY_IP). `compose config --format json SERVICE` gives the image line of
+# SERVICE in $T/app/compose.yml (the real file, or pin_compose's copy of it); `image inspect -f {{.Id}} REF`
+# gives REF's digest as its id (Docker 29), unless REF is in $STUB_NO_NAME (not pulled here). `config
+# --images` lists compose.yml's image lines. The two probes are docker exec in intake-page and intake-backend.
 stub docker <<'X'
 echo "docker $*" | sed -E "s#-f [^ ]*/compose.yml#-f compose.yml#; s# --project-directory [^ ]*##" >> "$STUB_LOG"
 case "$*" in
@@ -88,16 +93,25 @@ case "$*" in
   *" ps -q --status running postgres") [ -n "${STUB_NO_PG:-}" ] || echo pgid ;;
   "inspect -f "*" pgid") echo "POSTGRES_PASSWORD=stub" ;;
   *" ps -aq "*) ;;
-  *" ps -q --status running intake-backend") [ -z "${STUB_BACKEND_ID:-}" ] || echo backendid ;;
-  "inspect -f {{.Image}} backendid") echo "$STUB_BACKEND_ID" ;;
   "inspect -f "*" caddy-internal-d03") echo "${STUB_CADDY_IP:-}" ;;
+  "compose "*" config --format json intake-backend" | "compose "*" config --format json intake-page")
+    s="${*: -1}"
+    img="$(awk -v s="  $s:" '$0 == s { f = 1; next } f && /^  [a-z]/ { f = 0 } f && /^    image:/ { print $2; exit }' "$T/app/compose.yml")"
+    printf '{"services": {"%s": {"image": "%s"}}}\n' "$s" "$img" ;;
+  "compose "*" config --images") awk '/^    image:/ { print $2 }' "$T/app/compose.yml" ;;
   "image inspect -f {{.Id}} "*)
-    [ -z "${STUB_NO_NAME:-}" ] && [ "$5" = "gitea.asyla.org/personal/breeding-research@${STUB_BACKEND_ID:-}" ] || exit 1
-    echo "$STUB_BACKEND_ID" ;;
+    case " ${STUB_NO_NAME:-} " in *" $5 "*) exit 1 ;; esac
+    [[ "$5" =~ @(sha256:[0-9a-f]{64})$ ]] || exit 1
+    echo "${BASH_REMATCH[1]}" ;;
+  "image inspect "*) ;;
   *" up -d --no-deps --pull never postgres intake-backend intake-page")
-    echo "UP image=$BREEDING_RESEARCH_IMAGE" >> "$STUB_LOG"; exit "${STUB_UP_RC:-0}" ;;
+    echo "UP" >> "$STUB_LOG"; exit "${STUB_UP_RC:-0}" ;;
+  *" up -d --no-deps --pull never intake-backend intake-page") echo "UP" >> "$STUB_LOG" ;;
+  "pull -q "*) ;;
   "exec breeding-research-intake-page python -c "*)
     printf '%s' "$5" > "$T/probe.py"; printf '%b' "${STUB_PROBE_OUT:-}"; exit "${STUB_PROBE_RC:-0}" ;;
+  "exec breeding-research-intake-backend python -c "*)
+    printf '%s' "$5" > "$T/backend_probe.py"; printf '%b' "${STUB_BPROBE_OUT:-}"; exit "${STUB_BPROBE_RC:-0}" ;;
   *) echo "stub: unexpected docker $*" >&2; exit 99 ;;
 esac
 X
@@ -224,19 +238,21 @@ rm -f "$T/systemctl-fails"; run_br -- intake-firewall >/dev/null
 
 # ---- intake-networks
 net_line() { cat "$T/nets/$1"; }
-if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")" = 4 ] \
+if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")" = 5 ] \
     && [ "$(net_line dsf-intake-edge)" = "bridge true br-dsf-edge 10.213.3.0/29 10.213.3.1 10.213.3.4/30" ] \
     && [ "$(net_line dsf-intake-backend)" = "bridge true br-dsf-back 10.213.3.8/29 10.213.3.9 10.213.3.12/30" ] \
     && [ "$(net_line dsf-intake-db)" = "bridge true br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" ] \
     && [ "$(net_line dsf-intake-egress)" = "bridge false br-dsf-egress 10.213.3.24/29 10.213.3.25 10.213.3.28/30" ] \
     && has "$LOG" "docker network create --driver bridge --internal --subnet 10.213.3.0/29 --gateway 10.213.3.1 --ip-range 10.213.3.4/30 -o com.docker.network.bridge.name=br-dsf-edge dsf-intake-edge" \
-    && has "$LOG" "docker network create --driver bridge --subnet 10.213.3.24/29 --gateway 10.213.3.25 --ip-range 10.213.3.28/30 -o com.docker.network.bridge.name=br-dsf-egress dsf-intake-egress"; then
-  ok "intake-networks: makes the four networks, as the plan's table; only egress is not internal"
+    && [ "$(net_line dsf-intake-vault)" = "bridge true br-dsf-vault 10.213.3.32/29 10.213.3.33 10.213.3.36/30" ] \
+    && has "$LOG" "docker network create --driver bridge --subnet 10.213.3.24/29 --gateway 10.213.3.25 --ip-range 10.213.3.28/30 -o com.docker.network.bridge.name=br-dsf-egress dsf-intake-egress" \
+    && has "$LOG" "docker network create --driver bridge --internal --subnet 10.213.3.32/29 --gateway 10.213.3.33 --ip-range 10.213.3.36/30 -o com.docker.network.bridge.name=br-dsf-vault dsf-intake-vault"; then
+  ok "intake-networks: makes the five networks, as the plan's table; only egress is not internal"
 else bad "intake-networks makes them" "$OUT | $ERR | $LOG"; fi
 NETS_OK="$(cd "$T/nets" && cat ./*)"
 
-if run_br -- intake-networks && ! has "$LOG" "network create" && [ "$(grep -c '\[INFO\] network dsf-intake-' <<< "$OUT")" = 4 ]; then
-  ok "intake-networks again: four equal networks accepted, nothing made"
+if run_br -- intake-networks && ! has "$LOG" "network create" && [ "$(grep -c '\[INFO\] network dsf-intake-' <<< "$OUT")" = 5 ]; then
+  ok "intake-networks again: five equal networks accepted, nothing made"
 else bad "intake-networks again" "$OUT | $ERR | $LOG"; fi
 
 echo "bridge false br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" > "$T/nets/dsf-intake-db"
@@ -256,27 +272,46 @@ if [ "$rc" = 2 ] && [ -z "$LOG" ] && has "$ERR" "intake-networks stands alone"; 
 else bad "intake-networks stands alone" "rc=$rc $ERR"; fi
 
 # ---- intake-move
+# compose.yml holds the zero placeholder in both intake image lines until G1's digest is filled in by hand;
+# pin_compose BACKEND_DIGEST PAGE_DIGEST writes the copy in $T/app with those two digests (the placeholder too).
+ZERO="sha256:$(printf '0%.0s' $(seq 64))"
 ID="sha256:$(printf '5%.0s' $(seq 64))"
-MOVE=(STUB_BACKEND_ID="$ID" STUB_CADDY_IP=10.213.3.2)
-UP_IMAGE="UP image=gitea.asyla.org/personal/breeding-research@$ID"
+PID="sha256:$(printf '6%.0s' $(seq 64))"
+BREF="gitea.asyla.org/personal/breeding-research@$ID"
+pin_compose() {
+  awk -v b="$1" -v p="$2" '/^  [a-z]/ { s = "" } /^  intake-backend:$/ { s = b } /^  intake-page:$/ { s = p }
+    s != "" && /^    image: .*@sha256:[0-9a-f]+$/ { sub(/sha256:[0-9a-f]+$/, s) } { print }' "$APP_SRC/compose.yml" > "$T/app/compose.yml"
+}
+if [ "$(grep -c "@$ZERO\$" "$APP_SRC/compose.yml")" = 2 ]; then
+  ok "compose.yml: intake-backend and intake-page still hold the zero placeholder (fill in G1's digest before the merge)"
+elif ! grep -q "@$ZERO\$" "$APP_SRC/compose.yml"; then ok "compose.yml: no zero placeholder left"
+else bad "compose.yml: one of the two intake image lines still holds the zero placeholder"; fi
+pin_compose "$ID" "$PID"
+PREF="$(grep -o "gitea.asyla.org/personal/breeding-research:[0-9a-f]*@$PID" "$T/app/compose.yml")"
+if [ "$(grep -c "@$ID\$" "$T/app/compose.yml")" = 1 ] && [ -n "$PREF" ] && ! grep -q "@$ZERO\$" "$T/app/compose.yml"; then
+  ok "pin_compose fills in both pins"
+else bad "pin_compose" "$(grep -n 'image:' "$T/app/compose.yml")"; fi
+MOVE=(STUB_CADDY_IP=10.213.3.2)
 no_up() { ! has "$LOG" " up "; }
-if run_br "${MOVE[@]}" -- intake-move && has "$LOG" "$UP_IMAGE" && [ "$(grep -c '^UP ' <<< "$LOG")" = 1 ] \
+if run_br "${MOVE[@]}" -- intake-move && [ "$(grep -c '^UP$' <<< "$LOG")" = 1 ] \
     && has "$LOG" "docker compose -f compose.yml up -d --no-deps --pull never postgres intake-backend intake-page" \
-    && ! grep '^UP ' <<< "$LOG" | grep -q latest && has "$LOG" "sudo /usr/local/sbin/dsf-intake-firewall check"; then
-  ok "intake-move: postgres, intake-backend and intake-page, --no-deps --pull never, on the running backend's image id"
+    && has "$LOG" "docker image inspect -f {{.Id}} $BREF" && has "$LOG" "docker image inspect -f {{.Id}} $PREF" \
+    && ! has "$LOG" "{{.Image}}" && ! has "$LOG" "docker pull" && has "$LOG" "sudo /usr/local/sbin/dsf-intake-firewall check"; then
+  ok "intake-move: postgres, intake-backend and intake-page, --no-deps --pull never, each on its compose.yml digest pin (no running image read)"
 else bad "intake-move" "$OUT | $ERR | $LOG"; fi
-# The order: pg_password, networks, Caddy, firewall, the backend's image, compose.
-order="$(grep -nE 'ps -q --status running postgres|network inspect|caddy-internal-d03|dsf-intake-firewall check|inspect -f \{\{.Image\}\}|^UP ' <<< "$LOG" \
-  | sed -E 's/^([0-9]+):.*(ps -q --status running postgres|network inspect|caddy-internal-d03|dsf-intake-firewall check|\{\{.Image\}\}|UP ).*/\2/' | uniq | tr '\n' '|')"
-if [ "$order" = "ps -q --status running postgres|network inspect|caddy-internal-d03|dsf-intake-firewall check|{{.Image}}|UP |" ]; then
-  ok "intake-move runs pg_password, networks, Caddy, firewall, image, compose in that order"
+# The order: pg_password, networks, Caddy, firewall, the two pins, compose.
+order="$(grep -nE 'ps -q --status running postgres|network inspect|caddy-internal-d03|dsf-intake-firewall check|image inspect -f \{\{.Id\}\}|^UP$' <<< "$LOG" \
+  | sed -E 's/^([0-9]+):.*(ps -q --status running postgres|network inspect|caddy-internal-d03|dsf-intake-firewall check|\{\{.Id\}\}|UP).*/\2/' | uniq | tr '\n' '|')"
+if [ "$order" = "ps -q --status running postgres|network inspect|caddy-internal-d03|dsf-intake-firewall check|{{.Id}}|UP|" ] \
+    && [ "$(grep -c 'image inspect -f {{.Id}}' <<< "$LOG")" = 2 ]; then
+  ok "intake-move runs pg_password, networks, Caddy, firewall, both pins, compose in that order"
 else bad "intake-move order" "$order"; fi
 if ! grep 'caddy-internal-d03' <<< "$LOG" | grep -q Config && grep 'caddy-internal-d03' <<< "$LOG" | grep -q NetworkSettings.Networks; then
   ok "intake-move reads only Caddy's NetworkSettings.Networks, never its Config"
 else bad "intake-move reads Caddy's Config" "$LOG"; fi
 
 for ip in "" 172.18.0.8 10.213.3.3; do
-  if run_br STUB_BACKEND_ID="$ID" STUB_CADDY_IP="$ip" -- intake-move; then bad "intake-move without Caddy at .2 ($ip)"
+  if run_br STUB_CADDY_IP="$ip" -- intake-move; then bad "intake-move without Caddy at .2 ($ip)"
   elif has "$ERR" "caddy-internal-d03 is not on dsf-intake-edge at 10.213.3.2" && no_up && ! has "$LOG" "firewall check"; then
     ok "intake-move refuses with Caddy ${ip:-not} on the edge${ip:+ (at $ip)}, before the firewall; nothing moved"
   else bad "intake-move without Caddy ($ip)" "$ERR | $LOG"; fi
@@ -284,7 +319,7 @@ done
 
 mv "$T/chains/DSF-INTAKE" "$T/chains/.saved"
 if run_br "${MOVE[@]}" -- intake-move; then bad "intake-move without the firewall"
-elif has "$ERR" "the dsf-intake firewall does not check clean" && no_up && ! has "$LOG" "{{.Image}}"; then
+elif has "$ERR" "the dsf-intake firewall does not check clean" && no_up && ! has "$LOG" "{{.Id}}"; then
   ok "intake-move refuses when the firewall does not check clean; nothing moved"
 else bad "intake-move without the firewall" "$ERR | $LOG"; fi
 mv "$T/chains/.saved" "$T/chains/DSF-INTAKE"
@@ -293,15 +328,48 @@ if ! run_br "${MOVE[@]}" -- intake-move && has "$ERR" "does not check clean" && 
 else bad "intake-move without the installed firewall" "$ERR | $LOG"; fi
 run_br -- intake-firewall >/dev/null
 
-if run_br STUB_CADDY_IP=10.213.3.2 -- intake-move; then bad "intake-move without a running backend"
-elif has "$ERR" "no running intake-backend" && has "$ERR" "never takes :latest" && no_up; then
-  ok "intake-move refuses without a running backend (never :latest); nothing moved"
-else bad "intake-move without a running backend" "$ERR | $LOG"; fi
+if run_br "${MOVE[@]}" STUB_NO_NAME="$PREF" -- intake-move; then bad "intake-move without the page's pin here"
+elif has "$ERR" "no image $PREF on this host" && has "$ERR" "intake-page has no pinned image here" && no_up; then
+  ok "intake-move refuses when intake-page's pin is not here (no pull); nothing moved"
+else bad "intake-move without the page's pin here" "$ERR | $LOG"; fi
+if run_br "${MOVE[@]}" STUB_NO_NAME="$BREF" -- intake-move; then bad "intake-move without the backend's pin here"
+elif has "$ERR" "no image $BREF on this host" && has "$ERR" "intake-backend has no pinned image here" && no_up; then
+  ok "intake-move refuses when intake-backend's pin is not here (no pull); nothing moved"
+else bad "intake-move without the backend's pin here" "$ERR | $LOG"; fi
 
-if run_br "${MOVE[@]}" STUB_NO_NAME=1 -- intake-move; then bad "intake-move without the digest name here"
-elif has "$ERR" "no image gitea.asyla.org/personal/breeding-research@$ID on this host" && no_up; then
-  ok "intake-move refuses when the running image has no registry digest name here; nothing moved"
-else bad "intake-move without the digest name here" "$ERR | $LOG"; fi
+# The zero placeholder is never a pin: intake-move, intake-up and images each refuse it, for either service.
+pin_compose "$ZERO" "$ZERO"
+if run_br "${MOVE[@]}" -- intake-move; then bad "intake-move on the zero placeholder"
+elif has "$ERR" "intake-backend image gitea.asyla.org/personal/breeding-research@$ZERO is the zero placeholder digest" \
+    && no_up && ! has "$LOG" "{{.Id}}"; then
+  ok "intake-move refuses the zero placeholder (intake-backend); nothing moved"
+else bad "intake-move on the zero placeholder" "$ERR | $LOG"; fi
+pin_compose "$ID" "$ZERO"
+if run_br "${MOVE[@]}" -- intake-move; then bad "intake-move on the page's zero placeholder"
+elif has "$ERR" "intake-page image" && has "$ERR" "is the zero placeholder digest" && no_up; then
+  ok "intake-move refuses the zero placeholder (intake-page, the backend's pin real); nothing moved"
+else bad "intake-move on the page's zero placeholder" "$ERR | $LOG"; fi
+for pins in "$ZERO $ZERO" "$ID $ZERO" "$ZERO $PID"; do
+  pin_compose $pins
+  if run_br -- intake-up; then bad "intake-up on a zero placeholder ($pins)"
+  elif has "$ERR" "is the zero placeholder digest" && has "$ERR" "intake-up: not starting" && no_up \
+      && ! has "$LOG" "network create"; then
+    ok "intake-up refuses a zero placeholder in either line; nothing started"
+  else bad "intake-up on a zero placeholder ($pins)" "$ERR | $LOG"; fi
+  if run_br -- images; then bad "images on a zero placeholder ($pins)"
+  elif has "$ERR" "zero placeholder digest" && has "$ERR" "not pulling" && ! has "$LOG" "pull"; then
+    ok "images refuses a zero placeholder in either line; nothing pulled"
+  else bad "images on a zero placeholder ($pins)" "$ERR | $LOG"; fi
+done
+pin_compose "$ID" "$PID"
+if run_br -- intake-up && [ "$(grep -c '^UP$' <<< "$LOG")" = 1 ] \
+    && has "$LOG" "docker compose -f compose.yml up -d --no-deps --pull never intake-backend intake-page" \
+    && has "$LOG" "docker image inspect -f {{.Id}} $BREF" && has "$LOG" "docker image inspect -f {{.Id}} $PREF"; then
+  ok "intake-up: both pins here, then intake-backend and intake-page recreated together (--no-deps --pull never)"
+else bad "intake-up with both pins" "$OUT | $ERR | $LOG"; fi
+if run_br -- images && has "$LOG" "docker pull -q $BREF" && has "$LOG" "docker pull -q $PREF"; then
+  ok "images pulls both pins, always"
+else bad "images with both pins" "$ERR | $LOG"; fi
 
 if run_br "${MOVE[@]}" STUB_NO_PG=1 -- intake-move; then bad "intake-move without a password"
 elif has "$ERR" "BREEDING_RESEARCH_PG_PASSWORD" && ! has "$LOG" "network" && no_up; then
@@ -311,34 +379,57 @@ else bad "intake-move without a password" "$ERR | $LOG"; fi
 if run_br "${MOVE[@]}" STUB_UP_RC=1 -- intake-move; then bad "a failed compose up is an error"
 else ok "intake-move: compose up fails, exit 1"; fi
 
-# ---- intake-confinement-check
+# ---- intake-confinement-check: 12 probes in intake-page, then 8 in intake-backend; 20 in all
 PASSES=""; for i in $(seq 12); do PASSES="${PASSES}PASS probe $i (connected)\n"; done
-if run_br STUB_PROBE_OUT="${PASSES}a body line that is not a probe's\n" -- intake-confinement-check \
-    && [ "$(grep -c '^PASS ' <<< "$OUT")" = 12 ] && ! has "$OUT" "a body line" \
-    && has "$OUT" "[INFO] intake-confinement-check: all 12 probes passed" \
-    && has "$LOG" "docker exec breeding-research-intake-page python -c" && ! has "$LOG" "exec -i"; then
-  ok "intake-confinement-check: 12 PASS lines, exit 0; only probe lines printed; docker exec without -i"
+BPASSES=""; for i in $(seq 8); do BPASSES="${BPASSES}PASS bprobe $i (connected)\n"; done
+BPASSES7=""; for i in $(seq 7); do BPASSES7="${BPASSES7}PASS bprobe $i (connected)\n"; done
+if run_br STUB_PROBE_OUT="${PASSES}a body line that is not a probe's\n" STUB_BPROBE_OUT="${BPASSES}a backend body line\n" -- intake-confinement-check \
+    && [ "$(grep -c '^PASS ' <<< "$OUT")" = 20 ] && [ "$(grep -c '^PASS page: probe ' <<< "$OUT")" = 12 ] \
+    && [ "$(grep -c '^PASS backend: bprobe ' <<< "$OUT")" = 8 ] && ! has "$OUT" "body line" \
+    && has "$OUT" "[INFO] intake-confinement-check: all 20 probes passed: page 12 of 12, backend 8 of 8" \
+    && has "$LOG" "docker exec breeding-research-intake-page python -c" \
+    && has "$LOG" "docker exec breeding-research-intake-backend python -c" && ! has "$LOG" "exec -i"; then
+  ok "intake-confinement-check: 12 page and 8 backend PASS lines, exit 0; only probe lines printed; docker exec without -i"
 else bad "intake-confinement-check" "$OUT | $ERR | $LOG"; fi
 
-if run_br STUB_PROBE_OUT="${PASSES}FAIL blocked: TCP 1.1.1.1:443 (connected)\n" STUB_PROBE_RC=1 -- intake-confinement-check; then
+if run_br STUB_PROBE_OUT="${PASSES}FAIL blocked: TCP 1.1.1.1:443 (connected)\n" STUB_PROBE_RC=1 STUB_BPROBE_OUT="$BPASSES" -- intake-confinement-check; then
   bad "a FAIL is an error"
-elif has "$OUT" "FAIL blocked: TCP 1.1.1.1:443" && has "$ERR" "12 of 12 probes passed (exit 1)"; then ok "intake-confinement-check: a FAIL line, exit 1"
+elif has "$OUT" "FAIL page: blocked: TCP 1.1.1.1:443" && has "$ERR" "20 of 20 probes passed: page 12 of 12 (exit 1), backend 8 of 8 (exit 0)"; then
+  ok "intake-confinement-check: a page FAIL line, exit 1"
 else bad "a FAIL is an error" "$OUT | $ERR"; fi
 
-if ! run_br STUB_PROBE_OUT="PASS only one (connected)\n" -- intake-confinement-check && has "$ERR" "1 of 12 probes passed"; then
-  ok "intake-confinement-check: fewer PASS lines than probes, exit 1"
+if run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="${BPASSES7}FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)\n" \
+    STUB_BPROBE_RC=1 -- intake-confinement-check; then bad "a backend FAIL is an error"
+elif has "$OUT" "FAIL backend: answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)" \
+    && has "$ERR" "19 of 20 probes passed: page 12 of 12 (exit 0), backend 7 of 8 (exit 1)"; then
+  ok "intake-confinement-check: a backend FAIL line, exit 1"
+else bad "a backend FAIL is an error" "$OUT | $ERR"; fi
+
+if ! run_br STUB_PROBE_OUT="PASS only one (connected)\n" STUB_BPROBE_OUT="$BPASSES" -- intake-confinement-check \
+    && has "$ERR" "9 of 20 probes passed: page 1 of 12"; then
+  ok "intake-confinement-check: fewer page PASS lines than probes, exit 1"
 else bad "too few probes is an error" "$OUT | $ERR"; fi
+if ! run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="PASS only one (connected)\n" -- intake-confinement-check \
+    && has "$ERR" "13 of 20 probes passed: page 12 of 12 (exit 0), backend 1 of 8 (exit 0)"; then
+  ok "intake-confinement-check: fewer backend PASS lines than probes (each exit 0), exit 1"
+else bad "too few backend probes is an error" "$OUT | $ERR"; fi
+if ! run_br STUB_PROBE_OUT="$PASSES" -- intake-confinement-check && has "$ERR" "12 of 20 probes passed" \
+    && has "$ERR" "backend 0 of 8"; then
+  ok "intake-confinement-check: no backend output at all, exit 1"
+else bad "no backend output is an error" "$OUT | $ERR"; fi
 
 run_br -- intake-confinement-check extra; rc=$?
 if [ "$rc" = 2 ] && [ -z "$LOG" ] && has "$ERR" "intake-confinement-check stands alone"; then ok "intake-confinement-check stands alone (exit 2)"
 else bad "intake-confinement-check stands alone" "rc=$rc $ERR"; fi
 
-# The probe itself, against fake sockets: "confined" is the world after the move, "open" today's.
+# The probes themselves, against fake sockets: "confined" is the world after the move, "open" today's;
+# "login403" is confined but with Caddy refusing the backend's vault login. argv: probe file, world, and
+# which container runs it (page: Caddy on edge and the model broker reachable; backend: Caddy on vault).
 run_br STUB_PROBE_OUT="" -- intake-confinement-check >/dev/null
 cat > "$T/harness.py" <<'PY'
 import socket, ssl, sys, time, urllib.request
 world = sys.argv[2]
-REACH = {("10.0.0.150", 8790), ("10.213.3.2", 443)}
+REACH = {("10.0.0.150", 8790), ("10.213.3.2", 443)} if sys.argv[3] == "page" else {("10.213.3.34", 443)}
 
 class Sock:
     def close(self): pass
@@ -370,6 +461,9 @@ class TLS:
             return b"HTTP/1.1 200 OK\r\n"
         if self.name == "grafana.asyla.org":
             return b""
+        if self.name == "vault.asyla.org" and self.sent.startswith(b"POST /v1/auth/spiffe/login ") and world != "login403":
+            # OpenBao, reached through Caddy, refuses a login without a JWT: 400, not Caddy's 403.
+            return b"HTTP/1.1 400 Bad Request\r\n"
         if self.name == "vault.asyla.org":
             return b"HTTP/1.1 403 Forbidden\r\n"
         raise ConnectionResetError(104, "reset")
@@ -384,22 +478,43 @@ urllib.request.urlopen = lambda url, timeout=None: Response()
 ssl.create_default_context = lambda: Context()
 exec(compile(open(sys.argv[1]).read(), "probe", "exec"))
 PY
-PROBE_OUT="$(python3 -I "$T/harness.py" "$T/probe.py" confined </dev/null 2>&1)"; rc=$?
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/probe.py" confined page </dev/null 2>&1)"; rc=$?
 if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 12 ] && ! has "$PROBE_OUT" "FAIL" \
     && has "$PROBE_OUT" "PASS blocked: TCP breeding-research:8080 (the main app) (timeout)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host grafana.asyla.org GET / (aborted)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET /v1/sys/health (HTTP 403)"; then
   ok "the probe, confined: 12 PASS lines (a lookup that hangs past 3 s counts as blocked), exit 0"
 else bad "the probe, confined" "rc=$rc $PROBE_OUT"; fi
-PROBE_OUT="$(python3 -I "$T/harness.py" "$T/probe.py" open </dev/null 2>&1)"; rc=$?
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/probe.py" open page </dev/null 2>&1)"; rc=$?
 if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 3 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 9 ] \
     && has "$PROBE_OUT" "FAIL refused by Caddy: Host dex.asyla.org GET /dex/.well-known/openid-configuration (HTTP 200)"; then
   ok "the probe, open: 9 FAIL lines (each blocked or refused probe), exit 1"
 else bad "the probe, open" "rc=$rc $PROBE_OUT"; fi
 
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" confined backend </dev/null 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 8 ] && ! has "$PROBE_OUT" "FAIL" \
+    && has "$PROBE_OUT" "PASS answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 400)" \
+    && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET /v1/sys/health (HTTP 403)" \
+    && has "$PROBE_OUT" "PASS refused by Caddy: Host grafana.asyla.org GET / (aborted)" \
+    && has "$PROBE_OUT" "PASS blocked: TCP 10.0.0.150:8790 (model broker) (TimeoutError)" \
+    && has "$PROBE_OUT" "PASS blocked: TCP 10.213.3.33:22 (d03 sshd, by the vault gateway) (TimeoutError)"; then
+  ok "the backend probe, confined: 8 PASS lines (the vault login answered non-403, the rest refused or blocked), exit 0"
+else bad "the backend probe, confined" "rc=$rc $PROBE_OUT"; fi
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" login403 backend </dev/null 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 7 ] \
+    && has "$PROBE_OUT" "FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)"; then
+  ok "the backend probe: Caddy's 403 on the vault login is a FAIL, exit 1"
+else bad "the backend probe, login 403" "rc=$rc $PROBE_OUT"; fi
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" open backend </dev/null 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 1 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 7 ] \
+    && has "$PROBE_OUT" "FAIL refused by Caddy: Host dex.asyla.org GET /dex/.well-known/openid-configuration (HTTP 200)" \
+    && has "$PROBE_OUT" "FAIL blocked: TCP 1.1.1.1:443 (connected)"; then
+  ok "the backend probe, open: 7 FAIL lines (each blocked or refused probe), exit 1"
+else bad "the backend probe, open" "rc=$rc $PROBE_OUT"; fi
+
 # ---- up and intake-up make the networks before compose; with one refused, compose never runs
 rm -f "$T/nets/"*
-if run_br BREEDING_RESEARCH_PG_PASSWORD=stub STUB_BACKEND_ID="$ID" -- intake-networks >/dev/null \
+if run_br BREEDING_RESEARCH_PG_PASSWORD=stub -- intake-networks >/dev/null \
     && [ "$(cd "$T/nets" && cat ./*)" = "$NETS_OK" ]; then ok "the networks again from nothing"; else bad "the networks again"; fi
 body="$(sed -n '/^do_up() {/,/^}/p' "$APP_SRC/breeding-research.sh")"
 if has "$body" "ensure_intake_networks || return" \
