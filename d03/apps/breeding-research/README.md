@@ -161,7 +161,7 @@ Check from d03's Caddy container: `GET http://breeding-research-intake-page:8081
 
 #### The dog-info page's confinement (personal #2290)
 
-The page and its backend leave `breeding_research_net` for four networks of their own, each with a fixed
+The page and its backend leave `breeding_research_net` for five networks of their own, each with a fixed
 bridge name so the firewall can name it. `breeding-research.sh` makes them when missing (`up`, `intake-up`,
 `rebuild` and `intake-networks`) and refuses one that exists with other settings; it never changes or
 removes one.
@@ -172,16 +172,20 @@ removes one.
 | `dsf-intake-backend` | `br-dsf-back` | yes | 10.213.3.8/29 | page .10, backend .11 |
 | `dsf-intake-db` | `br-dsf-db` | yes | 10.213.3.16/29 | backend .18, postgres .19 |
 | `dsf-intake-egress` | `br-dsf-egress` | no | 10.213.3.24/29 | page .26 alone |
+| `dsf-intake-vault` | `br-dsf-vault` | yes | 10.213.3.32/29 | Caddy .34, backend .35 |
 
 - The backend is on internal networks only, so it has no route out at all. Postgres stays on
   `breeding_research_net` as well.
+- `dsf-intake-vault` is the backend's only way to OpenBao, through Caddy, for its SPIFFE login and its
+  two secrets. It is internal, so it has no route out, and it needs no new firewall rule:
+  `dsf-intake-firewall.sh`'s `INPUT -i br-dsf-+` guard already covers `br-dsf-vault`.
 - The firewall is `dsf-intake-firewall.sh` (`apply`, `check`, `remove`), installed as
   `/usr/local/sbin/dsf-intake-firewall` and run by `dsf-intake-firewall.service` before each start of
   Docker. From `br-dsf-egress` it lets through only new TCP to theOrg's model broker (10.0.0.150:8790) and
   the answers; it drops the internet, the LAN, d03's published ports and DNS. Nothing on any `br-dsf-*`
   bridge reaches d03 itself.
 - Subcommands:
-  - `intake-networks` makes or checks the four networks.
+  - `intake-networks` makes or checks the five networks.
   - `intake-firewall` installs or refreshes the script and its unit, enables and starts the unit, then
     checks the rules.
   - `intake-move` recreates postgres, intake-backend and intake-page on compose.yml's networks
@@ -189,10 +193,26 @@ removes one.
     10.213.3.2 and the firewall checks clean.
   - `intake-confinement-check` probes from inside the page: the broker, Caddy and the backend must
     answer; the internet, d03's sshd and published ports, Postgres, the main app and external DNS must
-    fail; Caddy must refuse other names. It prints one PASS or FAIL line per probe.
-- `intake-move` runs the backend on the image it runs now, pinned by that image's id, never on d03's local
-  `:latest`: d03's CI builds and tags `:latest` here before its tests, so it can be an untested build. The
-  page keeps compose.yml's digest pin.
+    fail; Caddy must refuse other names. Then 8 probes from inside the backend: its one OpenBao login
+    must be answered; Caddy must refuse vault `/v1/sys/health` and Host dex and Host grafana; 1.1.1.1:443,
+    the broker 10.0.0.150:8790, DNS for example.com and the gateway .33 must be blocked. 20 probes in all
+    (12 page, 8 backend); it prints one PASS or FAIL line per probe.
+- Both the backend and the page run on compose.yml's digest pins, never on d03's local `:latest` (d03's
+  CI tags `:latest` here before its tests, so it can be an untested build). `intake-up` recreates the two
+  together, `--no-deps --pull never`, and nothing else.
+- Pins: a pin is moved by hand in both image lines, through breeding-research's ordered deploy. The
+  scripts refuse an all-zero placeholder digest. The holder (`breeding_research_holder.py`) acts on both
+  SPIFFE IDs, `.../intake-page` and `.../intake-backend`.
+- Rollback:
+
+  ```
+  cd ~/local/asyla && python3 core/tools/credentials.py exec BREEDING_RESEARCH_INTAKE_PASSWORD BREEDING_RESEARCH_INTAKE_BACKEND_KEY -- projects/asyla-hosts/scripts/app_switch.sh d03 breeding-research intake-rollback BREEDING_RESEARCH_INTAKE_PASSWORD BREEDING_RESEARCH_INTAKE_BACKEND_KEY
+  ```
+
+  It recreates only the backend and the page, on the old pins in `compose.intake-rollback.yml`, with the
+  two values. Afterwards revert the 5a commits and install them (`python3 tools/host_maintenance_run.py
+  --task scripts --hosts d03` from ~/local/asyla) before the next Tuesday 05:00 weekly refresh. If the
+  holder's `only` already ran, first `holder-image add` the old page id on d05.
 - The Caddy side is in internal-access `hosts/d03`. Caddy joins `dsf-intake-edge` at 10.213.3.2. The page
   reaches Dex and OpenBao through it (`extra_hosts`), and Caddy refuses the page everything but those Dex
   and OpenBao calls.
