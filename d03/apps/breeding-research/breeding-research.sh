@@ -1480,21 +1480,22 @@ run_cmd() {
 }
 
 usage() {
-  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs|image-id|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check ..." >&2
+  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs|image-id|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check|intake-rollback ..." >&2
   echo "       $0 dbrestore DB|FILE   (DB: $PG_DUMP_DIR/DB.dump; writes to the database the dump was made from; RESTORE_FORCE=1 replaces existing tables)" >&2
   echo "       $0 dbcheck [DB|FILE]   (restore-test every dump, or one, in a throwaway container)" >&2
   echo "       $0 dbmigrate | dbstatus   (apply | list the app image's schema migrations)" >&2
   echo "       $0 dbload < EXPORT.tar    (load a tar of an export directory; dbload_from_workstation.sh EXPORT_DIR sends one)" >&2
   echo "       $0 dbreadonly   (create or update $PG_RO_USER, password on stdin; dbclient_from_workstation.sh setup sends it)" >&2
   echo "       $0 jobs | jobs run NAME | jobs resume NAME   (the scheduled jobs: show, start one now, let a stopped one go on)" >&2
-  echo "       $0 images   (pull compose.yml's images that are not here and intake-page's digest pin always, then list them; breeding_research_holder.py)" >&2
+  echo "       $0 images   (pull compose.yml's images that are not here and the intake-page and intake-backend digest pins always, then list them; breeding_research_holder.py)" >&2
   echo "       $0 image-id SERVICE   (alone: the id here of the image compose.yml pins for it by digest)" >&2
-  echo "       $0 intake-up   (alone: recreate intake-page only, --no-deps, on its digest pin; no pull)" >&2
-  echo "       $0 intake-verify   (alone: intake-page healthy on its pinned image, /healthz saving ready by its SPIFFE identity)" >&2
-  echo "       $0 intake-networks   (alone: make the four dsf-intake networks if missing; refuse one that differs)" >&2
+  echo "       $0 intake-up   (alone: recreate intake-backend and intake-page together, --no-deps, on their digest pins; no pull)" >&2
+  echo "       $0 intake-verify   (alone: intake-page and intake-backend healthy on their pinned images, each holding its secrets by its SPIFFE identity)" >&2
+  echo "       $0 intake-networks   (alone: make the five dsf-intake networks if missing; refuse one that differs)" >&2
   echo "       $0 intake-firewall   (alone: install or refresh $DSF_FW_NAME and its unit, start it, check it)" >&2
-  echo "       $0 intake-move   (alone: postgres, intake-backend on its running image id and intake-page onto their networks; --no-deps, no pull)" >&2
-  echo "       $0 intake-confinement-check   (alone: from inside intake-page, what it must and must not reach; PASS/FAIL per probe)" >&2
+  echo "       $0 intake-move   (alone: postgres, intake-backend and intake-page onto their networks, the two on their digest pins; --no-deps, no pull)" >&2
+  echo "       $0 intake-confinement-check   (alone: from inside intake-page and intake-backend, what each must and must not reach; PASS/FAIL per probe)" >&2
+  echo "       $0 intake-rollback   (alone, through app_switch.sh: intake-backend and intake-page back on compose.intake-rollback.yml's old pins, the backend's two values on stdin)" >&2
 }
 
 if [ $# -eq 0 ]; then
