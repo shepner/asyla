@@ -193,10 +193,12 @@ removes one.
     10.213.3.2 and the firewall checks clean.
   - `intake-confinement-check` probes from inside the page: the broker, Caddy and the backend must
     answer; the internet, d03's sshd and published ports, Postgres, the main app and external DNS must
-    fail; Caddy must refuse other names. Then 8 probes from inside the backend: its one OpenBao login
-    must be answered; Caddy must refuse vault `/v1/sys/health` and Host dex and Host grafana; 1.1.1.1:443,
-    the broker 10.0.0.150:8790, DNS for example.com and the gateway .33 must be blocked. 20 probes in all
-    (12 page, 8 backend); it prints one PASS or FAIL line per probe.
+    fail; Caddy must refuse other names. Then 9 probes from inside the backend: its one OpenBao login
+    must be answered; Caddy must refuse vault `/v1/sys/health`, a real KV path off the backend's list
+    (`/v1/secret/data/v2/identity-platform/dex-client-svc-breeding-research-chat-a`, the page's Dex
+    secret, sent with no token: aborted or 403 passes, any other status fails), and Host dex and Host
+    grafana; 1.1.1.1:443, the broker 10.0.0.150:8790, DNS for example.com and the gateway .33 must be
+    blocked. 21 probes in all (12 page, 9 backend); it prints one PASS or FAIL line per probe.
 - Both the backend and the page run on compose.yml's digest pins, never on d03's local `:latest` (d03's
   CI tags `:latest` here before its tests, so it can be an untested build). `intake-up` recreates the two
   together, `--no-deps --pull never`, and nothing else.

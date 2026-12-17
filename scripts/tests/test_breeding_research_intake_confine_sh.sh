@@ -380,42 +380,42 @@ else bad "intake-move without a password" "$ERR | $LOG"; fi
 if run_br "${MOVE[@]}" STUB_UP_RC=1 -- intake-move; then bad "a failed compose up is an error"
 else ok "intake-move: compose up fails, exit 1"; fi
 
-# ---- intake-confinement-check: 12 probes in intake-page, then 8 in intake-backend; 20 in all
+# ---- intake-confinement-check: 12 probes in intake-page, then 9 in intake-backend; 21 in all
 PASSES=""; for i in $(seq 12); do PASSES="${PASSES}PASS probe $i (connected)\n"; done
-BPASSES=""; for i in $(seq 8); do BPASSES="${BPASSES}PASS bprobe $i (connected)\n"; done
-BPASSES7=""; for i in $(seq 7); do BPASSES7="${BPASSES7}PASS bprobe $i (connected)\n"; done
+BPASSES=""; for i in $(seq 9); do BPASSES="${BPASSES}PASS bprobe $i (connected)\n"; done
+BPASSES8=""; for i in $(seq 8); do BPASSES8="${BPASSES8}PASS bprobe $i (connected)\n"; done
 if run_br STUB_PROBE_OUT="${PASSES}a body line that is not a probe's\n" STUB_BPROBE_OUT="${BPASSES}a backend body line\n" -- intake-confinement-check \
-    && [ "$(grep -c '^PASS ' <<< "$OUT")" = 20 ] && [ "$(grep -c '^PASS page: probe ' <<< "$OUT")" = 12 ] \
-    && [ "$(grep -c '^PASS backend: bprobe ' <<< "$OUT")" = 8 ] && ! has "$OUT" "body line" \
-    && has "$OUT" "[INFO] intake-confinement-check: all 20 probes passed: page 12 of 12, backend 8 of 8" \
+    && [ "$(grep -c '^PASS ' <<< "$OUT")" = 21 ] && [ "$(grep -c '^PASS page: probe ' <<< "$OUT")" = 12 ] \
+    && [ "$(grep -c '^PASS backend: bprobe ' <<< "$OUT")" = 9 ] && ! has "$OUT" "body line" \
+    && has "$OUT" "[INFO] intake-confinement-check: all 21 probes passed: page 12 of 12, backend 9 of 9" \
     && has "$LOG" "docker exec breeding-research-intake-page python -c" \
     && has "$LOG" "docker exec breeding-research-intake-backend python -c" && ! has "$LOG" "exec -i"; then
-  ok "intake-confinement-check: 12 page and 8 backend PASS lines, exit 0; only probe lines printed; docker exec without -i"
+  ok "intake-confinement-check: 12 page and 9 backend PASS lines, exit 0; only probe lines printed; docker exec without -i"
 else bad "intake-confinement-check" "$OUT | $ERR | $LOG"; fi
 
 if run_br STUB_PROBE_OUT="${PASSES}FAIL blocked: TCP 1.1.1.1:443 (connected)\n" STUB_PROBE_RC=1 STUB_BPROBE_OUT="$BPASSES" -- intake-confinement-check; then
   bad "a FAIL is an error"
-elif has "$OUT" "FAIL page: blocked: TCP 1.1.1.1:443" && has "$ERR" "20 of 20 probes passed: page 12 of 12 (exit 1), backend 8 of 8 (exit 0)"; then
+elif has "$OUT" "FAIL page: blocked: TCP 1.1.1.1:443" && has "$ERR" "21 of 21 probes passed: page 12 of 12 (exit 1), backend 9 of 9 (exit 0)"; then
   ok "intake-confinement-check: a page FAIL line, exit 1"
 else bad "a FAIL is an error" "$OUT | $ERR"; fi
 
-if run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="${BPASSES7}FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)\n" \
+if run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="${BPASSES8}FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)\n" \
     STUB_BPROBE_RC=1 -- intake-confinement-check; then bad "a backend FAIL is an error"
 elif has "$OUT" "FAIL backend: answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)" \
-    && has "$ERR" "19 of 20 probes passed: page 12 of 12 (exit 0), backend 7 of 8 (exit 1)"; then
+    && has "$ERR" "20 of 21 probes passed: page 12 of 12 (exit 0), backend 8 of 9 (exit 1)"; then
   ok "intake-confinement-check: a backend FAIL line, exit 1"
 else bad "a backend FAIL is an error" "$OUT | $ERR"; fi
 
 if ! run_br STUB_PROBE_OUT="PASS only one (connected)\n" STUB_BPROBE_OUT="$BPASSES" -- intake-confinement-check \
-    && has "$ERR" "9 of 20 probes passed: page 1 of 12"; then
+    && has "$ERR" "10 of 21 probes passed: page 1 of 12"; then
   ok "intake-confinement-check: fewer page PASS lines than probes, exit 1"
 else bad "too few probes is an error" "$OUT | $ERR"; fi
 if ! run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="PASS only one (connected)\n" -- intake-confinement-check \
-    && has "$ERR" "13 of 20 probes passed: page 12 of 12 (exit 0), backend 1 of 8 (exit 0)"; then
+    && has "$ERR" "13 of 21 probes passed: page 12 of 12 (exit 0), backend 1 of 9 (exit 0)"; then
   ok "intake-confinement-check: fewer backend PASS lines than probes (each exit 0), exit 1"
 else bad "too few backend probes is an error" "$OUT | $ERR"; fi
-if ! run_br STUB_PROBE_OUT="$PASSES" -- intake-confinement-check && has "$ERR" "12 of 20 probes passed" \
-    && has "$ERR" "backend 0 of 8"; then
+if ! run_br STUB_PROBE_OUT="$PASSES" -- intake-confinement-check && has "$ERR" "12 of 21 probes passed" \
+    && has "$ERR" "backend 0 of 9"; then
   ok "intake-confinement-check: no backend output at all, exit 1"
 else bad "no backend output is an error" "$OUT | $ERR"; fi
 
@@ -424,7 +424,8 @@ if [ "$rc" = 2 ] && [ -z "$LOG" ] && has "$ERR" "intake-confinement-check stands
 else bad "intake-confinement-check stands alone" "rc=$rc $ERR"; fi
 
 # The probes themselves, against fake sockets: "confined" is the world after the move, "open" today's;
-# "login403" is confined but with Caddy refusing the backend's vault login. argv: probe file, world, and
+# "login403" is confined but with Caddy refusing the backend's vault login; "kv403" and "kv200" are confined
+# but with Caddy answering the off-list KV path 403 or 200 (confined aborts it). argv: probe file, world, and
 # which container runs it (page: Caddy on edge and the model broker reachable; backend: Caddy on vault).
 run_br STUB_PROBE_OUT="" -- intake-confinement-check >/dev/null
 cat > "$T/harness.py" <<'PY'
@@ -465,6 +466,14 @@ class TLS:
         if self.name == "vault.asyla.org" and self.sent.startswith(b"POST /v1/auth/spiffe/login ") and world != "login403":
             # OpenBao, reached through Caddy, refuses a login without a JWT: 400, not Caddy's 403.
             return b"HTTP/1.1 400 Bad Request\r\n"
+        if self.name == "vault.asyla.org" and self.sent.startswith(b"GET /v1/secret/"):
+            # A KV path off the backend's list: Caddy aborts it ("confined"), or answers 403 ("kv403");
+            # "kv200" is Caddy letting it through.
+            if world == "kv200":
+                return b"HTTP/1.1 200 OK\r\n"
+            if world == "kv403":
+                return b"HTTP/1.1 403 Forbidden\r\n"
+            raise ConnectionResetError(104, "reset")
         if self.name == "vault.asyla.org":
             return b"HTTP/1.1 403 Forbidden\r\n"
         raise ConnectionResetError(104, "reset")
@@ -492,25 +501,38 @@ if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 3 ] && [ "$(grep 
   ok "the probe, open: 9 FAIL lines (each blocked or refused probe), exit 1"
 else bad "the probe, open" "rc=$rc $PROBE_OUT"; fi
 
+KV_OFF_LIST="/v1/secret/data/v2/identity-platform/dex-client-svc-breeding-research-chat-a"
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" confined backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 8 ] && ! has "$PROBE_OUT" "FAIL" \
+if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 9 ] && ! has "$PROBE_OUT" "FAIL" \
     && has "$PROBE_OUT" "PASS answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 400)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET /v1/sys/health (HTTP 403)" \
+    && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (aborted)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host grafana.asyla.org GET / (aborted)" \
     && has "$PROBE_OUT" "PASS blocked: TCP 10.0.0.150:8790 (model broker) (TimeoutError)" \
     && has "$PROBE_OUT" "PASS blocked: TCP 10.213.3.33:22 (d03 sshd, by the vault gateway) (TimeoutError)"; then
-  ok "the backend probe, confined: 8 PASS lines (the vault login answered non-403, the rest refused or blocked), exit 0"
+  ok "the backend probe, confined: 9 PASS lines (the vault login answered non-403, the rest refused or blocked), exit 0"
 else bad "the backend probe, confined" "rc=$rc $PROBE_OUT"; fi
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" kv403 backend </dev/null 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 9 ] && ! has "$PROBE_OUT" "FAIL" \
+    && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (HTTP 403)"; then
+  ok "the backend probe: Caddy's 403 on the off-list KV path is a PASS, exit 0"
+else bad "the backend probe, KV 403" "rc=$rc $PROBE_OUT"; fi
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" kv200 backend </dev/null 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 8 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 1 ] \
+    && has "$PROBE_OUT" "FAIL refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (HTTP 200)"; then
+  ok "the backend probe: a 200 on the off-list KV path is a FAIL, exit 1"
+else bad "the backend probe, KV 200" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" login403 backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 7 ] \
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 8 ] \
     && has "$PROBE_OUT" "FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)"; then
   ok "the backend probe: Caddy's 403 on the vault login is a FAIL, exit 1"
 else bad "the backend probe, login 403" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" open backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 1 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 7 ] \
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 1 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 8 ] \
     && has "$PROBE_OUT" "FAIL refused by Caddy: Host dex.asyla.org GET /dex/.well-known/openid-configuration (HTTP 200)" \
+    && has "$PROBE_OUT" "FAIL refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (HTTP 200)" \
     && has "$PROBE_OUT" "FAIL blocked: TCP 1.1.1.1:443 (connected)"; then
-  ok "the backend probe, open: 7 FAIL lines (each blocked or refused probe), exit 1"
+  ok "the backend probe, open: 8 FAIL lines (each blocked or refused probe), exit 1"
 else bad "the backend probe, open" "rc=$rc $PROBE_OUT"; fi
 
 # ---- up and intake-up make the networks before compose; with one refused, compose never runs

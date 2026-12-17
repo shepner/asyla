@@ -1292,8 +1292,9 @@ raise SystemExit(1 if fails else 0)'
 # (any status but 403: the call got through to OpenBao; an abort fails), and refuses everything else it is
 # asked here (aborted, or 403); nothing else is reachable. Each line PASS or FAIL with the outcome only (an
 # HTTP status code, an exception's class name): never a token, a body or a value. The login is sent `{}`,
-# no JWT, so OpenBao answers it with an error and issues nothing.
-BACKEND_PROBES=8
+# no JWT, so OpenBao answers it with an error and issues nothing. One refused GET is a real KV path off the
+# backend's list (the page's Dex client secret), sent with no token.
+BACKEND_PROBES=9
 BACKEND_PROBE='import socket, ssl, threading
 T = 3
 CADDY = "10.213.3.34"
@@ -1366,6 +1367,7 @@ say(err is None and got not in (None, "aborted", "HTTP 403", "HTTP unreadable"),
     "answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login", got or err)
 
 for name, path in (("vault.asyla.org", "/v1/sys/health"),
+                   ("vault.asyla.org", "/v1/secret/data/v2/identity-platform/dex-client-svc-breeding-research-chat-a"),
                    ("dex.asyla.org", "/dex/.well-known/openid-configuration"),
                    ("grafana.asyla.org", "/")):
     got, err = within(caddy(name, "GET", path), 3 * T)
