@@ -112,8 +112,12 @@ services:
   # is in external-access. It reaches postgres on dsf-intake-db. Both networks are internal, so it has no
   # route out at all (personal #2290). Same image as the app; its CMD is uvicorn, on the image's PATH.
   # Read-only root, /tmp a tmpfs, no capabilities, no new privileges.
+  # Its image line takes a registry digest pin, not BREEDING_RESEARCH_IMAGE: pinned to the image it ran
+  # ahead of the SPIFFE deploy (personal #2290), because breeding-research main b08022c's backend calls
+  # migration 0012's functions, not yet applied on d03. The pin moves only through breeding-research's
+  # ordered deploy.
   intake-backend:
-    image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
+    image: gitea.asyla.org/personal/breeding-research@sha256:5d20dfd87124bfd66672dde52c9d5b5c2af1996eefda13f149c65921b2db8a7c
     container_name: breeding-research-intake-backend
     command: ["uvicorn", "app.intake_backend:app", "--host", "0.0.0.0", "--port", "8090"]
     restart: unless-stopped
