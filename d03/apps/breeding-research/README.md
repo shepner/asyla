@@ -79,20 +79,26 @@ Caddy and from the Pi-holes. Nothing about it is in external-access.
 - The repo's `scripts/dsf_intake_login.py --apply` makes the login and sets its password,
   `BREEDING_RESEARCH_INTAKE_PASSWORD` (OpenBao).
 - Callers send `BREEDING_RESEARCH_INTAKE_BACKEND_KEY` (OpenBao, at least 24 characters) as a bearer key.
-  The container gets it as `INTAKE_BACKEND_KEY`.
-- A deploy sends both (`start_env_optional`). A run without them keeps what the backend's container
-  has, so the weekly refresh and a rollback need no OpenBao. Without either, the backend starts and
-  answers 503 to everything but `/healthz`.
+- It reads both from OpenBao by its SPIFFE identity (personal #2290, section 5a), as the page reads its
+  key: with `INTAKE_BACKEND_SECRETS=spiffe` it asks d03's SPIRE agent for
+  `spiffe://theorg.asyla.org/d03/breeding-research/intake-backend` through the same socket volume, logs in
+  as role `spiffe-breeding-research-intake-backend` (d05's `spiffe-roles.json`) and reads its two KV
+  paths. It reaches OpenBao only through Caddy on `dsf-intake-vault` (below).
+- No secret in compose, in its environment, or sent at a deploy: `up`, `refresh` and `restart` give it
+  nothing, and it exits at start if `DSF_INTAKE_DATABASE_URL` or `INTAKE_BACKEND_KEY` is set. Its image
+  line takes a digest pin of its own, as the page's, and moves only by the holder's `deploy` (below).
 - After a rebuild or a `dbrestore`, run `dsf_intake_login.py --apply` again: dumps carry no roles or
   grants. `dbrestore` stops this service too, since it writes to `dsf`.
-- The captures are personal data. Never `docker inspect` this container: that shows its environment
-  (the login URL and the key).
+- The captures are personal data. After an `intake-rollback` (below) its environment holds the login URL
+  and the key again: never `docker inspect` its Config.
 
 Check from d03's Caddy container:
 - `GET http://breeding-research-intake-backend:8090/healthz` answers `{"status": "ok"}`.
-- `POST /v1/lookup` without a key answers 401. A 503 means the key is not set.
+- `POST /v1/lookup` without a key answers 401. A 503 means it has no key. Its `/healthz` `secrets` reads `ready`
+  once it has read both by its identity (`intake-verify` waits for that).
 
-Offline test: `scripts/tests/test_breeding_research_intake_login_sh.sh`.
+Offline test: `scripts/tests/test_breeding_research_intake_rollback_sh.sh` (rollback, and that `up` gives
+the backend no value).
 
 ### The dog-info page
 
@@ -119,18 +125,21 @@ and its name is a Pi-hole CNAME only. Nothing about it is in external-access.
 - Its image line in `compose.yml` takes a registry digest pin, on its own line
   (`gitea.asyla.org/personal/breeding-research[:<40 hex>]@sha256:<64 hex>`), not
   `BREEDING_RESEARCH_IMAGE` as the other services (the operator's decision on #2272, 2026-12-15: "Pin by
-  digest"). The line still reads `BREEDING_RESEARCH_IMAGE` (`latest`) until it has one, and until then the
-  holder script below refuses. d05's SPIRE gives the page its identity only while it runs an image whose id
+  digest"). intake-backend's line takes one the same way. Until G1's digest is filled in, both lines hold
+  the zero placeholder (confinement section below), and the holder script, `image-id`, `images`,
+  `intake-up` and `intake-move` refuse it. d05's SPIRE gives the page its identity only while it runs an image whose id
   d05 lists for it, and d03's CI builds and tags `latest` on d03 before its tests, so only a pin names the
   registry's image.
-- Only `breeding_research_holder.py deploy` (beside this README) moves the pin: it puts the new image id
-  on d05's list (`add`; its `images` pulls the pin every time, so d03 has it under its digest name even
-  when CI built the same image there), recreates intake-page alone (`breeding-research.sh intake-up`:
-  `compose up -d --no-deps --pull never intake-page`, refused unless the line is a digest pin), waits for
-  `breeding-research.sh intake-verify` (saving `ready` by its SPIFFE identity), then leaves only the new
-  id on d05's list (`only`). The deploy moves no other service: not `up` (build_host.py's `--only apps`),
-  whose whole-project `compose up -d` would recreate breeding-research, intake-backend and the jobs on any
-  untested `latest` d03's CI left there. It needs no value (intake-page's entries hold none). Run it on the
+- Only `breeding_research_holder.py deploy` (beside this README) moves the pins, intake-page's and
+  intake-backend's together, and acts on both image ids: it puts each new id on d05's list for its
+  service (`add`; its `images` pulls both pins every time, so d03 has them under their digest names even
+  when CI built the same image there), recreates intake-backend and intake-page together and alone
+  (`breeding-research.sh intake-up`: `compose up -d --no-deps --pull never intake-backend intake-page`,
+  refused unless both lines are real digest pins), waits for `breeding-research.sh intake-verify` (the
+  page's saving and the backend's secrets `ready`, each by its SPIFFE identity), then leaves only the new
+  ids on d05's list (`only`). The deploy moves no other service: not `up` (build_host.py's `--only apps`),
+  whose whole-project `compose up -d` would recreate breeding-research and the jobs on any untested
+  `latest` d03's CI left there. It needs no value (neither service's entries hold one). Run it on the
   workstation, from `~/local/asyla` (`--dry-run` prints the plan and contacts nothing):
 
   ```bash
@@ -140,7 +149,8 @@ and its name is a Pi-hole CNAME only. Nothing about it is in external-access.
   `add` and `only` also run alone, as the script's docstring shows.
 - A new pin needs its holder `add` (or the whole `deploy`) run right after the merge, before d03's 02:30
   install and the next weekly refresh: otherwise d03 starts an image whose id d05 does not list, and
-  intake-page loses its identity (saving goes back to `waiting for workload identity`). `add` checks
+  intake-page loses its identity (saving goes back to `waiting for workload identity`), and so does
+  intake-backend (its secrets are not `ready`). `add` checks
   that d03 has this change's `compose.yml` and prints the bootstrap command if it does not.
 - No model yet (`INTAKE_MODEL_URL` unset until theOrg's broker is live): the chat asks fixed questions.
 - It writes to no database itself, so `dbrestore` does not stop it; while the backend is stopped the
