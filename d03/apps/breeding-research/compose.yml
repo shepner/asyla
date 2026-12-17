@@ -128,12 +128,12 @@ services:
   # mode and OpenBao's address are set here.
   # Its image line takes a registry digest pin, not BREEDING_RESEARCH_IMAGE, and like intake-page's it moves
   # only through breeding_research_holder.py deploy (d05 must list its image id first).
-  # PLACEHOLDER: this branch's two zero digests (here and intake-page's) are filled by hand with
-  # breeding-research's G1 digest before the merge. This branch must never reach master with zeros: d03's
-  # weekly refresh would try to pull them. image-id, images and the holder refuse a zero digest.
+  # Pin: breeding-research main ad7ff052 (the merge of its #59), the OCI index digest read from the
+  # registry: the SPIFFE deploy for personal #2290. Same tag and digest as intake-page's.
+  # A pin moves only through breeding-research's ordered deploy. image-id, images and the holder refuse a zero digest.
   # Rollback to the env-injected image: compose.intake-rollback.yml (breeding-research.sh intake-rollback).
   intake-backend:
-    image: gitea.asyla.org/personal/breeding-research@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: gitea.asyla.org/personal/breeding-research:ad7ff052ed85a5c8c016b2aebdc141107b65309b@sha256:8b3a751b53bf0cbaa2240278b8849693ebac702e49209e37119bf94392eb3398
     container_name: breeding-research-intake-backend
     command: ["uvicorn", "app.intake_backend:app", "--host", "0.0.0.0", "--port", "8090"]
     restart: unless-stopped
@@ -193,15 +193,15 @@ services:
   # docs/intake-d03.md "Secrets by SPIFFE"). Until it holds the key it answers and asks, and says saving is
   # unavailable. Its image line takes a registry digest pin of its own, not BREEDING_RESEARCH_IMAGE (the
   # operator's decision on #2272, 2026-12-15: "Pin by digest"): d05 gives it its identity only for an image
-  # id d05 lists. Until this line holds a pin (it still reads BREEDING_RESEARCH_IMAGE), breeding_research_holder.py
-  # refuses. Only `breeding_research_holder.py deploy` moves the pin; it recreates this service and
+  # id d05 lists. Without a pin on this line, breeding_research_holder.py refuses. Only `breeding_research_holder.py deploy` moves the pin; it recreates this service and
   # intake-backend alone (breeding-research.sh intake-up). A new pin needs the holder's `add` right after the merge, before d03's
   # 02:30 install and the next weekly refresh, or intake-page loses its identity (README.md, "The dog-info
   # page").
   # It writes to no database itself, so dbrestore does not stop it.
   intake-page:
-    # PLACEHOLDER, as intake-backend's: tag and digest filled with breeding-research's G1 before the merge.
-    image: gitea.asyla.org/personal/breeding-research:0000000000000000000000000000000000000000@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # Pin: breeding-research ad7ff052, the SPIFFE deploy for personal #2290 (as intake-backend's).
+    # A pin moves only through breeding-research's ordered deploy.
+    image: gitea.asyla.org/personal/breeding-research:ad7ff052ed85a5c8c016b2aebdc141107b65309b@sha256:8b3a751b53bf0cbaa2240278b8849693ebac702e49209e37119bf94392eb3398
     container_name: breeding-research-intake-page
     command: ["python", "-m", "app.intake_serve", "--host", "0.0.0.0", "--port", "8081"]
     restart: unless-stopped
