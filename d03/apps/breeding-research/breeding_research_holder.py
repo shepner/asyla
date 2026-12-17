@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Put the image id of d03 breeding-research's intake-page on d05's list for its SPIFFE identity.
+"""Put the image ids of d03 breeding-research's intake-page and intake-backend on d05's list for their SPIFFE identities.
 
 intake-page (the dog-info page) reads its backend key from OpenBao with the JWT-SVID d03's SPIRE agent
-answers it (asyla #2272; the breeding-research repo's app/intake_spiffe.py). d05's SPIRE gives it its
-identity (spiffe://theorg.asyla.org/d03/breeding-research/intake-page) as the container of compose project
-breeding-research, service intake-page, on d03, and once d05's hostid/image-digests.json lists an image for
-it, only while it runs an image whose id is listed there. This script puts the id there. Run on the
-workstation, from ~/local/asyla.
+answers it (asyla #2272; the breeding-research repo's app/intake_spiffe.py); intake-backend reads its
+secrets (its database password and the backend key) the same way (personal #2290, section 5a). d05's SPIRE
+gives each its identity (spiffe://theorg.asyla.org/d03/breeding-research/intake-page and .../intake-backend)
+as the container of compose project breeding-research, service intake-page or intake-backend, on d03, and
+once d05's hostid/image-digests.json lists an image for it, only while it runs an image whose id is listed
+there. This script puts both ids there. Run on the workstation, from ~/local/asyla.
 
-intake-page's image line in compose.yml takes a registry digest pin, apart from the other services'
-(which follow `latest`; the operator's decision, #2272): d03's CI builds and tags `latest` on d03 before
-its tests, so only a pin names the registry's image, and only a pin can be listed. Until that line holds
-one, this script refuses.
+intake-page's and intake-backend's image lines in compose.yml take a registry digest pin, apart from the
+other services' (which follow `latest`; the operator's decision, #2272): d03's CI builds and tags `latest`
+on d03 before its tests, so only a pin names the registry's image, and only a pin can be listed. Until both
+lines hold one (the zero digest sha256:000... is the placeholder, not a pin), this script refuses.
 
-For a new pin (compose.yml's intake-page image; README.md, "The dog-info page") or the first move, the one
-command is deploy: add, the deploy, only. None of them needs a value:
+For a new pin (compose.yml's intake-page or intake-backend image; README.md, "The dog-info page") or the
+first move, the one command is deploy: add, the deploy, only. None of them needs a value:
 
     cd ~/local/asyla && python3 projects/asyla-hosts/d03/apps/breeding-research/breeding_research_holder.py deploy [--dry-run]
 
@@ -25,34 +26,37 @@ add and only stay for a step-by-step run:
 
 add:
 1. images: `breeding-research.sh images` on d03 (no value: d03 pulls with its own registry login): it
-   pulls the images d03 lacks, and the intake-page pin every time (so it has its digest name there and
-   the registry still has it), and lists compose.yml's. The list must hold this repo's compose.yml
-   intake-page pin exactly, else d03's scripts tree is not this change: merge it, install master on d03
-   (the bootstrap command it prints), then run this again.
-2. image-id: `breeding-research.sh image-id intake-page` on d03 (no pull): sha256:<64 hex>, and it must be
-   the pin's own digest (Docker 29's containerd store; d03 ran 29.10.1 on 2026-12-15).
-3. holder-image add: `workload-identity.sh holder-image add SPIFFE_ID ID` on d05, its lines shown as they
-   come: d05 accepts this image too, next to any it listed before. Nothing secret goes to d05.
+   pulls the images d03 lacks, and both intake pins every time (so each has its digest name there and the
+   registry still has it), and lists compose.yml's. The list must hold this repo's compose.yml intake-page
+   and intake-backend pins exactly, else d03's scripts tree is not this change: merge it, install master
+   on d03 (the bootstrap command it prints), then run this again.
+2. image-id, for intake-page and then intake-backend: `breeding-research.sh image-id SERVICE` on d03 (no
+   pull): sha256:<64 hex>, and it must be that service's pin's own digest (Docker 29's containerd store;
+   d03 ran 29.10.1 on 2026-12-15). Both before anything goes to d05.
+3. holder-image add, for intake-page and then intake-backend: `workload-identity.sh holder-image add
+   SPIFFE_ID ID` on d05, its lines shown as they come: d05 accepts this image too, next to any it listed
+   before. Nothing secret goes to d05.
 
 only:
 1. verify: `breeding-research.sh intake-verify` on d03, its lines shown when it ends. It must exit 0 and
-   print a line starting VERIFY_OK: intake-page runs compose.yml's pinned image, is healthy, compose gives
-   it INTAKE_SECRETS=spiffe, and its /healthz says saving "ready" (it read the backend key from OpenBao by
-   its SPIFFE identity). Else nothing goes to d05.
-2. image-id: as in add.
-3. holder-image only: `workload-identity.sh holder-image only SPIFFE_ID ID` on d05: from then on
-   intake-page may have no other image.
+   print both OK lines (VERIFY_OKS): intake-page and intake-backend each run compose.yml's pinned image, are
+   healthy, read their secrets by SPIFFE (compose gives the page INTAKE_SECRETS=spiffe, the backend
+   INTAKE_BACKEND_SECRETS=spiffe), and their /healthz says the page's saving and the backend's secrets
+   "ready". Else nothing goes to d05.
+2. image-id: as in add, for both.
+3. holder-image only, for intake-page and then intake-backend: `workload-identity.sh holder-image only
+   SPIFFE_ID ID` on d05: from then on that service may have no other image.
 
 deploy (the order, for a new pin):
 1. add, as above. A holder's first image on d05's list shuts out every other image, the one that runs
-   included, so the new image must be listed before d03 starts it. A failed add: nothing starts.
-2. the deploy: `breeding-research.sh intake-up` on d03, its lines shown when it ends: intake-page alone is
-   recreated on the pin (`compose up -d --no-deps --pull never intake-page`, up's compose file and project);
-   no other service moves and nothing is pulled. Not build_host.py's `--only apps`: that runs `up`, whose
-   whole-project `compose up -d` would move breeding-research, intake-backend and the jobs onto any
-   untested :latest d03's CI left there. No value: intake-page's compose entries hold none, so no start
-   value (d03/host.toml start_env) is sent. A failed deploy: Stop, only does not run; d05 accepts the old
-   image and the new one, so either runs.
+   included, so each new image must be listed before d03 starts it. A failed add: nothing starts.
+2. the deploy: `breeding-research.sh intake-up` on d03, its lines shown when it ends: intake-backend and
+   intake-page alone are recreated on their pins (`compose up -d --no-deps --pull never intake-backend
+   intake-page`, up's compose file and project); no other service moves and nothing is pulled. Not
+   build_host.py's `--only apps`: that runs `up`, whose whole-project `compose up -d` would move
+   breeding-research and the jobs onto any untested :latest d03's CI left there. No value: neither intake
+   service's compose entries hold one, so no start value (d03/host.toml start_env) is sent. A failed
+   deploy: Stop, only does not run; d05 accepts the old images and the new ones, so either runs.
 3. only, as above (its verify first).
 
 Every failure is one [ERROR] line naming the step, and exit 1. No value is ever printed or on a command
@@ -73,28 +77,35 @@ sys.path.insert(0, str(REPO / "scripts"))
 import build_host  # noqa: E402
 
 HOST, APP = "d03", "breeding-research"
-SERVICE = "intake-page"
-# The same as theOrg secrets-vault policies/spiffe.toml's holder d03/breeding-research/intake-page (and
-# the repo's app/intake_spiffe.py SPIFFE_ID).
-SPIFFE_ID = "spiffe://theorg.asyla.org/d03/breeding-research/intake-page"
-# The start of breeding-research.sh intake-verify's line once intake-page is proven on its identity.
-VERIFY_OK = "[INFO] intake-page read its backend key from OpenBao by its SPIFFE identity"
+# The holders, in the order every step takes them.
+SERVICES = ("intake-page", "intake-backend")
+# The same as theOrg secrets-vault policies/spiffe.toml's holders d03/breeding-research/<service> (d05's
+# hostid/spiffe-roles.json; the repo's app/intake_spiffe.py SPIFFE_ID).
+SPIFFE_IDS = {s: f"spiffe://theorg.asyla.org/d03/breeding-research/{s}" for s in SERVICES}
+# The starts of breeding-research.sh intake-verify's lines (VERIFY_INTAKE_OK, VERIFY_BACKEND_OK) once each
+# service is proven on its identity. only needs both.
+VERIFY_OKS = {
+    "intake-page": "[INFO] intake-page read its backend key from OpenBao by its SPIFFE identity",
+    "intake-backend": "[INFO] intake-backend read its secrets from OpenBao by its SPIFFE identity",
+}
 HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # As living_ops_holder.py: d05's holder-image waits for its lock, then `add` up to 180 s for SPIRE's server.
 HOLDER_LOCK_WAIT = 60
 HOLDER_TIMEOUT = {"add": 285, "only": 90}   # s
 IMAGES_TIMEOUT = 900      # s: `images` pulls what d03 lacks
 IMAGE_ID_TIMEOUT = 60     # s: local only
-INTAKE_UP_TIMEOUT = 300   # s: one service recreated, its image already there (no pull)
-# s: intake-verify waits up to BREEDING_RESEARCH_INTAKE_WAIT_S (240 s) for intake-page healthy and its
-# saving "ready" together.
+INTAKE_UP_TIMEOUT = 300   # s: two services recreated, their images already there (no pull)
+# s: intake-verify waits up to BREEDING_RESEARCH_INTAKE_WAIT_S (240 s) for both healthy and ready together.
 VERIFY_TIMEOUT = 420
 
 COMPOSE = HERE / "compose.yml"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # The registry's image, by digest; a commit tag before it is allowed (docker pulls by the digest).
-PIN_REF = re.compile(r"gitea\.asyla\.org/personal/breeding-research(?::[0-9a-f]{40})?@(sha256:[0-9a-f]{64})")
+PIN_REF = re.compile(r"gitea\.asyla\.org/personal/breeding-research(?::([0-9a-f]{40}))?@(sha256:[0-9a-f]{64})")
 PIN_FORM = "gitea.asyla.org/personal/breeding-research[:<40 hex>]@sha256:<64 hex>"
+# compose.yml's placeholder until the real pin is filled in (personal #2290): never pulled, listed or started.
+ZERO_DIGEST = "sha256:" + "0" * 64
+ZERO_TAG = "0" * 40
 
 
 class Stop(Exception):
@@ -105,8 +116,9 @@ class Stop(Exception):
         self.step = step
 
 
-def pin(compose: Path | None = None) -> str:
-    """intake-page's image as this repo's compose.yml writes it; it must be pinned (PIN_REF)."""
+def pin(service: str, compose: Path | None = None) -> str:
+    """SERVICE's image as this repo's compose.yml writes it; it must be pinned (PIN_REF), and not the zero
+    placeholder."""
     compose = compose or COMPOSE
     current, image = "", ""
     for line in compose.read_text().splitlines():
@@ -115,17 +127,26 @@ def pin(compose: Path | None = None) -> str:
             current = m.group(1)
         elif not line.startswith(" ") and line.strip():
             current = ""
-        elif current == SERVICE and line.startswith("    image: "):
+        elif current == service and line.startswith("    image: "):
             image = line.split(":", 1)[1].strip()
             break
-    if not PIN_REF.fullmatch(image):
-        raise Stop("compose.yml", f"{compose}: the {SERVICE} image {image[:200]!r} is not pinned by registry "
+    m = PIN_REF.fullmatch(image)
+    if not m:
+        raise Stop("compose.yml", f"{compose}: the {service} image {image[:200]!r} is not pinned by registry "
                                   f"digest ({PIN_FORM}); pin it there first")
+    if m.group(2) == ZERO_DIGEST or m.group(1) == ZERO_TAG:
+        raise Stop("compose.yml", f"{compose}: the {service} image {image} is the zero placeholder, not a real "
+                                  f"pin; fill in its registry digest (and commit tag) there first")
     return image
 
 
+def pins(compose: Path | None = None) -> dict[str, str]:
+    """Each holder's pin (pin()), in SERVICES order."""
+    return {s: pin(s, compose) for s in SERVICES}
+
+
 def pin_digest(image: str) -> str:
-    return PIN_REF.fullmatch(image).group(1)
+    return PIN_REF.fullmatch(image).group(2)
 
 
 def app_of(spec: dict) -> dict:
@@ -175,9 +196,16 @@ def old_tree(step: str, r: subprocess.CompletedProcess, left: str = f"nothing we
                          f"install master on {HOST}: {bootstrap_hint(HOST)}; {left}")
 
 
-def pull_images(spec: dict, want: str) -> None:
+def show(r: subprocess.CompletedProcess) -> None:
+    """A captured run's lines, stdout and stderr, shown once it ended."""
+    for text, stream in ((r.stdout or "", sys.stdout), (r.stderr or "", sys.stderr)):
+        stream.write(text + ("\n" if text and not text.endswith("\n") else ""))
+        stream.flush()
+
+
+def pull_images(spec: dict, wants: dict[str, str]) -> None:
     """add, step 1: `breeding-research.sh images` on d03 (any pull token over stdin; today none); it must
-    list WANT."""
+    list every pin in WANTS."""
     step = f"images ({APP}.sh images on {HOST})"
     try:
         pairs = build_host.app_env(spec, app_of(spec), start=False)
@@ -192,18 +220,19 @@ def pull_images(spec: dict, want: str) -> None:
         sys.stderr.write(tail + ("\n" if tail and not tail.endswith("\n") else ""))
         raise Stop(step, f"exit {r.returncode} (its lines are above); nothing went to {HOLDER_HOST}")
     images = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
-    if want not in images:
-        raise Stop(step, f"{HOST} does not list this repo's {SERVICE} image ({want}): {HOST}'s scripts tree "
+    missing = [f"{s} ({w})" for s, w in wants.items() if w not in images]
+    if missing:
+        raise Stop(step, f"{HOST} does not list this repo's {' or '.join(missing)} image: {HOST}'s scripts tree "
                          f"is not this change. Merge it, then install master on {HOST}: {bootstrap_hint(HOST)}; "
                          f"then run this again")
-    print(f"  {len(images)} image(s) ready on {HOST}, the {SERVICE} pin among them")
+    print(f"  {len(images)} image(s) ready on {HOST}, the {' and '.join(wants)} pins among them")
 
 
-def image_id(spec: dict, want: str) -> str:
-    """Step 2: `breeding-research.sh image-id intake-page` on d03: sha256:<64 hex>, the digest of WANT
-    (the pin), else Stop."""
-    step = f"image-id ({APP}.sh image-id {SERVICE} on {HOST})"
-    r = ssh(step, HOST, f"{app_script(spec)} image-id {SERVICE}", IMAGE_ID_TIMEOUT)
+def image_id(spec: dict, service: str, want: str) -> str:
+    """Step 2: `breeding-research.sh image-id SERVICE` on d03: sha256:<64 hex>, the digest of WANT (its
+    pin), else Stop."""
+    step = f"image-id ({APP}.sh image-id {service} on {HOST})"
+    r = ssh(step, HOST, f"{app_script(spec)} image-id {service}", IMAGE_ID_TIMEOUT)
     old_tree(step, r)
     out, err = r.stdout or "", r.stderr or ""
     if r.returncode != 0:
@@ -213,37 +242,46 @@ def image_id(spec: dict, want: str) -> str:
         raise Stop(step, f"{image[:24]!r} is not sha256:<64 hex>: {HOST}'s scripts tree is not this change. "
                          f"Install master on {HOST}: {bootstrap_hint(HOST)}")
     if image != pin_digest(want):
-        raise Stop(step, f"{image} is not the pin's digest {pin_digest(want)}: {HOST}'s compose.yml is not this "
-                         f"repo's, or its image store is not containerd's; nothing went to {HOLDER_HOST}")
-    print(f"  the {SERVICE}'s image on {HOST}: {image}")
+        raise Stop(step, f"{image} is not the {service} pin's digest {pin_digest(want)}: {HOST}'s compose.yml is "
+                         f"not this repo's, or its image store is not containerd's; nothing went to {HOLDER_HOST}")
+    print(f"  the {service}'s image on {HOST}: {image}")
     return image
+
+
+def image_ids(spec: dict, wants: dict[str, str]) -> dict[str, str]:
+    """image_id for each holder, in order; all of them before anything goes to d05."""
+    ids = {}
+    for s, w in wants.items():
+        build_host.step(f"image-id {s}")
+        ids[s] = image_id(spec, s, w)
+    return ids
 
 
 def run_verify(spec: dict) -> None:
     """only, step 1: `breeding-research.sh intake-verify` on d03, captured, then its lines shown; it must
-    exit 0 and print a line starting VERIFY_OK."""
+    exit 0 and print a line starting with each of VERIFY_OKS."""
     step = f"verify ({APP}.sh intake-verify on {HOST})"
     print(f"  its lines come when it ends (it waits up to {VERIFY_TIMEOUT} s)", flush=True)
     r = ssh(step, HOST, f"{app_script(spec)} intake-verify", VERIFY_TIMEOUT)
-    out, err = r.stdout or "", r.stderr or ""
-    for text, stream in ((out, sys.stdout), (err, sys.stderr)):
-        stream.write(text + ("\n" if text and not text.endswith("\n") else ""))
-        stream.flush()
+    show(r)
     old_tree(step, r)
-    left = f"nothing went to {HOLDER_HOST}, which still accepts every image it lists for the {SERVICE}"
+    left = f"nothing went to {HOLDER_HOST}, which still accepts every image it lists for {' and '.join(SERVICES)}"
     if r.returncode != 0:
         raise Stop(step, f"exit {r.returncode} (its lines are above); {left}")
-    if not any(ln.startswith(VERIFY_OK) for ln in out.splitlines()):
-        raise Stop(step, f"exit 0 without the line {VERIFY_OK!r}: the {SERVICE} is not proven on its SPIFFE "
-                         f"identity; {left}")
+    lines = (r.stdout or "").splitlines()
+    missing = [(s, ok) for s, ok in VERIFY_OKS.items() if not any(ln.startswith(ok) for ln in lines)]
+    if missing:
+        raise Stop(step, f"exit 0 without the line {missing[0][1]!r}"
+                         + "".join(f" or {ok!r}" for _, ok in missing[1:])
+                         + f": {' and '.join(s for s, _ in missing)} not proven on its SPIFFE identity; {left}")
 
 
-def holder_image(how: str, image: str) -> None:
+def holder_image(how: str, service: str, image: str) -> None:
     """Step 3: `workload-identity.sh holder-image add|only SPIFFE_ID IMAGE_ID` on d05, streamed."""
-    step = f"holder-image {how} {SERVICE} ({HOLDER_APP}.sh on {HOLDER_HOST})"
+    step = f"holder-image {how} {service} ({HOLDER_APP}.sh on {HOLDER_HOST})"
     sys.stdout.flush()
     r = ssh(step, HOLDER_HOST, f"WORKLOAD_IDENTITY_LOCK_WAIT={HOLDER_LOCK_WAIT} {holder_script()} "
-                               f"holder-image {how} {SPIFFE_ID} {image}",
+                               f"holder-image {how} {SPIFFE_IDS[service]} {image}",
             HOLDER_TIMEOUT[how], stream=True)
     if r.returncode == 2:   # its usage
         raise Stop(step, f"exit 2: {HOLDER_HOST}'s scripts tree is older than this repo's master. Install master "
@@ -252,67 +290,70 @@ def holder_image(how: str, image: str) -> None:
         raise Stop(step, f"exit {r.returncode} (its lines are above)")
 
 
+def holder_images(how: str, ids: dict[str, str]) -> None:
+    """holder_image for each holder, in order."""
+    for s, iid in ids.items():
+        build_host.step(f"holder-image {how} {s}")
+        holder_image(how, s, iid)
+        print(f"[INFO] {HOLDER_HOST} accepts {'only ' if how == 'only' else ''}{iid} for the {s}"
+              f"{' too' if how == 'add' else ''}")
+
+
 def run_intake_up(spec: dict) -> None:
-    """deploy, step 2: `breeding-research.sh intake-up` on d03 (intake-page alone, --no-deps, no pull; no
-    value), captured, then its lines shown."""
+    """deploy, step 2: `breeding-research.sh intake-up` on d03 (intake-backend and intake-page alone,
+    --no-deps, no pull; no value), captured, then its lines shown."""
     step = f"deploy ({APP}.sh intake-up on {HOST})"
-    left = (f"only did not run: {HOLDER_HOST} accepts both images for the {SERVICE}, the old one and the new "
-            f"one, so either runs. Fix it, then run deploy again, or `{APP}.sh intake-up` on {HOST} and then "
-            f"`breeding_research_holder.py only`")
+    left = (f"only did not run: {HOLDER_HOST} accepts both images for {' and '.join(SERVICES)}, the old ones and "
+            f"the new ones, so either runs. Fix it, then run deploy again, or `{APP}.sh intake-up` on {HOST} and "
+            f"then `breeding_research_holder.py only`")
     r = ssh(step, HOST, f"{app_script(spec)} intake-up", INTAKE_UP_TIMEOUT)
-    out, err = r.stdout or "", r.stderr or ""
-    for text, stream in ((out, sys.stdout), (err, sys.stderr)):
-        stream.write(text + ("\n" if text and not text.endswith("\n") else ""))
-        stream.flush()
+    show(r)
     old_tree(step, r, left)
     if r.returncode != 0:
         raise Stop(step, f"exit {r.returncode} (its lines are above); {left}")
 
 
-def plan(how: str, spec: dict, want: str) -> list[str]:
+def plan(how: str, spec: dict, wants: dict[str, str]) -> list[str]:
     """The steps HOW takes, one line each, as they run (no value of any secret)."""
     s = app_script(spec)
 
-    def d05(h: str) -> str:
+    def d05(h: str, svc: str) -> str:
         return (f"{HOLDER_HOST}: WORKLOAD_IDENTITY_LOCK_WAIT={HOLDER_LOCK_WAIT} {holder_script()} holder-image "
-                f"{h} {SPIFFE_ID} <{SERVICE} id>")
+                f"{h} {SPIFFE_IDS[svc]} <{svc} id>")
 
-    ids = f"{HOST}: {s} image-id {SERVICE} -> <{SERVICE} id>, {pin_digest(want)}"
-    add = [f"{HOST}: {s} images (no value: {HOST}'s own registry login); it must list {want}", ids, d05("add")]
-    only = [f"{HOST}: {s} intake-verify; it must exit 0 and print {VERIFY_OK!r}..., else nothing goes to "
-            f"{HOLDER_HOST}", ids, d05("only")]
+    ids = [f"{HOST}: {s} image-id {svc} -> <{svc} id>, {pin_digest(w)}" for svc, w in wants.items()]
+    add = ([f"{HOST}: {s} images (no value: {HOST}'s own registry login); it must list "
+            f"{' and '.join(wants.values())}"] + ids + [d05("add", svc) for svc in wants])
+    oks = " and ".join(repr(ok) for ok in VERIFY_OKS.values())
+    only = ([f"{HOST}: {s} intake-verify; it must exit 0 and print {oks}..., else nothing goes to {HOLDER_HOST}"]
+            + ids + [d05("only", svc) for svc in wants])
     if how == "add":
         steps = add
     elif how == "only":
         steps = only
     else:
         steps = ([f"add: {x}" for x in add]
-                 + [f"deploy: {HOST}: {s} intake-up (the {SERVICE} alone: compose up -d --no-deps --pull never "
-                    f"{SERVICE}; no value); it fails: stop, {HOLDER_HOST} accepts both images"]
+                 + [f"deploy: {HOST}: {s} intake-up (intake-backend and intake-page alone: compose up -d --no-deps "
+                    f"--pull never intake-backend intake-page; no value); it fails: stop, {HOLDER_HOST} accepts "
+                    f"both images"]
                  + [f"only: {x}" for x in only])
     return [f"{i}. {x}" for i, x in enumerate(steps, 1)]
 
 
-def add(spec: dict, want: str) -> str:
+def add(spec: dict, wants: dict[str, str]) -> dict[str, str]:
     build_host.step("images")
-    pull_images(spec, want)
-    build_host.step("image-id")
-    iid = image_id(spec, want)
-    build_host.step(f"holder-image add {SERVICE}")
-    holder_image("add", iid)
-    print(f"[INFO] {HOLDER_HOST} accepts {iid} for the {SERVICE} too")
-    return iid
+    pull_images(spec, wants)
+    ids = image_ids(spec, wants)
+    holder_images("add", ids)
+    return ids
 
 
-def only(spec: dict, want: str) -> str:
+def only(spec: dict, wants: dict[str, str]) -> dict[str, str]:
     build_host.step("verify")
     run_verify(spec)
-    build_host.step("image-id")
-    iid = image_id(spec, want)
-    build_host.step(f"holder-image only {SERVICE}")
-    holder_image("only", iid)
-    print(f"[INFO] {HOLDER_HOST} accepts only {iid} for the {SERVICE}")
-    return iid
+    ids = image_ids(spec, wants)
+    holder_images("only", ids)
+    return ids
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -324,25 +365,26 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         spec = build_host.load_spec(HOST)
-        want = pin()
-        print(f"breeding_research_holder.py {args.how}: {SERVICE} on {HOST}")
-        print(f"  {SERVICE}: {SPIFFE_ID}, image {want}")
-        for line in plan(args.how, spec, want):
+        wants = pins()
+        print(f"breeding_research_holder.py {args.how}: {' and '.join(SERVICES)} on {HOST}")
+        for svc, w in wants.items():
+            print(f"  {svc}: {SPIFFE_IDS[svc]}, image {w}")
+        for line in plan(args.how, spec, wants):
             print(f"  {line}")
         if args.dry_run:
             print("DRY RUN: nothing contacted")
             return 0
         if args.how == "add":
-            add(spec, want)
+            add(spec, wants)
             print(f"Next: `{app_script(spec)} intake-up` on {HOST}, then "
                   f"`breeding_research_holder.py only` once its verify passed")
         elif args.how == "only":
-            only(spec, want)
+            only(spec, wants)
         else:
-            add(spec, want)
-            build_host.step(f"deploy ({SERVICE} alone on {HOST})")
+            add(spec, wants)
+            build_host.step(f"deploy ({' and '.join(SERVICES)} alone on {HOST})")
             run_intake_up(spec)
-            only(spec, want)
+            only(spec, wants)
     except (Stop, build_host.Fail) as e:
         print(f"[ERROR] {e}", file=sys.stderr)
         return 1
