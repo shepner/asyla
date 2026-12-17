@@ -272,12 +272,11 @@ if [ "$rc" = 2 ] && [ -z "$LOG" ] && has "$ERR" "intake-networks stands alone"; 
 else bad "intake-networks stands alone" "rc=$rc $ERR"; fi
 
 # ---- intake-move
-# compose.yml holds the zero placeholder in both intake image lines until G1's digest is filled in by hand;
-# pin_compose BACKEND_DIGEST PAGE_DIGEST writes the copy in $T/app with those two digests (the placeholder too).
+# compose.yml's two intake image lines hold real name:tag@digest pins; pin_compose BACKEND_DIGEST PAGE_DIGEST
+# writes the copy in $T/app with those two digests (the zero placeholder too), keeping each line's tag.
 ZERO="sha256:$(printf '0%.0s' $(seq 64))"
 ID="sha256:$(printf '5%.0s' $(seq 64))"
 PID="sha256:$(printf '6%.0s' $(seq 64))"
-BREF="gitea.asyla.org/personal/breeding-research@$ID"
 pin_compose() {
   awk -v b="$1" -v p="$2" '/^  [a-z]/ { s = "" } /^  intake-backend:$/ { s = b } /^  intake-page:$/ { s = p }
     s != "" && /^    image: .*@sha256:[0-9a-f]+$/ { sub(/sha256:[0-9a-f]+$/, s) } { print }' "$APP_SRC/compose.yml" > "$T/app/compose.yml"
@@ -288,7 +287,9 @@ elif ! grep -q "@$ZERO\$" "$APP_SRC/compose.yml"; then ok "compose.yml: no zero 
 else bad "compose.yml: one of the two intake image lines still holds the zero placeholder"; fi
 pin_compose "$ID" "$PID"
 PREF="$(grep -o "gitea.asyla.org/personal/breeding-research:[0-9a-f]*@$PID" "$T/app/compose.yml")"
-if [ "$(grep -c "@$ID\$" "$T/app/compose.yml")" = 1 ] && [ -n "$PREF" ] && ! grep -q "@$ZERO\$" "$T/app/compose.yml"; then
+BREF="$(grep -o "gitea.asyla.org/personal/breeding-research:[0-9a-f]*@$ID" "$T/app/compose.yml")"
+BTAGGED="${BREF%@*}"
+if [ "$(grep -c "@$ID\$" "$T/app/compose.yml")" = 1 ] && [ -n "$PREF" ] && [ -n "$BREF" ] && ! grep -q "@$ZERO\$" "$T/app/compose.yml"; then
   ok "pin_compose fills in both pins"
 else bad "pin_compose" "$(grep -n 'image:' "$T/app/compose.yml")"; fi
 MOVE=(STUB_CADDY_IP=10.213.3.2)
@@ -340,7 +341,7 @@ else bad "intake-move without the backend's pin here" "$ERR | $LOG"; fi
 # The zero placeholder is never a pin: intake-move, intake-up and images each refuse it, for either service.
 pin_compose "$ZERO" "$ZERO"
 if run_br "${MOVE[@]}" -- intake-move; then bad "intake-move on the zero placeholder"
-elif has "$ERR" "intake-backend image gitea.asyla.org/personal/breeding-research@$ZERO is the zero placeholder digest" \
+elif has "$ERR" "intake-backend image $BTAGGED@$ZERO is the zero placeholder digest" \
     && no_up && ! has "$LOG" "{{.Id}}"; then
   ok "intake-move refuses the zero placeholder (intake-backend); nothing moved"
 else bad "intake-move on the zero placeholder" "$ERR | $LOG"; fi
