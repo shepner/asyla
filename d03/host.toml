@@ -162,6 +162,9 @@ start_env = ["BREEDING_RESEARCH_PG_PASSWORD"]
 # without them the containers' own are kept.
 start_env_optional = ["BREEDING_RESEARCH_OFA_PASSWORD", "BREEDING_RESEARCH_INTAKE_PASSWORD", "BREEDING_RESEARCH_INTAKE_BACKEND_KEY"]
 verify = ["verify"]
+# switch_env (scripts/app_switch.sh): the Q3 rollback of personal #2290 section 5a, its two values on stdin
+# in this order (breeding-research.sh intake-rollback; README.md, "The dog-info page's confinement").
+switch_env = { "intake-rollback" = ["BREEDING_RESEARCH_INTAKE_PASSWORD", "BREEDING_RESEARCH_INTAKE_BACKEND_KEY"] }
 # tc-datalogger's Event Targets step reads the FFScouter key from TC_API_KEY_FFSCOUTER in
 # tc-user-events-pipeline. It is resolved from OpenBao on the workstation and sent over SSH stdin
 # (no file on d03); a plain up without it warns and runs without FFScouter:

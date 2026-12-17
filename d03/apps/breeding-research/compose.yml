@@ -15,10 +15,12 @@ networks:
     name: breeding_research_net
     driver: bridge
   # The dog-info page's confinement (personal #2290; README.md, "The dog-info page's confinement"):
-  # `breeding-research.sh intake-networks` makes these four (fixed bridge names and subnets, which
+  # `breeding-research.sh intake-networks` makes these five (fixed bridge names and subnets, which
   # dsf-intake-firewall names); up, intake-up and rebuild make them first too. Never made by compose.
   # edge: Caddy .2, page .3. backend: page .10, backend .11. db: backend .18, postgres .19 (all internal).
   # egress: the page .26 alone, the only one with a route out (the firewall lets only the broker through).
+  # vault: Caddy .34, backend .35 (internal): the backend's only way to OpenBao, through Caddy, which
+  # allows it only its SPIFFE login, its token's revoke-self and its two KV reads (personal #2290).
   dsf-intake-edge:
     name: dsf-intake-edge
     external: true
@@ -31,9 +33,13 @@ networks:
   dsf-intake-egress:
     name: dsf-intake-egress
     external: true
+  dsf-intake-vault:
+    name: dsf-intake-vault
+    external: true
 
 volumes:
-  # workload-identity-agent's (the SPIRE agent's) socket volume, for intake-page (asyla #2272); that stack
+  # workload-identity-agent's (the SPIRE agent's) socket volume, for intake-page (asyla #2272) and
+  # intake-backend (personal #2290); that stack
   # creates it, and d03/host.toml deploys it before this app. Never made here: an empty one would give the
   # page no identity and hide that the agent is missing. Absent, compose refuses to start.
   workload-identity-agent-socket:
@@ -109,15 +115,25 @@ services:
   # docs/intake-d03.md; asyla #2263): AKC lookups and the page's captures in dsf, through its own login
   # breeding_research_intake. Internal only: no host port and no LAN name; only the dog-info page
   # (intake-page, below) reaches it, as http://intake-backend:8090 on dsf-intake-backend, and nothing
-  # is in external-access. It reaches postgres on dsf-intake-db. Both networks are internal, so it has no
+  # is in external-access. It reaches postgres on dsf-intake-db, and OpenBao only through Caddy on
+  # dsf-intake-vault (extra_hosts, below; Caddy allows it only POST /v1/auth/spiffe/login, POST
+  # /v1/auth/token/revoke-self and GET of its two KV paths). All three networks are internal, so it has no
   # route out at all (personal #2290). Same image as the app; its CMD is uvicorn, on the image's PATH.
   # Read-only root, /tmp a tmpfs, no capabilities, no new privileges.
-  # Its image line takes a registry digest pin, not BREEDING_RESEARCH_IMAGE: pinned to the image it ran
-  # ahead of the SPIFFE deploy (personal #2290), because breeding-research main b08022c's backend calls
-  # migration 0012's functions, not yet applied on d03. The pin moves only through breeding-research's
-  # ordered deploy.
+  # No secret here, of any kind (personal #2290, section 5a): it reads its database password and its key
+  # from OpenBao by its SPIFFE identity (spiffe://theorg.asyla.org/d03/breeding-research/intake-backend),
+  # which d03's SPIRE agent gives it through the socket volume below (the breeding-research repo's
+  # docs/intake-d03.md). It exits at start if INTAKE_BACKEND_KEY or DSF_INTAKE_DATABASE_URL is set. Its
+  # defaults name the socket, the mount, the role, the two KV paths and the database host, so only the
+  # mode and OpenBao's address are set here.
+  # Its image line takes a registry digest pin, not BREEDING_RESEARCH_IMAGE, and like intake-page's it moves
+  # only through breeding_research_holder.py deploy (d05 must list its image id first).
+  # PLACEHOLDER: this branch's two zero digests (here and intake-page's) are filled by hand with
+  # breeding-research's G1 digest before the merge. This branch must never reach master with zeros: d03's
+  # weekly refresh would try to pull them. image-id, images and the holder refuse a zero digest.
+  # Rollback to the env-injected image: compose.intake-rollback.yml (breeding-research.sh intake-rollback).
   intake-backend:
-    image: gitea.asyla.org/personal/breeding-research@sha256:5d20dfd87124bfd66672dde52c9d5b5c2af1996eefda13f149c65921b2db8a7c
+    image: gitea.asyla.org/personal/breeding-research@sha256:0000000000000000000000000000000000000000000000000000000000000000
     container_name: breeding-research-intake-backend
     command: ["uvicorn", "app.intake_backend:app", "--host", "0.0.0.0", "--port", "8090"]
     restart: unless-stopped
@@ -134,10 +150,15 @@ services:
     user: "65534:65534"
     environment:
       - TZ=${LOCAL_TZ:-America/Chicago}
-      # Names only: breeding-research.sh sets both (intake_login); never printed. Do not `docker inspect`
-      # this container: that shows them.
-      - DSF_INTAKE_DATABASE_URL
-      - INTAKE_BACKEND_KEY
+      # None of these is a secret. Secrets by SPIFFE; the backend's defaults are right for the rest.
+      - INTAKE_BACKEND_SECRETS=spiffe
+      - OPENBAO_ADDR=https://vault.asyla.org
+    # OpenBao through Caddy on dsf-intake-vault, never routed, and no external DNS for it.
+    extra_hosts:
+      - "vault.asyla.org:10.213.3.34"
+    volumes:
+      # The SPIRE agent's Workload API socket, as intake-page's: the directory, read-only.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
     read_only: true
     tmpfs: ["/tmp:size=64m,mode=1777"]
     cap_drop: [ALL]
@@ -156,6 +177,8 @@ services:
         ipv4_address: 10.213.3.11
       dsf-intake-db:
         ipv4_address: 10.213.3.18
+      dsf-intake-vault:
+        ipv4_address: 10.213.3.35
 
   # The dog-info page (the breeding-research repo's app/intake.py, app/intake_chat.py; docs/intake-d03.md,
   # option B; asyla #2263). LAN only: no host port; internal-access's Caddy reaches it as
@@ -171,13 +194,14 @@ services:
   # unavailable. Its image line takes a registry digest pin of its own, not BREEDING_RESEARCH_IMAGE (the
   # operator's decision on #2272, 2026-12-15: "Pin by digest"): d05 gives it its identity only for an image
   # id d05 lists. Until this line holds a pin (it still reads BREEDING_RESEARCH_IMAGE), breeding_research_holder.py
-  # refuses. Only `breeding_research_holder.py deploy` moves the pin; it recreates this service alone
-  # (breeding-research.sh intake-up). A new pin needs the holder's `add` right after the merge, before d03's
+  # refuses. Only `breeding_research_holder.py deploy` moves the pin; it recreates this service and
+  # intake-backend alone (breeding-research.sh intake-up). A new pin needs the holder's `add` right after the merge, before d03's
   # 02:30 install and the next weekly refresh, or intake-page loses its identity (README.md, "The dog-info
   # page").
   # It writes to no database itself, so dbrestore does not stop it.
   intake-page:
-    image: gitea.asyla.org/personal/breeding-research:22884f907b61b24ef67023fd29e22cf9f53bf387@sha256:fd52de1f9a3cc107de03d6eaee4d30fc21b8c846b4c6fbc748205c7f6621ab8f
+    # PLACEHOLDER, as intake-backend's: tag and digest filled with breeding-research's G1 before the merge.
+    image: gitea.asyla.org/personal/breeding-research:0000000000000000000000000000000000000000@sha256:0000000000000000000000000000000000000000000000000000000000000000
     container_name: breeding-research-intake-page
     command: ["python", "-m", "app.intake_serve", "--host", "0.0.0.0", "--port", "8081"]
     restart: unless-stopped

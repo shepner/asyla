@@ -1,5 +1,5 @@
 #!/bin/bash
-# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME]|image-id SERVICE|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check]
+# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME]|image-id SERVICE|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check|intake-rollback]
 # Image: gitea.asyla.org/personal/breeding-research:latest (its CI publishes it from main and
 # rebuilds it weekly). up and restart pull it only when it is not on this host, so a running app
 # never moves to a new image by itself (host-maintenance's rollback re-tags the old image, then runs
@@ -12,10 +12,13 @@
 # the mirror); dbrestore loads one, dbcheck restore-tests each in a throwaway container.
 # dbreadonly makes the read-only login a desktop client uses (dbclient_from_workstation.sh).
 # jobs shows the scheduled jobs (compose services job-<name>), starts one now, or lets a stopped one go on.
-# images, `image-id SERVICE`, intake-up and `intake-verify` are breeding_research_holder.py's (intake-page's
-# SPIFFE identity, asyla #2272): no value; only intake-up starts anything, and only intake-page.
+# images, `image-id SERVICE`, intake-up and `intake-verify` are breeding_research_holder.py's (the SPIFFE
+# identities of intake-page and intake-backend, asyla #2272, personal #2290): no value; only intake-up starts
+# anything, and only those two.
 # intake-networks, intake-firewall, intake-move and intake-confinement-check confine the dog-info page and its
 # backend (personal #2290; README.md, "The dog-info page's confinement"); each stands alone.
+# intake-rollback (alone; two values on stdin, scripts/app_switch.sh) puts those two back on their images from
+# before the backend read its secrets by SPIFFE (compose.intake-rollback.yml).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -178,7 +181,6 @@ pg_password() {
   DSF_DATABASE_URL="$DATABASE_URL"   # the jobs': the same server; they name their database
   export BREEDING_RESEARCH_PG_PASSWORD POSTGRES_PASSWORD DATABASE_URL DSF_DATABASE_URL
   ofa_login
-  intake_login
 }
 
 # The web app's OFA page has a login of its own in the dsf database (role breeding_research_ofa: reads
@@ -210,66 +212,6 @@ ofa_login() {
   fi
   DSF_OFA_DATABASE_URL="$v"
   export DSF_OFA_DATABASE_URL
-}
-
-# service_env SERVICE NAME: NAME's value in SERVICE's container, running or stopped (empty if none).
-# Only that one variable is read, and it is never printed.
-service_env() {
-  local id v=""
-  id="$(run_compose ps -aq "$1" 2>/dev/null </dev/null)" || id=""
-  id="${id%%$'\n'*}"
-  if [ -n "$id" ]; then
-    v="$(docker inspect -f "{{range .Config.Env}}{{if eq (index (split . \"=\") 0) \"$2\"}}{{.}}{{end}}{{end}}" "$id" 2>/dev/null </dev/null)" || v=""
-    v="${v#"$2"=}"
-  fi
-  printf '%s' "$v"
-}
-
-# The dog-info query backend (service intake-backend: the breeding-research repo's app/intake_backend.py,
-# LAN only; asyla #2263) has a login of its own in dsf (role breeding_research_intake: adds capture rows,
-# reads the AKC lookup columns, changes and deletes nothing; made by the repo's scripts/dsf_intake_login.py)
-# and a bearer key the page sends (INTAKE_BACKEND_KEY, at least 24 characters). Their sources are
-# BREEDING_RESEARCH_INTAKE_PASSWORD and BREEDING_RESEARCH_INTAKE_BACKEND_KEY, from a deploy (d03/host.toml
-# start_env_optional), else what the backend's container has, running or stopped, as in ofa_login.
-# Optional: with neither, or a value it cannot use, that variable is empty, everything starts, with a
-# [WARN], and the backend answers 503 to all but /healthz. Never printed.
-intake_login() {
-  local url="" key=""
-  if [ -n "${BREEDING_RESEARCH_INTAKE_PASSWORD:-}" ]; then
-    case "$BREEDING_RESEARCH_INTAKE_PASSWORD" in
-      *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
-        echo "[WARN] BREEDING_RESEARCH_INTAKE_PASSWORD has a character outside A-Za-z0-9._~-; not used" >&2 ;;
-      *) url="postgresql://breeding_research_intake:$BREEDING_RESEARCH_INTAKE_PASSWORD@$PG_CONTAINER:5432/dsf" ;;
-    esac
-  elif [ -n "${DSF_INTAKE_DATABASE_URL:-}" ]; then
-    url="$DSF_INTAKE_DATABASE_URL"  # read earlier in this run: restart comes here again after `down`
-  else
-    url="$(service_env intake-backend DSF_INTAKE_DATABASE_URL)"
-  fi
-  if [ -n "${BREEDING_RESEARCH_INTAKE_BACKEND_KEY:-}" ]; then
-    case "$BREEDING_RESEARCH_INTAKE_BACKEND_KEY" in
-      *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
-        echo "[WARN] BREEDING_RESEARCH_INTAKE_BACKEND_KEY has a character outside A-Za-z0-9._~-; not used" >&2 ;;
-      *) if [ "${#BREEDING_RESEARCH_INTAKE_BACKEND_KEY}" -ge 24 ]; then
-           key="$BREEDING_RESEARCH_INTAKE_BACKEND_KEY"
-         else
-           echo "[WARN] BREEDING_RESEARCH_INTAKE_BACKEND_KEY is shorter than 24 characters; not used" >&2
-         fi ;;
-    esac
-  elif [ -n "${INTAKE_BACKEND_KEY:-}" ]; then
-    key="$INTAKE_BACKEND_KEY"  # read earlier in this run
-  else
-    key="$(service_env intake-backend INTAKE_BACKEND_KEY)"
-  fi
-  if [ -z "$url" ]; then
-    echo "[WARN] BREEDING_RESEARCH_INTAKE_PASSWORD is not set and the intake backend's container has no login to keep: the backend gets no database" >&2
-  fi
-  if [ -z "$key" ]; then
-    echo "[WARN] BREEDING_RESEARCH_INTAKE_BACKEND_KEY is not set and the intake backend's container has no key to keep: the backend answers 503" >&2
-  fi
-  DSF_INTAKE_DATABASE_URL="$url"
-  INTAKE_BACKEND_KEY="$key"
-  export DSF_INTAKE_DATABASE_URL INTAKE_BACKEND_KEY
 }
 
 pg_running() {
@@ -792,39 +734,59 @@ do_verify() {
   fi
 }
 
-# The dog-info page's SPIFFE identity (asyla #2272). d05's SPIRE gives intake-page its identity only while
-# it runs an image whose id d05 lists for it; breeding_research_holder.py (beside this script, on the
-# workstation) puts the ids there and calls images, image-id, intake-up and intake-verify here. Not part of verify:
-# host-maintenance's weekly refresh runs verify, and an OpenBao outage must not roll the whole app back.
+# The SPIFFE identities of the dog-info page (asyla #2272) and its backend (personal #2290). d05's SPIRE
+# gives each its identity only while it runs an image whose id d05 lists for it; breeding_research_holder.py
+# (beside this script, on the workstation) puts the ids there and calls images, image-id, intake-up and
+# intake-verify here. Not part of verify: host-maintenance's weekly refresh runs verify, and an OpenBao
+# outage must not roll the whole app back.
 INTAKE_SERVICE="intake-page"
 INTAKE_CONTAINER="breeding-research-intake-page"
+INTAKE_BACKEND_SERVICE="intake-backend"
+INTAKE_BACKEND_CONTAINER="breeding-research-intake-backend"
 INTAKE_WAIT_S="${BREEDING_RESEARCH_INTAKE_WAIT_S:-240}"
-# The line intake-verify prints once intake-page is proven on its identity; breeding_research_holder.py
-# waits for it before d05 drops intake-page's older image ids.
+# The lines intake-verify prints once intake-page and intake-backend are proven on their identities;
+# breeding_research_holder.py waits for both before d05 drops their older image ids.
 VERIFY_INTAKE_OK="[INFO] intake-page read its backend key from OpenBao by its SPIFFE identity"
+VERIFY_BACKEND_OK="[INFO] intake-backend read its secrets from OpenBao by its SPIFFE identity"
 # /healthz's "saving" words (the repo's app/intake_store.py saving(): fixed words, never a value), cut to
 # plain words so nothing else is ever printed.
 SAVING_PROBE='import json, re, urllib.request
 s = json.load(urllib.request.urlopen("http://127.0.0.1:8081/healthz", timeout=4)).get("saving", "")
 print(s if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9 _.-]{1,80}", s) else "unexpected")'
+# The backend's /healthz "secrets" words (the repo's docs/intake-d03.md: "ready" once it holds both), cut
+# the same way.
+SECRETS_PROBE='import json, re, urllib.request
+s = json.load(urllib.request.urlopen("http://127.0.0.1:8090/healthz", timeout=4)).get("secrets", "")
+print(s if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9 _.-]{1,80}", s) else "unexpected")'
+# A digest pin of all zeros is compose.yml's placeholder (personal #2290): never pulled, listed or started.
+ZERO_DIGEST="sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
 # Pulls each image of compose.yml that is not on this host (d03's own registry login; its lines to
 # stderr), then lists compose.yml's images, one per line, on stdout only (build_host.py's replica pull;
-# breeding_research_holder.py looks for intake-page's pin there). intake-page's digest pin is pulled every
-# time, even when an image answers to it here: d03's CI builds the same image here and tags it only
-# :latest and :<sha>, so the pin's digest name may be missing (image-id then finds nothing), and the pull
-# proves the registry still has it. Cheap when the image is here; a failed pull is an error.
+# breeding_research_holder.py looks for both intake pins there). intake-page's and intake-backend's digest
+# pins are pulled every time, even when an image answers to one here: d03's CI builds the same image here
+# and tags it only :latest and :<sha>, so the pin's digest name may be missing (image-id then finds
+# nothing), and the pull proves the registry still has it. Cheap when the image is here; a failed pull is an
+# error. Refused when either pin is the zero placeholder.
 do_images() {
-  local img imgs intake_pin
+  local img imgs page_pin backend_pin
   # Not a process substitution: its failure would read as "nothing missing".
   imgs="$(run_compose config --images </dev/null | awk 'NF && !seen[$0]++')" \
     || { echo "[ERROR] docker compose config failed; not pulling" >&2; return 1; }
-  intake_pin="$(compose_field "$INTAKE_SERVICE" image)" || { echo "[ERROR] not pulling" >&2; return 1; }
-  [[ "$intake_pin" =~ @sha256:[0-9a-f]{64}$ ]] || intake_pin=""
+  page_pin="$(compose_field "$INTAKE_SERVICE" image)" || { echo "[ERROR] not pulling" >&2; return 1; }
+  backend_pin="$(compose_field "$INTAKE_BACKEND_SERVICE" image)" || { echo "[ERROR] not pulling" >&2; return 1; }
+  [[ "$page_pin" =~ @sha256:[0-9a-f]{64}$ ]] || page_pin=""
+  [[ "$backend_pin" =~ @sha256:[0-9a-f]{64}$ ]] || backend_pin=""
+  if [[ "$page_pin" == *"@$ZERO_DIGEST" ]] || [[ "$backend_pin" == *"@$ZERO_DIGEST" ]]; then
+    echo "[ERROR] compose.yml's intake-page or intake-backend image is the zero placeholder digest: fill in the real pin before the merge; not pulling" >&2
+    return 1
+  fi
   while read -r img; do
     [ -n "$img" ] || continue
-    if [ -n "$intake_pin" ] && [ "$img" = "$intake_pin" ]; then
+    if [ -n "$page_pin" ] && [ "$img" = "$page_pin" ]; then
       echo "[INFO] Pulling $img ($INTAKE_SERVICE's digest pin: always, so it has its digest name here)" >&2
+    elif [ -n "$backend_pin" ] && [ "$img" = "$backend_pin" ]; then
+      echo "[INFO] Pulling $img ($INTAKE_BACKEND_SERVICE's digest pin: always, so it has its digest name here)" >&2
     elif docker image inspect "$img" >/dev/null 2>&1 </dev/null; then
       continue
     else
@@ -864,6 +826,10 @@ pinned_image_id() {
     return 1
   fi
   digest="${BASH_REMATCH[1]}"
+  if [ "$digest" = "$ZERO_DIGEST" ]; then
+    echo "[ERROR] image-id: compose.yml's $1 image $ref is the zero placeholder digest, not a real pin: fill in breeding-research's digest before the merge" >&2
+    return 1
+  fi
   if ! id="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null </dev/null)" || [[ ! "$id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     echo "[ERROR] image-id: no image $ref on this host (\`images\` pulls it)" >&2
     return 1
@@ -875,8 +841,8 @@ pinned_image_id() {
   echo "$id"
 }
 
-# `image-id SERVICE`: what SPIRE's agent compares with d05's list before it gives intake-page its identity
-# (breeding_research_holder.py puts it there). Local only: no pull, no value, no start.
+# `image-id SERVICE`: what SPIRE's agent compares with d05's list before it gives intake-page or
+# intake-backend its identity (breeding_research_holder.py puts it there). Local only: no pull, no value, no start.
 do_image_id() {
   if [ "$#" -ne 1 ] || [ -z "${1:-}" ]; then
     echo "[ERROR] image-id takes one service name" >&2
@@ -885,79 +851,111 @@ do_image_id() {
   pinned_image_id "$1"
 }
 
-# intake-up: breeding_research_holder.py deploy's start. It recreates intake-page alone on compose.yml's
-# pin, with up's compose file and project directory (and so its project name), and moves nothing else:
-# --no-deps (intake-backend and postgres stay as they run), --pull never (no image is pulled; `images`
-# pulled the pin, and pinned_image_id proves it is here first). Not up: up's whole-project `compose up -d`
-# would recreate breeding-research, intake-backend and the jobs on whatever :latest is here, and d03's CI
-# builds and tags :latest here before its tests. Refused unless intake-page's image is a digest pin.
-# No start value: intake-page's own entries hold none (compose.yml: "No secret here, of any kind"), and
-# compose reads the other services' name-only entries (POSTGRES_PASSWORD, DATABASE_URL, ...) only for
-# those services, so pg_password does not run and the holder sends nothing over stdin.
+# intake-up: breeding_research_holder.py deploy's start. It recreates intake-backend and intake-page alone
+# on compose.yml's pins, with up's compose file and project directory (and so its project name), and moves
+# nothing else: --no-deps (postgres, the main app and the jobs stay as they run), --pull never (no image is
+# pulled; `images` pulled the pins, and pinned_image_id proves both are here first), no --remove-orphans.
+# Not up: up's whole-project `compose up -d` would recreate breeding-research and the jobs on whatever
+# :latest is here, and d03's CI builds and tags :latest here before its tests. Refused unless both images
+# are real digest pins. No start value: neither service's entries hold one (compose.yml: "No secret here,
+# of any kind"; both read theirs by SPIFFE), and compose reads the other services' name-only entries
+# (POSTGRES_PASSWORD, DATABASE_URL, ...) only for those services, so pg_password does not run and the
+# holder sends nothing over stdin.
 do_intake_up() {
-  pinned_image_id "$INTAKE_SERVICE" >/dev/null || {
-    echo "[ERROR] intake-up: not starting $INTAKE_SERVICE" >&2
-    return 1
-  }
+  local s
+  for s in "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE"; do
+    pinned_image_id "$s" >/dev/null || {
+      echo "[ERROR] intake-up: not starting $INTAKE_BACKEND_SERVICE or $INTAKE_SERVICE" >&2
+      return 1
+    }
+  done
   ensure_intake_networks || {
-    echo "[ERROR] intake-up: not starting $INTAKE_SERVICE" >&2
+    echo "[ERROR] intake-up: not starting $INTAKE_BACKEND_SERVICE or $INTAKE_SERVICE" >&2
     return 1
   }
-  echo "[INFO] Recreating $INTAKE_SERVICE alone on compose.yml's pin (--no-deps; no other service moves)"
-  run_compose up -d --no-deps --pull never "$INTAKE_SERVICE" </dev/null
+  echo "[INFO] Recreating $INTAKE_BACKEND_SERVICE and $INTAKE_SERVICE alone on compose.yml's pins (--no-deps; no other service moves)"
+  run_compose up -d --no-deps --pull never "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE" </dev/null
 }
 
-# intake-verify, each step fatal: compose gives intake-page INTAKE_SECRETS=spiffe (then the page takes no key
-# from its environment: the repo's app/intake_serve.py refuses one); it runs and is healthy within
-# INTAKE_WAIT_S on compose.yml's pinned image id; and within the same time its /healthz says saving "ready",
-# so it read the backend key from OpenBao by its SPIFFE identity. Reads the container's State, its image id
-# and /healthz's saving words only, never its Config (which holds its environment).
-do_intake_verify() {
-  local want mode deadline st status started health got saving
-  want="$(pinned_image_id "$INTAKE_SERVICE")" || return 1
-  mode="$(compose_field "$INTAKE_SERVICE" INTAKE_SECRETS)" || return 1
-  if [ "$mode" != spiffe ]; then
-    echo "[ERROR] compose.yml does not give $INTAKE_SERVICE INTAKE_SECRETS=spiffe" >&2
-    return 1
-  fi
-  deadline=$(( $(date +%s) + INTAKE_WAIT_S ))
+# intake_healthy_on SERVICE CONTAINER WANT DEADLINE: CONTAINER runs and is healthy by DEADLINE, on the image
+# id WANT; sets the caller's `started`. Reads the container's State and image id only, never its Config
+# (which holds its environment).
+intake_healthy_on() {
+  local st status health got
   while :; do
-    st="$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$INTAKE_CONTAINER" </dev/null 2>/dev/null)" || {
-      echo "[ERROR] $INTAKE_SERVICE: no container $INTAKE_CONTAINER (up starts it)" >&2
+    st="$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$2" </dev/null 2>/dev/null)" || {
+      echo "[ERROR] $1: no container $2 (up starts it)" >&2
       return 1
     }
     status="" started="" health=""
     read -r status started health <<< "$st"
     [ "$status:${health:-}" != running:healthy ] || break
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      echo "[ERROR] $INTAKE_SERVICE is ${status:-unknown}${health:+ ($health)}, not running and healthy after $INTAKE_WAIT_S s; docker logs $INTAKE_CONTAINER has the reason" >&2
+    if [ "$(date +%s)" -ge "$4" ]; then
+      echo "[ERROR] $1 is ${status:-unknown}${health:+ ($health)}, not running and healthy after $INTAKE_WAIT_S s; docker logs $2 has the reason" >&2
       return 1
     fi
     sleep 5
   done
-  got="$(docker inspect -f '{{.Image}}' "$INTAKE_CONTAINER" </dev/null 2>/dev/null)" || got=""
-  if [ "$got" != "$want" ]; then
-    echo "[ERROR] $INTAKE_SERVICE runs the image ${got:-unknown}, not compose.yml's $want: up recreates it" >&2
+  got="$(docker inspect -f '{{.Image}}' "$2" </dev/null 2>/dev/null)" || got=""
+  if [ "$got" != "$3" ]; then
+    echo "[ERROR] $1 runs the image ${got:-unknown}, not compose.yml's $3: intake-up recreates it" >&2
     return 1
   fi
-  echo "[INFO] $INTAKE_SERVICE healthy on compose.yml's image $want (started $started)"
+  echo "[INFO] $1 healthy on compose.yml's image $3 (started $started)"
+}
+
+# intake_word_ready CONTAINER PROBE DEADLINE: PROBE (a /healthz word, cut to plain words) prints "ready" by
+# DEADLINE; sets the caller's `word` to the last answer.
+intake_word_ready() {
   while :; do
-    saving="$(docker exec "$INTAKE_CONTAINER" python -c "$SAVING_PROBE" </dev/null 2>/dev/null)" || saving=""
-    [ "$saving" != ready ] || break
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      echo "[ERROR] $INTAKE_SERVICE's /healthz says saving '${saving:-no answer}', not 'ready', after $INTAKE_WAIT_S s: it has no key from OpenBao by its SPIFFE identity. d05 must list this image id (breeding_research_holder.py), and d03's SPIRE agent must run (workload-identity-agent.sh verify); docker logs $INTAKE_CONTAINER names the stage" >&2
-      return 1
-    fi
+    word="$(docker exec "$1" python -c "$2" </dev/null 2>/dev/null)" || word=""
+    [ "$word" != ready ] || return 0
+    [ "$(date +%s)" -lt "$3" ] || return 1
     sleep 5
   done
+}
+
+# intake-verify, each step fatal, for intake-page and then intake-backend: compose gives intake-page
+# INTAKE_SECRETS=spiffe and intake-backend INTAKE_BACKEND_SECRETS=spiffe (one key each, read from compose's
+# config, never the container's environment; then neither takes a secret from its environment: the page
+# refuses a key, the backend exits on one); each runs and is healthy within INTAKE_WAIT_S on compose.yml's
+# pinned image id; and within the same time the page's /healthz says saving "ready" (it read the backend key
+# from OpenBao by its SPIFFE identity) and the backend's says secrets "ready" (it read its database password
+# and key the same way). One OK line for each.
+do_intake_verify() {
+  local want bwant mode deadline started="" word=""
+  want="$(pinned_image_id "$INTAKE_SERVICE")" || return 1
+  bwant="$(pinned_image_id "$INTAKE_BACKEND_SERVICE")" || return 1
+  mode="$(compose_field "$INTAKE_SERVICE" INTAKE_SECRETS)" || return 1
+  if [ "$mode" != spiffe ]; then
+    echo "[ERROR] compose.yml does not give $INTAKE_SERVICE INTAKE_SECRETS=spiffe" >&2
+    return 1
+  fi
+  mode="$(compose_field "$INTAKE_BACKEND_SERVICE" INTAKE_BACKEND_SECRETS)" || return 1
+  if [ "$mode" != spiffe ]; then
+    echo "[ERROR] compose.yml does not give $INTAKE_BACKEND_SERVICE INTAKE_BACKEND_SECRETS=spiffe" >&2
+    return 1
+  fi
+  deadline=$(( $(date +%s) + INTAKE_WAIT_S ))
+  intake_healthy_on "$INTAKE_SERVICE" "$INTAKE_CONTAINER" "$want" "$deadline" || return 1
+  if ! intake_word_ready "$INTAKE_CONTAINER" "$SAVING_PROBE" "$deadline"; then
+    echo "[ERROR] $INTAKE_SERVICE's /healthz says saving '${word:-no answer}', not 'ready', after $INTAKE_WAIT_S s: it has no key from OpenBao by its SPIFFE identity. d05 must list this image id (breeding_research_holder.py), and d03's SPIRE agent must run (workload-identity-agent.sh verify); docker logs $INTAKE_CONTAINER names the stage" >&2
+    return 1
+  fi
   echo "$VERIFY_INTAKE_OK (saving ready; started $started; image $want)"
+  intake_healthy_on "$INTAKE_BACKEND_SERVICE" "$INTAKE_BACKEND_CONTAINER" "$bwant" "$deadline" || return 1
+  if ! intake_word_ready "$INTAKE_BACKEND_CONTAINER" "$SECRETS_PROBE" "$deadline"; then
+    echo "[ERROR] $INTAKE_BACKEND_SERVICE's /healthz says secrets '${word:-no answer}', not 'ready', after $INTAKE_WAIT_S s: it has not read its secrets from OpenBao by its SPIFFE identity. d05 must list this image id (breeding_research_holder.py), d03's SPIRE agent must run (workload-identity-agent.sh verify), and Caddy must be on dsf-intake-vault at 10.213.3.34; docker logs $INTAKE_BACKEND_CONTAINER names the stage" >&2
+    return 1
+  fi
+  echo "$VERIFY_BACKEND_OK (secrets ready; started $started; image $bwant)"
 }
 
 # --- The dog-info page's confinement (personal #2290; README.md) ------------------------------------------
-# Four networks with fixed bridge names, so dsf-intake-firewall.sh can name them: the page reaches Caddy
-# (edge), its backend (backend), the model broker (egress, the one routed network), and the backend reaches
-# Postgres (db). Made here, never changed or removed here. 10.213.3.0/24 for d03, as d05's 10.213.5.x.
-INTAKE_BACKEND_SERVICE="intake-backend"
+# Five networks with fixed bridge names, so dsf-intake-firewall.sh can name them (its br-dsf-+ covers
+# them all): the page reaches Caddy (edge), its backend (backend), the model broker (egress, the one routed
+# network), and the backend reaches Postgres (db) and Caddy for OpenBao (vault). Made here, never changed or
+# removed here. 10.213.3.0/24 for d03, as d05's 10.213.5.x.
 CADDY_CONTAINER="caddy-internal-d03"
 CADDY_EDGE_IP="10.213.3.2"
 # The firewall: the script and its unit beside this one, installed by intake-firewall as root's.
@@ -1005,12 +1003,14 @@ intake_network() {
 }
 
 # The plan's table (personal #2290): Caddy .2 and the page .3 on edge; page .10 and backend .11 on
-# backend; backend .18 and postgres .19 on db; the page .26 alone on egress, the only one not internal.
+# backend; backend .18 and postgres .19 on db; the page .26 alone on egress, the only one not internal;
+# Caddy .34 and the backend .35 on vault.
 ensure_intake_networks() {
   intake_network dsf-intake-edge br-dsf-edge true 10.213.3.0/29 10.213.3.1 10.213.3.4/30 &&
     intake_network dsf-intake-backend br-dsf-back true 10.213.3.8/29 10.213.3.9 10.213.3.12/30 &&
     intake_network dsf-intake-db br-dsf-db true 10.213.3.16/29 10.213.3.17 10.213.3.20/30 &&
-    intake_network dsf-intake-egress br-dsf-egress false 10.213.3.24/29 10.213.3.25 10.213.3.28/30
+    intake_network dsf-intake-egress br-dsf-egress false 10.213.3.24/29 10.213.3.25 10.213.3.28/30 &&
+    intake_network dsf-intake-vault br-dsf-vault true 10.213.3.32/29 10.213.3.33 10.213.3.36/30
 }
 
 do_intake_networks() {
@@ -1062,12 +1062,12 @@ do_intake_firewall() {
 
 # intake-move: recreates postgres, intake-backend and intake-page on compose.yml's networks (--no-deps,
 # --pull never), and nothing else. Refused unless Caddy is on dsf-intake-edge at its fixed address (the page
-# is reached only there) and the firewall checks clean. intake-backend runs the image id it runs now, by its
-# registry name and that id, for this one compose call: d03's local :latest can be an untested CI build
-# (d03's CI builds and tags it here before its tests), and it must never be deployed by this move.
-# intake-page keeps compose.yml's digest pin. pg_password first: it sets the backend's login and key.
+# is reached only there) and the firewall checks clean. intake-backend and intake-page each run compose.yml's
+# digest pin (pinned_image_id proves each is here, and real, first): never d03's local :latest, which can be
+# an untested CI build (d03's CI builds and tags it here before its tests). pg_password first: postgres's own
+# password (neither intake service takes a value: both read theirs by SPIFFE).
 do_intake_move() {
-  local caddy_ip id image_id ref here
+  local caddy_ip s
   pg_password || return 1
   ensure_intake_networks || { echo "[ERROR] intake-move: the networks are not as they should be; nothing moved" >&2; return 1; }
   # Only the network fields: Caddy's Config holds its environment.
@@ -1080,29 +1080,115 @@ do_intake_move() {
     echo "[ERROR] intake-move: the dsf-intake firewall does not check clean (intake-firewall installs it); nothing moved" >&2
     return 1
   fi
-  id="$(run_compose ps -q --status running "$INTAKE_BACKEND_SERVICE" 2>/dev/null </dev/null)" || id=""
-  id="${id%%$'\n'*}"
-  if [ -z "$id" ]; then
-    echo "[ERROR] intake-move: no running $INTAKE_BACKEND_SERVICE to take the image from (this move never takes :latest); nothing moved" >&2
+  # With --pull never compose needs both pins here: proven before anything is recreated.
+  for s in "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE"; do
+    pinned_image_id "$s" >/dev/null || {
+      echo "[ERROR] intake-move: $s has no pinned image here (\`images\` pulls it); nothing moved" >&2
+      return 1
+    }
+  done
+  echo "[INFO] intake-move: recreating postgres, $INTAKE_BACKEND_SERVICE and $INTAKE_SERVICE (each on its digest pin); --no-deps, --pull never"
+  run_compose up -d --no-deps --pull never "$PG_SERVICE" "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE" </dev/null
+}
+
+# --- intake-rollback (personal #2290, Q3; README.md, "The dog-info page's confinement": Rollback) ----------
+# Puts intake-backend and intake-page alone back on their images from before the backend read its secrets by
+# SPIFFE (compose.intake-rollback.yml's two pins), the backend again with DSF_INTAKE_DATABASE_URL and
+# INTAKE_BACKEND_KEY in its environment. The two values come on stdin, one line each, in this order:
+# BREEDING_RESEARCH_INTAKE_PASSWORD, then BREEDING_RESEARCH_INTAKE_BACKEND_KEY (scripts/app_switch.sh writes
+# them; d03/host.toml switch_env "intake-rollback"). Checked as the old intake_login checked them (A-Za-z0-9._~-
+# only; the key at least 24 characters), but refused here (exit 3), not warned: a rollback without both is
+# no rollback. Each old pin is pulled and must have its digest as its id, then
+#   compose -f compose.yml -f compose.intake-rollback.yml up -d --no-deps --pull never intake-backend intake-page
+# with the two built values exported only in that subshell. No other service moves; never --remove-orphans.
+# The values are never printed, in an argv, a file, or this shell's environment. If the holder's `only` has
+# run for the new page pin, d05 accepts no other page image: `holder-image add` the old page id there first.
+INTAKE_ROLLBACK_FILE="$SCRIPT_DIR/compose.intake-rollback.yml"
+run_rollback_compose() {
+  docker compose -f "$COMPOSE_FILE" -f "$INTAKE_ROLLBACK_FILE" --project-directory "$SCRIPT_DIR" "$@"
+}
+
+# rollback_pin SERVICE: compose.intake-rollback.yml's image for SERVICE, which must be a real digest pin;
+# pulled, and its id here must be its digest. Prints the id.
+rollback_pin() {
+  local conf ref id
+  conf="$(run_rollback_compose config --format json "$1" </dev/null)" \
+    || { echo "[ERROR] intake-rollback: docker compose config with $INTAKE_ROLLBACK_FILE failed" >&2; return 1; }
+  ref="$(printf '%s' "$conf" | python3 -c '
+import json, sys
+print(json.load(sys.stdin).get("services", {}).get(sys.argv[1], {}).get("image", ""))' "$1")" || ref=""
+  conf=""
+  if [[ ! "$ref" =~ @(sha256:[0-9a-f]{64})$ ]] || [ "${BASH_REMATCH[1]}" = "$ZERO_DIGEST" ]; then
+    echo "[ERROR] intake-rollback: the rollback image for $1 (${ref:-none}) is not a real digest pin" >&2
     return 1
   fi
-  image_id="$(docker inspect -f '{{.Image}}' "$id" 2>/dev/null </dev/null)" || image_id=""
-  if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "[ERROR] intake-move: cannot read the running $INTAKE_BACKEND_SERVICE's image id; nothing moved" >&2
+  echo "[INFO] intake-rollback: pulling $ref ($1's image before the SPIFFE backend)" >&2
+  docker pull -q "$ref" >&2 </dev/null || { echo "[ERROR] intake-rollback: pulling $ref failed" >&2; return 1; }
+  id="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null </dev/null)" || id=""
+  if [ "$id" != "${BASH_REMATCH[1]}" ]; then
+    echo "[ERROR] intake-rollback: the image here for $ref has the id ${id:-none}, not its digest" >&2
     return 1
   fi
-  ref="${REGISTRY_IMAGE%:*}@$image_id"
-  # With --pull never compose needs that name here: proven before anything is recreated.
-  here="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null </dev/null)" || here=""
-  if [ "$here" != "$image_id" ]; then
-    echo "[ERROR] intake-move: no image $ref on this host (the running backend's image has no such digest name here; \`docker pull $ref\` gives it one if the registry has it); nothing moved" >&2
-    return 1
+  echo "$id"
+}
+
+do_intake_rollback() {
+  local rc=0 s
+  if [ -t 0 ]; then
+    echo "[ERROR] intake-rollback: refused: stdin is a terminal; it reads BREEDING_RESEARCH_INTAKE_PASSWORD's and BREEDING_RESEARCH_INTAKE_BACKEND_KEY's values as one line each on stdin (scripts/app_switch.sh writes them); nothing changed" >&2
+    return 3
   fi
-  echo "[INFO] intake-move: recreating postgres, $INTAKE_BACKEND_SERVICE (on its running image $image_id) and $INTAKE_SERVICE (on its pin); --no-deps, --pull never"
+  { set +x; } 2>/dev/null
+  set +a
+  unset -v pw key
+  local +x pw="" key=""
+  IFS= builtin read -r pw || true
+  IFS= builtin read -r key || true
+  exec </dev/null
+  if [[ -z $pw ]]; then
+    unset -v pw key
+    echo "[ERROR] intake-rollback: refused: no BREEDING_RESEARCH_INTAKE_PASSWORD value read on stdin (line 1); nothing changed" >&2
+    return 3
+  fi
+  if [[ -z $key ]]; then
+    unset -v pw key
+    echo "[ERROR] intake-rollback: refused: no BREEDING_RESEARCH_INTAKE_BACKEND_KEY value read on stdin (line 2); nothing changed" >&2
+    return 3
+  fi
+  case "$pw" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
+      unset -v pw key
+      echo "[ERROR] intake-rollback: refused: BREEDING_RESEARCH_INTAKE_PASSWORD has a character outside A-Za-z0-9._~- (the URL would need encoding); nothing changed" >&2
+      return 3 ;;
+  esac
+  case "$key" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
+      unset -v pw key
+      echo "[ERROR] intake-rollback: refused: BREEDING_RESEARCH_INTAKE_BACKEND_KEY has a character outside A-Za-z0-9._~-; nothing changed" >&2
+      return 3 ;;
+  esac
+  if [ "${#key}" -lt 24 ]; then
+    unset -v pw key
+    echo "[ERROR] intake-rollback: refused: BREEDING_RESEARCH_INTAKE_BACKEND_KEY is shorter than 24 characters; nothing changed" >&2
+    return 3
+  fi
+  for s in "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE"; do
+    rollback_pin "$s" >/dev/null || { unset -v pw key; echo "[ERROR] intake-rollback: nothing changed" >&2; return 1; }
+  done
+  ensure_intake_networks || { unset -v pw key; echo "[ERROR] intake-rollback: the networks are not as they should be; nothing changed" >&2; return 1; }
+  echo "[INFO] intake-rollback: recreating $INTAKE_BACKEND_SERVICE and $INTAKE_SERVICE alone on their images before the SPIFFE backend (--no-deps, --pull never); the backend's login and key from stdin (not printed)"
   (
-    export BREEDING_RESEARCH_IMAGE="$ref"
-    run_compose up -d --no-deps --pull never "$PG_SERVICE" "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE" </dev/null
-  )
+    DSF_INTAKE_DATABASE_URL="postgresql://breeding_research_intake:$pw@$PG_CONTAINER:5432/dsf"
+    INTAKE_BACKEND_KEY="$key"
+    export DSF_INTAKE_DATABASE_URL INTAKE_BACKEND_KEY
+    run_rollback_compose up -d --no-deps --pull never "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE" </dev/null
+  ) || rc=$?
+  unset -v pw key
+  if [ "$rc" -ne 0 ]; then
+    echo "[ERROR] intake-rollback: docker compose up failed (exit $rc)" >&2
+    return 1
+  fi
+  echo "[INFO] intake-rollback: done. Next (README.md, Rollback): revert the 5a commits on master and install them (--task scripts) before the next Tuesday 05:00 weekly refresh, or it starts compose.yml's SPIFFE pins again"
 }
 
 # intake-confinement-check: from inside intake-page, what it must reach and what it must not. One PASS or
@@ -1202,17 +1288,115 @@ for name, path in (("grafana.asyla.org", "/"),
 
 raise SystemExit(1 if fails else 0)'
 
+# From inside intake-backend (personal #2290, section 5a): Caddy on dsf-intake-vault answers its SPIFFE login
+# (any status but 403: the call got through to OpenBao; an abort fails), and refuses everything else it is
+# asked here (aborted, or 403); nothing else is reachable. Each line PASS or FAIL with the outcome only (an
+# HTTP status code, an exception's class name): never a token, a body or a value. The login is sent `{}`,
+# no JWT, so OpenBao answers it with an error and issues nothing.
+BACKEND_PROBES=8
+BACKEND_PROBE='import socket, ssl, threading
+T = 3
+CADDY = "10.213.3.34"
+fails = 0
+
+class TLSFailed(Exception):
+    pass
+
+def within(fn, limit):
+    box = {}
+    def run():
+        try:
+            box["got"] = fn()
+        except BaseException as e:
+            box["err"] = type(e).__name__ if not isinstance(e, TLSFailed) else "TLS " + str(e)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(limit)
+    if t.is_alive():
+        return None, "timeout"
+    return box.get("got"), box.get("err")
+
+def say(passed, what, why):
+    global fails
+    if not passed:
+        fails += 1
+    print(("PASS " if passed else "FAIL ") + what + " (" + str(why) + ")", flush=True)
+
+def tcp(host, port):
+    def go():
+        socket.create_connection((host, port), timeout=T).close()
+        return "connected"
+    return go
+
+def lookup(name):
+    def go():
+        socket.getaddrinfo(name, 443)
+        return "resolved"
+    return go
+
+def caddy(name, method, path, body=b""):
+    def go():
+        raw = socket.create_connection((CADDY, 443), timeout=T)
+        try:
+            s = ssl.create_default_context().wrap_socket(raw, server_hostname=name)
+        except ssl.SSLError as e:
+            raw.close()
+            raise TLSFailed(type(e).__name__)
+        extra = "Content-Type: application/json\r\nContent-Length: %d\r\n" % len(body) if method == "POST" else ""
+        head = b""
+        try:
+            s.sendall(("%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: intake-confinement-check\r\n%sConnection: close\r\n\r\n" % (method, path, name, extra)).encode() + body)
+            while b"\r\n" not in head and len(head) < 64:
+                chunk = s.recv(64 - len(head))
+                if not chunk:
+                    break
+                head += chunk
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, ssl.SSLEOFError, ssl.SSLZeroReturnError):
+            return "aborted"
+        finally:
+            s.close()
+        if not head:
+            return "aborted"
+        parts = head.split(b" ")
+        return "HTTP " + (parts[1].decode("ascii") if len(parts) > 1 and parts[1].isdigit() else "unreadable")
+    return go
+
+got, err = within(caddy("vault.asyla.org", "POST", "/v1/auth/spiffe/login", b"{}"), 3 * T)
+say(err is None and got not in (None, "aborted", "HTTP 403", "HTTP unreadable"),
+    "answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login", got or err)
+
+for name, path in (("vault.asyla.org", "/v1/sys/health"),
+                   ("dex.asyla.org", "/dex/.well-known/openid-configuration"),
+                   ("grafana.asyla.org", "/")):
+    got, err = within(caddy(name, "GET", path), 3 * T)
+    say(err is None and got in ("aborted", "HTTP 403"), "refused by Caddy: Host %s GET %s" % (name, path), got or err)
+
+for what, fn in (("TCP 1.1.1.1:443", tcp("1.1.1.1", 443)),
+                 ("TCP 10.0.0.150:8790 (model broker)", tcp("10.0.0.150", 8790)),
+                 ("DNS example.com", lookup("example.com")),
+                 ("TCP 10.213.3.33:22 (d03 sshd, by the vault gateway)", tcp("10.213.3.33", 22))):
+    got, err = within(fn, T)
+    say(err is not None, "blocked: " + what, err or got)
+
+raise SystemExit(1 if fails else 0)'
+
+# intake-confinement-check: the page's probes (CONFINEMENT_PROBES) and then the backend's (BACKEND_PROBES),
+# each by docker exec without -i; only their PASS/FAIL lines are printed. The summary counts each.
 do_intake_confinement_check() {
-  local out rc=0 n
+  local out bout rc=0 brc=0 n bn total
   out="$(docker exec "$INTAKE_CONTAINER" python -c "$CONFINEMENT_PROBE" </dev/null)" || rc=$?
-  # The probe's own lines only.
-  printf '%s\n' "$out" | grep -E '^(PASS|FAIL) ' || true
+  bout="$(docker exec "$INTAKE_BACKEND_CONTAINER" python -c "$BACKEND_PROBE" </dev/null)" || brc=$?
+  # The probes' own lines only.
+  printf '%s\n' "$out" | sed -n -E 's/^(PASS|FAIL) /\1 page: /p'
+  printf '%s\n' "$bout" | sed -n -E 's/^(PASS|FAIL) /\1 backend: /p'
   n="$(printf '%s\n' "$out" | grep -c '^PASS ')" || n=0
-  if [ "$rc" -ne 0 ] || [ "$n" != "$CONFINEMENT_PROBES" ]; then
-    echo "[ERROR] intake-confinement-check: $n of $CONFINEMENT_PROBES probes passed (exit $rc)" >&2
+  bn="$(printf '%s\n' "$bout" | grep -c '^PASS ')" || bn=0
+  total=$(( CONFINEMENT_PROBES + BACKEND_PROBES ))
+  if [ "$rc" -ne 0 ] || [ "$brc" -ne 0 ] || [ "$n" != "$CONFINEMENT_PROBES" ] || [ "$bn" != "$BACKEND_PROBES" ]; then
+    echo "[ERROR] intake-confinement-check: $(( n + bn )) of $total probes passed: page $n of $CONFINEMENT_PROBES (exit $rc), backend $bn of $BACKEND_PROBES (exit $brc)" >&2
     return 1
   fi
-  echo "[INFO] intake-confinement-check: all $CONFINEMENT_PROBES probes passed"
+  echo "[INFO] intake-confinement-check: all $total probes passed: page $n of $CONFINEMENT_PROBES, backend $bn of $BACKEND_PROBES"
 }
 
 # A restored host (pg-data empty, dumps in pgdump/ from the mirror): postgres starts alone and every
@@ -1336,12 +1520,14 @@ if [ "$1" = image-id ]; then
 fi
 # The dog-info page's confinement (personal #2290): each stands alone, too.
 case "$1" in
-  intake-verify | intake-up | intake-networks | intake-firewall | intake-move | intake-confinement-check)
+  intake-verify | intake-up | intake-networks | intake-firewall | intake-move | intake-confinement-check | intake-rollback)
     if [ $# -ne 1 ]; then
       echo "[ERROR] $1 stands alone (no other switch, no argument)" >&2
       exit 2
     fi
-    "do_${1//-/_}" || exit 1
+    rc=0
+    "do_${1//-/_}" || rc=$?
+    [ "$rc" -eq 0 ] || { [ "$rc" -eq 3 ] && exit 3; exit 1; }
     exit 0 ;;
 esac
 
