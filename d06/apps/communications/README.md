@@ -362,6 +362,16 @@ identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay
   token, on ssh's stdin, to `/app/arm.py` in the relay as uid 10002.
 - **Verify**: `docker exec communications-mail-relay-1 python3 /app/smoke.py probe --tls-name mail-relay.asyla.org`
   (what `verify` runs when it is healthy), and `curl -s 127.0.0.1:9116/metrics | grep mail_relay_`.
+  The probe logs in only as a random wrong user, never as Keycloak, and no separate Keycloak mail
+  probe exists. So for a repin, read Keycloak's side from the relay's metrics before and after the
+  deploy (asyla #2353): the `clients/keycloak` series of `mail_relay_secret_present` stays 1, and
+  `mail_relay_messages_total{caller="keycloak",result="auth_failed"}` does not rise (counters
+  restart with the container). As a general check, `mail_relay_upstream_login_ok` stays 1; it has
+  no labels and tracks the relay's own login to its upstream (Gmail), not Keycloak's.
+  `mail_relay_jwt_bundle_fetches_total{result="ok"}` rising, with `result="failed"` at 0, shows the
+  relay reads d05's JWT bundle through d06's agent. That concerns the callers that log in by
+  SPIFFE (JWT-SVID), such as breeding-research-intake (theOrg #2291), not Keycloak, which logs in
+  with a password. A Keycloak test mail sends real mail: only with the operator's yes.
 - **Back out**: in one deploy, put back the old compose block (`COMMS_RELAY_TAG`
   `aa1af97aba037256eb10b0de16bd5b91bcab870e`, `OPENBAO_BROKER_PORT=9117`,
   `MAIL_RELAY_TOKEN_ROLE` set to the role `communications-d06`, no SPIFFE settings and no socket volume) and

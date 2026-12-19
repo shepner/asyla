@@ -758,7 +758,8 @@ if has "$OUT" "[INFO] mail-relay healthy"; then bad "verify: a failed probe prin
 else ok "verify: a failed probe prints no [INFO] for the relay"; fi
 
 # U2. vector's compose service by its SPIFFE identity (theOrg #1892): pinned by digest at theOrg
-# communications 4e83164e (gitea.sh keeps the tag), init, the gateway and OpenBao settings and no
+# communications 4e83164e (d04 keeps a pin by digest by its nightly deploy- tag, asyla #2224; the
+# keep pattern's fixed commits are frozen, so the test does not look there), init, the gateway and OpenBao settings and no
 # password variable, COMMS_ROOT its only variable, the socket directory read-only; its name, label,
 # networks and health check as before. COMMS_VECTOR_TAG is gone.
 VECTOR_BLOCK="$(awk '/^  vector:$/{f=1;print;next} f && /^  [a-z]|^[a-z]/{f=0} f' "$APP_SRC/compose.yml" | grep -vE '^ *#')"
@@ -768,9 +769,9 @@ venv="$(awk '/^    environment:/{f=1;next} f && /^    [a-z]/{f=0} f' <<< "$VECTO
 vvols="$(awk '/^    volumes:/{f=1;next} f && /^    [a-z]/{f=0} f' <<< "$VECTOR_BLOCK")"
 vvars="$(grep -oE '\$\{[A-Z_]+' <<< "$VECTOR_BLOCK" | sort -u | tr '\n' ' ')"
 if [ "$vimg" = "gitea.asyla.org/theorg/communications-vector-spiffe:$VECTOR_PIN@sha256:822f0cdf2a3236c10436785a445da79584dc7a5181d7440a90e15460e71d2dc9" ] \
-    && [ "$vimg" = "$VECTOR_IMG" ] && grep -qF "$VECTOR_PIN" "$REPO/d04/apps/gitea/gitea.sh"; then
-  ok "vector: image pinned by digest at theOrg $VECTOR_PIN (gitea.sh keeps the tag)"
-else bad "vector: image pinned by digest at theOrg $VECTOR_PIN (gitea.sh keeps the tag)" "$vimg"; fi
+    && [ "$vimg" = "$VECTOR_IMG" ]; then
+  ok "vector: image pinned by digest at theOrg $VECTOR_PIN"
+else bad "vector: image pinned by digest at theOrg $VECTOR_PIN" "$vimg"; fi
 want_env="$(printf '%s\n' 'VECTOR_LOG: info' 'LOKI_ADDRESS: loki.asyla.org:443' 'LOKI_TLS: system' \
   'CHRONICLE_VECTOR_ADDRESS: 10.0.0.150:6000' 'DOCKER_HOST: tcp://docker-ro-proxy-1:2375' \
   'OPENBAO_ADDR: https://vault.asyla.org' 'OPENBAO_SPIFFE_ROLE: spiffe-communications-vector' \
