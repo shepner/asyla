@@ -158,9 +158,10 @@ name = "breeding-research"
 # container's own (pg_password), so they need no OpenBao. A replica gets none either, so its up refuses.
 start = ["up"]
 start_env = ["BREEDING_RESEARCH_PG_PASSWORD"]
-# The OFA page's login to dsf, and the dog-info backend's login and key (asyla #2263). Optional:
-# without them the containers' own are kept.
-start_env_optional = ["BREEDING_RESEARCH_OFA_PASSWORD", "BREEDING_RESEARCH_INTAKE_PASSWORD", "BREEDING_RESEARCH_INTAKE_BACKEND_KEY"]
+# The OFA page's login to dsf (asyla #2263). Optional: without it the container's own is kept.
+# The dog-info backend's login and key are no longer sent: it reads both from OpenBao by its SPIFFE
+# identity and refuses to start with either in its environment (personal #2290 section 5a).
+start_env_optional = ["BREEDING_RESEARCH_OFA_PASSWORD"]
 verify = ["verify"]
 # switch_env (scripts/app_switch.sh): the Q3 rollback of personal #2290 section 5a, its two values on stdin
 # in this order (breeding-research.sh intake-rollback; README.md, "The dog-info page's confinement").
