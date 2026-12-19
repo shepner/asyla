@@ -18,7 +18,7 @@ services:
     # user can use the socket. --bip/--default-address-pool: away from the host's 172.17/16 and the LAN.
     command:
       - dockerd
-      - --host=unix:///run/ci-docker/docker.sock
+      - --host=unix:///mnt/docker/ci-docker/run/docker.sock
       - --group=${CI_DOCKER_SOCKET_GID:?ci-docker.sh sets it}
       - --bip=10.213.0.1/24
       - --default-address-pool=base=10.214.0.0/16,size=24
@@ -35,7 +35,7 @@ services:
       - ${DOCKER_DL:-/mnt/docker}/ci-docker/data:/var/lib/docker
       # The same path inside and out: a job's `docker run -v <checkout>:...` names a host path.
       - ${DOCKER_DL:-/mnt/docker}/ci-docker/work:${DOCKER_DL:-/mnt/docker}/ci-docker/work
-      - /run/ci-docker:/run/ci-docker
+      - ${DOCKER_DL:-/mnt/docker}/ci-docker/run:/mnt/docker/ci-docker/run
 
   # Removes what the jobs leave behind (gc.sh), every 6 hours.
   gc:
@@ -47,10 +47,10 @@ services:
     entrypoint: ["/bin/sh", "/gc.sh"]
     command: ["loop"]
     environment:
-      - DOCKER_HOST=unix:///run/ci-docker/docker.sock
+      - DOCKER_HOST=unix:///mnt/docker/ci-docker/run/docker.sock
     network_mode: none
     cpu_shares: 64
     mem_limit: 256m
     volumes:
-      - /run/ci-docker:/run/ci-docker
+      - ${DOCKER_DL:-/mnt/docker}/ci-docker/run:/mnt/docker/ci-docker/run
       - ${CI_DOCKER_APP_DIR:?ci-docker.sh sets it}/gc.sh:/gc.sh:ro

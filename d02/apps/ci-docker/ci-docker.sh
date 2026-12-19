@@ -2,7 +2,7 @@
 # ci-docker on d02: the Docker daemon CI jobs use. Usage: ci-docker.sh [switch ...]
 #   up | down | restart | update | refresh | backup | verify | status | prune | logs
 # Switches combine (e.g. down up). Loads ~/scripts/docker/common.env. See README.md.
-# Data: ${DOCKER_DL}/ci-docker (data/ the daemon's store, work/ the runner's job checkouts); nothing on /.
+# Data: ${DOCKER_DL}/ci-docker (data/ the store, work/ job checkouts, run/ the socket); nothing on /.
 
 set -euo pipefail
 
@@ -16,7 +16,7 @@ fi
 
 DOCKER_DL="${DOCKER_DL:-/mnt/docker}"
 APP_ROOT="$DOCKER_DL/ci-docker"
-SOCKET="/run/ci-docker/docker.sock"
+SOCKET="$DOCKER_DL/ci-docker/run/docker.sock"
 CI_DOCKER_APP_DIR="$SCRIPT_DIR"
 CI_DOCKER_SOCKET_GID="$(getent group docker | cut -d: -f3)"
 export DOCKER_DL CI_DOCKER_APP_DIR CI_DOCKER_SOCKET_GID
@@ -28,7 +28,7 @@ run_compose() {
 # The data must not land on the root filesystem (operator, 2026-12-19): refuse unless APP_ROOT's
 # filesystem is a different one from /.
 check_not_root_fs() {
-  mkdir -p "$APP_ROOT/data" "$APP_ROOT/work"
+  mkdir -p "$APP_ROOT/data" "$APP_ROOT/work" "$APP_ROOT/run"
   local a r
   a=$(stat -c %d "$APP_ROOT")
   r=$(stat -c %d /)

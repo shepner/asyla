@@ -52,7 +52,7 @@ check "d02: valid YAML" 'ruby -ryaml -e "YAML.safe_load(File.read(ARGV[0]))" "$T
 want_labels='["asyla:host","d02:host","docker:host"]'
 check "d02: labels kept" '[ "$(yaml_get "$T/d02.yaml" runner.labels)" = "$want_labels" ]'
 check "d02: capacity kept" '[ "$(yaml_get "$T/d02.yaml" runner.capacity)" = 10 ]'
-check "d02: jobs use ci-docker" '[ "$(yaml_get "$T/d02.yaml" runner.envs.DOCKER_HOST)" = unix:///run/ci-docker/docker.sock ]'
+check "d02: jobs use ci-docker" '[ "$(yaml_get "$T/d02.yaml" runner.envs.DOCKER_HOST)" = unix:///mnt/docker/ci-docker/run/docker.sock ]'
 check "d02: workdir on /mnt/docker" '[ "$(yaml_get "$T/d02.yaml" host.workdir_parent)" = /mnt/docker/ci-docker/work ]'
 check "d02: cache on /mnt/docker" '[ "$(yaml_get "$T/d02.yaml" cache.dir)" = /mnt/docker/ci-docker/actcache ]'
 

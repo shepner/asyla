@@ -11,7 +11,8 @@ dont use the root partition".
   `/mnt/docker/ci-docker/data`; the runner's job checkouts are `/mnt/docker/ci-docker/work` and its
   action cache `/mnt/docker/ci-docker/actcache` (`../gitea-runner/jobs.conf`). `up` and `verify`
   refuse if `/mnt/docker/ci-docker` is on `/`. On `/` there are only the two pinned images of this app
-  in the host's daemon and the socket, `/run/ci-docker/docker.sock`, on tmpfs.
+  in the host's daemon. The socket is `/mnt/docker/ci-docker/run/docker.sock` (not `/run`, so it
+  comes back after a reboot with the daemon).
 - **Plex first.** The host's daemon is not changed or restarted: Plex keeps running as it was. This
   daemon has a CPU weight of 128 against Plex's default 1024, so when both want the CPU Plex gets
   eight times its share; it never takes more than 8 of the 12 vCPUs, and at most 8 GiB of the 16 GiB
@@ -21,7 +22,7 @@ dont use the root partition".
   over 24 h old, unused volumes and networks, build cache unused for a week, and never more than 40 GB
   of build cache. `ci-docker.sh prune` runs one pass now.
 
-Every job on d02's runner gets `DOCKER_HOST=unix:///run/ci-docker/docker.sock`. If this daemon is
+Every job on d02's runner gets `DOCKER_HOST=unix:///mnt/docker/ci-docker/run/docker.sock`. If this daemon is
 down, jobs fail; they never fall back to the host's daemon. A workflow that must reach the host's
 daemon on d02 does not belong on d02's runner.
 
@@ -40,7 +41,7 @@ listener and no published port.
 ~/scripts/d02/apps/ci-docker/ci-docker.sh logs
 ```
 
-By hand against this daemon: `docker -H unix:///run/ci-docker/docker.sock ...`.
+By hand against this daemon: `docker -H unix:///mnt/docker/ci-docker/run/docker.sock ...`.
 
 `backup` does nothing: CI images are pushed to the registry; everything else here is disposable. To
 start over, `down`, delete `/mnt/docker/ci-docker/data`, `up`. On a rebuild, `build_host.py` starts it
