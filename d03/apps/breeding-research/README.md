@@ -230,8 +230,9 @@ removes one.
   and OpenBao calls.
 - New egress for the page or the backend needs a firewall change in `dsf-intake-firewall.sh` first, and a
   Caddy change for any new OpenBao path.
-- The backend's mail settings (env names) are a placeholder in compose.yml until the breeding-research app
-  names them.
+- The backend's mail settings (`INTAKE_SMTP_*`, `INTAKE_MAIL_PAGE_URL`; breeding-research PR #67) are set
+  in compose.yml, none secret: the relay login is the backend's JWT-SVID, audience `mail-relay`. The page
+  has none of them.
 
 Offline test: `scripts/tests/test_breeding_research_intake_confine_sh.sh`.
 

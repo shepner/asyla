@@ -160,9 +160,16 @@ services:
       # None of these is a secret. Secrets by SPIFFE; the backend's defaults are right for the rest.
       - INTAKE_BACKEND_SECRETS=spiffe
       - OPENBAO_ADDR=https://vault.asyla.org
-      # PLACEHOLDER (#2290 phase C): the mail settings for the email codes go here once the
-      # breeding-research app team names them; none is set yet. No secret here either (above). What they
-      # will point at: mail-relay.asyla.org (extra_hosts), port 2587, CA file /run/theorg/root-ca-v2.pem.
+      # The email codes (#2290 phase C; breeding-research PR #67, docs/intake-d03.md). The code's defaults,
+      # set here so the route is read in one place. No secret: the relay login is the backend's
+      # JWT-SVID (audience mail-relay) from the Workload API socket above.
+      - INTAKE_SMTP_HOST=mail-relay.asyla.org
+      - INTAKE_SMTP_PORT=2587
+      - INTAKE_SMTP_CA_FILE=/run/theorg/root-ca-v2.pem
+      - INTAKE_SMTP_USER=breeding-research-intake
+      - INTAKE_SMTP_AUDIENCE=mail-relay
+      - INTAKE_SMTP_TIMEOUT=20.0
+      - INTAKE_MAIL_PAGE_URL=https://dsf-intake.asyla.org/
     # OpenBao through Caddy on dsf-intake-vault, never routed, and no external DNS for it. The mail relay
     # by its name, so its certificate's name checks, to d06's LAN address (routed on dsf-intake-mail).
     extra_hosts:
