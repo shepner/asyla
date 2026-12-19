@@ -281,7 +281,8 @@ identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay
 `6ff1842a` (theOrg #1124), folded into `compose.yml`.
 
 - **Image**: pinned by digest in `compose.yml`, `gitea.asyla.org/theorg/communications-mail-relay`
-  at theOrg communications `6ff1842a27931ec34c30abda10803643d984a18c` (publish-images run 33499),
+  at theOrg communications `4a451488eb3705883f52ab5d9ce176c696d7f2da` (publish-images run 40098;
+  JWT-SVID logins, theOrg #2291, asyla #2353),
   separate from `COMMS_TAG`, the chat images' tag. Not a tag and no override:
   SPIRE gives the relay its identity only for the image ids d05 lists, so an image that moved by
   itself would lose it. The pull uses the same pull token.

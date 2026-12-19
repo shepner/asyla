@@ -134,9 +134,9 @@ class RelayHolderTest(unittest.TestCase):
         self.assertEqual(rh.HOLDER_TIMEOUT, {"add": 285, "only": 90})
         self.assertEqual((rh.IMAGES_TIMEOUT, rh.IMAGE_ID_TIMEOUT, rh.VERIFY_TIMEOUT), (900, 60, 900))
 
-    def test_pin_is_compose_yml_at_6ff1842a(self):
+    def test_pin_is_compose_yml_at_4a45148(self):
         self.assertTrue(self.pin.startswith(
-            "gitea.asyla.org/theorg/communications-mail-relay:6ff1842a27931ec34c30abda10803643d984a18c@sha256:"))
+            "gitea.asyla.org/theorg/communications-mail-relay:4a451488eb3705883f52ab5d9ce176c696d7f2da@sha256:"))
         self.assertRegex(self.pin, r"@sha256:[0-9a-f]{64}$")
 
     def test_unpinned_compose_stops(self):
