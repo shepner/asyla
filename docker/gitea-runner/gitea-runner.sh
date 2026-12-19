@@ -8,6 +8,8 @@
 #   register  Register instance-wide. Reads the token from stdin (one line); never prints or
 #             stores it. Does nothing if already registered.
 #   up | down | restart | refresh | update | backup | status | logs
+#   config    Print the config.yaml install would write (read-only).
+#   Where jobs go (docker daemon, checkouts, cache): an optional jobs.conf, see render_config.
 #
 # Labels: RUNNER_LABELS below (hub ADR-010, ADR-011), all host mode. Changing them needs only
 # install + restart: the daemon takes labels from config.yaml, not from .runner.
@@ -58,12 +60,51 @@ is_registered() {
   [ -s "$DATA_DIR/.runner" ]
 }
 
+# Where this host's jobs go: <host>/apps/gitea-runner/jobs.conf beside this script's symlink, if
+# there is one (d02: its ci-docker daemon, all on /mnt/docker). KEY=value lines, read, never sourced:
+#   JOBS_DOCKER_HOST     unix:///PATH  DOCKER_HOST for every job, instead of the host's daemon
+#   JOBS_WORKDIR_PARENT  /PATH         job checkouts, instead of ~docker/.cache/act
+#   JOBS_CACHE_DIR       /PATH         the action cache, instead of ~docker/.cache/actcache
+# A key that is set must be valid, or install refuses. Without the file, the runner's defaults.
+JOBS_CONF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/jobs.conf"
+JOBS_DOCKER_HOST=""
+JOBS_WORKDIR_PARENT=""
+JOBS_CACHE_DIR=""
+if [ -f "$JOBS_CONF" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    key="${line%%=*}"
+    val="${line#*=}"
+    case "$key" in
+      JOBS_DOCKER_HOST)
+        [[ "$val" =~ ^unix:///[A-Za-z0-9/._-]+$ ]] || { echo "[ERROR] $JOBS_CONF: $key must be unix:///PATH" >&2; exit 1; }
+        JOBS_DOCKER_HOST="$val" ;;
+      JOBS_WORKDIR_PARENT|JOBS_CACHE_DIR)
+        [[ "$val" =~ ^/[A-Za-z0-9/._-]+$ ]] || { echo "[ERROR] $JOBS_CONF: $key must be an absolute path" >&2; exit 1; }
+        printf -v "$key" '%s' "$val" ;;
+      *) echo "[ERROR] $JOBS_CONF: unknown key '$key'" >&2; exit 1 ;;
+    esac
+  done < "$JOBS_CONF"
+fi
+
 render_config() {
   cat "$SCRIPT_DIR/config.yaml"
   echo "  # Rendered by gitea-runner.sh for $RUNNER_NAME."
   echo "  labels:"
   local l
   for l in "${RUNNER_LABELS[@]}"; do echo "    - \"$l:host\""; done
+  if [ -n "$JOBS_DOCKER_HOST" ]; then
+    echo "  envs:"
+    echo "    DOCKER_HOST: \"$JOBS_DOCKER_HOST\""
+  fi
+  if [ -n "$JOBS_CACHE_DIR" ]; then
+    echo "cache:"
+    echo "  dir: \"$JOBS_CACHE_DIR\""
+  fi
+  if [ -n "$JOBS_WORKDIR_PARENT" ]; then
+    echo "host:"
+    echo "  workdir_parent: \"$JOBS_WORKDIR_PARENT\""
+  fi
 }
 
 install_binary() {
@@ -152,6 +193,7 @@ do_status() {
   echo "node:       $(node --version 2>/dev/null || echo absent)"
   echo "registered: $(is_registered && echo yes || echo no)"
   echo "labels:     $(labels_csv)"
+  echo "jobs:       docker ${JOBS_DOCKER_HOST:-host daemon}; workdir ${JOBS_WORKDIR_PARENT:-default}; cache ${JOBS_CACHE_DIR:-default}"
   echo "service:    $(systemctl is-active "$UNIT" 2>/dev/null || true) ($(systemctl is-enabled "$UNIT" 2>/dev/null || echo not-installed))"
 }
 
@@ -170,12 +212,13 @@ run_cmd() {
       echo "[INFO] gitea-runner has no data to back up"
       ;;
     status)   do_status ;;
+    config)   render_config ;;
     *)        return 1 ;;
   esac
 }
 
 if [ $# -eq 0 ]; then
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 1
 fi
 

@@ -45,5 +45,13 @@ name = "plex"
 verify = ["verify"]        # Plex answers on 32400 with the restored server's identity
 restore_timeout = 14400    # 291G from the mirror (Metadata/ is many small files); the default 7200 s may not do. The test01 proof times it
 
+# The Docker daemon d02's CI jobs use (apps/ci-docker/README.md): everything on /mnt/docker, capped so
+# Plex comes first. Nothing to restore: CI images are in the registry and the rest is disposable. It
+# starts in the apps phase, before the runner phase, and the runner's jobs.conf points jobs at it.
+[[app]]
+name = "ci-docker"
+restore = false
+verify = ["verify"]
+
 [runner]
 enabled = true

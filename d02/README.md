@@ -31,6 +31,8 @@ Requires:
 
 - `host.toml` – the build spec read by `scripts/build_host.py` (VM shape, secrets, apps, runner).
 - `apps/plex/` – Plex Media Server (plex.sh, compose; see its README for backups and restores).
+- `apps/ci-docker/` – the Docker daemon d02's CI jobs use, all on `/mnt/docker` and capped so Plex comes
+  first (see its README); `apps/gitea-runner/jobs.conf` points the runner's jobs at it.
 - `apps/.gitignore` – app folders other repos deploy onto d02 (internal-access, external-access; both
   are stubs with `FLEET_ENABLED=false` today).
 - `update_scripts.sh`, `update.sh`, `update_all.sh` – Script update and OS maintenance. `update_scripts.sh`

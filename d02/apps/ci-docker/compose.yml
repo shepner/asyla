@@ -1,0 +1,56 @@
+# ci-docker on d02: a Docker daemon of its own for CI jobs (asyla #2372 follow-up; operator 2026-12-19:
+# "d02 would be acceptable so long as this would not disrupt Plex. And dont use the root partition").
+# The host's daemon, and so Plex, is never touched: d02's runner sends its jobs here
+# (../gitea-runner/jobs.conf), and everything the jobs make lives under ${DOCKER_DL}/ci-docker.
+# Run: ~/scripts/d02/apps/ci-docker/ci-docker.sh up   (README.md)
+
+name: ci-docker
+
+services:
+  dind:
+    image: docker:29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
+    container_name: ci-docker
+    restart: unless-stopped
+    # A Docker daemon needs it. Jobs on d02's runner are already root in effect (docker group, sudo).
+    privileged: true
+    # Starting with `dockerd` makes the image's entrypoint add no listener of its own: the only one is
+    # the unix socket below (no TCP port). --group: the host's docker group, so the runner's `docker`
+    # user can use the socket. --bip/--default-address-pool: away from the host's 172.17/16 and the LAN.
+    command:
+      - dockerd
+      - --host=unix:///run/ci-docker/docker.sock
+      - --group=${CI_DOCKER_SOCKET_GID:?ci-docker.sh sets it}
+      - --bip=10.213.0.1/24
+      - --default-address-pool=base=10.214.0.0/16,size=24
+    environment:
+      - DOCKER_TLS_CERTDIR=
+    # Plex first: under contention Plex (default weight) gets 8 times this daemon's CPU, and the
+    # daemon never takes more than 8 of d02's 12 vCPUs or 8 GB of its 16 GB (page cache included).
+    cpus: 8
+    cpu_shares: 128
+    mem_limit: 8g
+    memswap_limit: 8g
+    pids_limit: 8192
+    volumes:
+      - ${DOCKER_DL:-/mnt/docker}/ci-docker/data:/var/lib/docker
+      # The same path inside and out: a job's `docker run -v <checkout>:...` names a host path.
+      - ${DOCKER_DL:-/mnt/docker}/ci-docker/work:${DOCKER_DL:-/mnt/docker}/ci-docker/work
+      - /run/ci-docker:/run/ci-docker
+
+  # Removes what the jobs leave behind (gc.sh), every 6 hours.
+  gc:
+    image: docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439
+    container_name: ci-docker-gc
+    restart: unless-stopped
+    depends_on:
+      - dind
+    entrypoint: ["/bin/sh", "/gc.sh"]
+    command: ["loop"]
+    environment:
+      - DOCKER_HOST=unix:///run/ci-docker/docker.sock
+    network_mode: none
+    cpu_shares: 64
+    mem_limit: 256m
+    volumes:
+      - /run/ci-docker:/run/ci-docker
+      - ${CI_DOCKER_APP_DIR:?ci-docker.sh sets it}/gc.sh:/gc.sh:ro
