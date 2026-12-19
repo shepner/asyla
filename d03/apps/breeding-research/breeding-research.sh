@@ -58,8 +58,15 @@ if [ "$BREEDING_RESEARCH_PULL" = 1 ]; then
 else
   BREEDING_RESEARCH_IMAGE="${BREEDING_RESEARCH_IMAGE_OVERRIDE:-$LOCAL_IMAGE}"
 fi
+# job-akc_littermates's image: the app's plus Chrome, Xvfb and noVNC, which the app's CI builds from the tested
+# app image and publishes beside it. Always the registry's `latest` (no local build of it, also with
+# BREEDING_RESEARCH_PULL_OVERRIDE=0); by hand, BREEDING_RESEARCH_AKC_BROWSER_IMAGE_OVERRIDE=<ref> pins another.
+# update and refresh pull it with the rest (run_compose pull); up starts the one on this host and pulls it only
+# when it is missing (compose up's default), so a rollback's re-tagged image is the one that starts.
+AKC_BROWSER_REGISTRY_IMAGE="gitea.asyla.org/personal/breeding-research-akc-browser:latest"
+BREEDING_RESEARCH_AKC_BROWSER_IMAGE="${BREEDING_RESEARCH_AKC_BROWSER_IMAGE_OVERRIDE:-$AKC_BROWSER_REGISTRY_IMAGE}"
 
-export DOCKER_DL DOCKER_D1 BREEDING_RESEARCH_IMAGE
+export DOCKER_DL DOCKER_D1 BREEDING_RESEARCH_IMAGE BREEDING_RESEARCH_AKC_BROWSER_IMAGE
 
 PG_SERVICE="postgres"
 PG_CONTAINER="breeding-research-postgres"

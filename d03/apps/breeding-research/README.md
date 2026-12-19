@@ -387,6 +387,7 @@ user's, 0700), in the nightly mirror.
 | `akc_fastcat` | AKC's public Fast CAT rankings of the breed: lifetime, this year, and from January to April last year too; 2 or 3 requests, loaded into `dsf` | the 20th, 10:00 |
 | `ofa_reminder` | one Vikunja task from the 1st of a month until OFA's list is uploaded on the app's page `/ofa`; asks only `dsf`, never OFA | every day, 09:10 |
 | `rasdata` | rasdata.nu: looks for new Swedish Kennel Club data, reads what changed into `jobs/rasdata/harvests/` | the 5th, 12:00 |
+| `akc_littermates` | AKC Breeder Toolkit: opens Manage Dogs (keeps the sign-in alive), then that day's share of the littermate recheck (each possible number of a litter under 183 days old, once a week), stored in `dsf` | daily, a different time each day between 07:00 and 22:00 |
 
 - `breeding-research.sh jobs`: each job's state, last and next run. Its output is in `job.log`.
 - A job that meets a block, an error or anything unexpected stops and is **not** started again, on any
@@ -402,11 +403,20 @@ user's, 0700), in the nightly mirror.
   `docker exec -e JOB_DIR=/data/jobs/ofa_reminder breeding-research-ofa_reminder python scripts/ofa_reminder.py --test`.
 - What `rasdata` read is loaded into the `dsf` database after the operator's yes:
   `docker exec breeding-research-rasdata sh -c 'JOB_DIR=/data/jobs/rasdata python scripts/rasdata_monthly.py load'`.
+- `akc_littermates` runs in its own image (`breeding-research-akc-browser`: the app's plus Chrome, Xvfb and noVNC;
+  `BREEDING_RESEARCH_AKC_BROWSER_IMAGE`), with a headed Chrome and one AKC profile in `jobs/akc_littermates/profile/`. When AKC's
+  sign-in has lapsed it starts a viewer (noVNC, no password) and raises an urgent problem with the link
+  https://akc-signin.asyla.org/vnc.html?autoconnect=1&resize=scale, which host-maintenance mails: open it on the home network or
+  the VPN and sign in to AKC in the browser there (MFA included). The viewer runs only until the sign-in is done (or 12 h), and
+  only internal-access's Caddy reaches it; nothing is in external-access. A block or error stops the job (as above). The rest is
+  the breeding-research repo's `docs/akc-littermates-d03.md`.
 - `breeding-research.sh jobs run NAME` starts it now, once; the schedule stays.
 - A weekly `refresh` or a reboot interrupts a job; it goes on where it was.
 
 The app image must have `scripts/job_runner.py` before this compose file reaches d03, or the new container
 restarts over and over and host-maintenance rolls the update back.
+Likewise `breeding-research-akc-browser:latest` must be in the registry before `job-akc_littermates` reaches d03:
+without it `update`, `refresh` and `up` fail at its pull.
 
 Moved off the retired k3s cluster on 2026-05-29. The one-time data migration script is in the
 breeding-research repo's history (`scripts/migrate-data-k3s-to-d03.sh`, removed in `48099ba`).

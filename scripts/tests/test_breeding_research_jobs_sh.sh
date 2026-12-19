@@ -2,8 +2,8 @@
 # d03/apps/breeding-research/breeding-research.sh jobs against a docker stub: which container and
 # command each form runs, an unknown job or action refused before any exec, job_runner.py's own refusal as
 # the exit code, and up: the jobs folder made owner-only before compose starts anything, with the
-# jobs' database URL in compose's environment and never in the output. Then, with a real
-# `docker compose` (no daemon needed), what compose.yml gives the job.
+# jobs' database URL in compose's environment and never in the output, and job-akc_littermates's image (the
+# registry's, or the override). Then, with a real `docker compose` (no daemon needed), what compose.yml gives the job.
 # Run: bash scripts/tests/test_breeding_research_jobs_sh.sh
 set -uo pipefail
 
@@ -15,6 +15,7 @@ fail=0
 ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1${2:+: $2}"; fail=1; }
 has() { grep -qF -- "$2" <<< "$1"; }
+line() { grep -qxF -- "$2" <<< "$1"; }
 
 mkdir -p "$T/home/scripts/docker" "$T/bin" "$T/app/lib" "$T/dl" "$T/d1"
 cp "$REPO/docker/backup_lib.sh" "$T/home/scripts/docker/"
@@ -39,7 +40,8 @@ case "$*" in
   *"config --services") printf 'postgres\nbreeding-research\njob-two\njob-one\n' ;;
   *"job_runner.py"*) cat >/dev/null; exit "${STUB_JOB_RC:-0}" ;;
   *" up -d") [ "$DSF_DATABASE_URL" = "$DATABASE_URL" ] && [ -n "$DATABASE_URL" ] && echo "url given" >> "$STUB_LOG"
-             [ -d "$STUB_JOBS" ] && echo "jobs folder there" >> "$STUB_LOG" ;;
+             [ -d "$STUB_JOBS" ] && echo "jobs folder there" >> "$STUB_LOG"
+             echo "browser image ${BREEDING_RESEARCH_AKC_BROWSER_IMAGE:-none}" >> "$STUB_LOG" ;;
 esac
 EOF
 chmod +x "$T/bin/docker"
@@ -88,6 +90,15 @@ else bad "up gives compose the jobs' database URL after making the jobs folder" 
 modes="$(ls -ld "$T/dl/breeding-research" "$T/dl/breeding-research/jobs" | cut -c1-10 | tr '\n' ' ')"
 if [ "$modes" = "drwxr-xr-x drwx------ " ]; then ok "the jobs folder is owner-only, the app's folder is not"; else bad "folder modes" "$modes"; fi
 
+BROWSER="gitea.asyla.org/personal/breeding-research-akc-browser"
+if run_br BREEDING_RESEARCH_PG_PASSWORD="$PW" -- up && line "$LOG" "browser image $BROWSER:latest" \
+    && run_br BREEDING_RESEARCH_PG_PASSWORD="$PW" BREEDING_RESEARCH_AKC_BROWSER_IMAGE_OVERRIDE="$BROWSER:abc123" -- up \
+    && line "$LOG" "browser image $BROWSER:abc123" \
+    && run_br BREEDING_RESEARCH_PG_PASSWORD="$PW" BREEDING_RESEARCH_PULL_OVERRIDE=0 BREEDING_RESEARCH_IMAGE_OVERRIDE=x:local -- up \
+    && line "$LOG" "browser image $BROWSER:latest"; then
+  ok "up gives compose job-akc_littermates's image: the registry's latest, also for a local app build, or the override"
+else bad "up gives compose job-akc_littermates's image" "$LOG"; fi
+
 if docker compose version >/dev/null 2>&1; then
   if docker compose -f "$APP_SRC/compose.yml" config --format json 2>/dev/null | python3 -c '
 import json, sys
@@ -95,15 +106,26 @@ services = json.load(sys.stdin)["services"]
 app = services["breeding-research"]
 jobs = {n: s for n, s in services.items() if n.startswith("job-")}
 assert jobs
+browser = "job-akc_littermates"
 for n, s in jobs.items():
     name = n.removeprefix("job-")
-    assert s["image"] == app["image"], n
+    if n == browser:
+        # Its own image (the app image plus Chrome), whose entry script starts Xvfb, then job_runner.py akc_littermates.
+        assert s["image"] == "gitea.asyla.org/personal/breeding-research-akc-browser:latest", n
+        assert s["command"] == ["scripts/akc_browser_entry.sh"], n
+        assert int(s["shm_size"]) >= 2**30, n
+    else:
+        assert s["image"] == app["image"], n
+        assert s["command"] == ["python", "scripts/job_runner.py", name], n
     assert s["container_name"] == "breeding-research-" + name, n
-    assert s["command"] == ["python", "scripts/job_runner.py", name], n
     assert f"/data/jobs/{name}/status.json" in s["healthcheck"]["test"][-1], n
     assert "ports" not in s and s["user"] == "1003:1000" and s["init"], n
-'; then ok "compose.yml: each job has the app image, its own name, command and health check, no port"
-  else bad "compose.yml: each job has the app image, its own name, command and health check, no port"; fi
+# The AKC sign-in viewer (:6080) is reached only by the Caddy of internal-access: no port, the app network alone.
+assert browser in jobs
+assert list(jobs[browser]["networks"]) == ["breeding_research_net"]
+assert set(jobs[browser]["environment"]) == {"TZ", "JOBS_DIR", "DSF_DATABASE_URL"}
+'; then ok "compose.yml: each job has its image, its own name, command and health check, no port; the AKC browser job on the app network only"
+  else bad "compose.yml: each job has its image, its own name, command and health check, no port; the AKC browser job on the app network only"; fi
 else echo "skip compose.yml checks: no docker compose here"; fi
 
 exit "$fail"

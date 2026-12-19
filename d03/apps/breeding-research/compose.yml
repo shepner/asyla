@@ -392,3 +392,41 @@ services:
     mem_limit: 2g   # a load of the whole site takes about 1.1 GB (estimate), a monthly one much less
     networks:
       - breeding_research_net
+
+  # AKC littermate recheck, daily (the breeding-research repo's scripts/akc_littermates_daily.py and
+  # docs/akc-littermates-d03.md): a headed Google Chrome on Xvfb with one persistent AKC profile in
+  # jobs/akc_littermates/profile. Its own image, the app's plus Chrome, Xvfb and noVNC
+  # (Dockerfile.akc-browser; breeding-research.sh sets BREEDING_RESEARCH_AKC_BROWSER_IMAGE). The entry script
+  # starts Xvfb, then job_runner.py akc_littermates.
+  # AKC sign-in viewer: noVNC on :6080, up only while a sign-in is needed (the job starts and stops it), no
+  # password. No host port: only internal-access's Caddy reaches it, as akc-signin.asyla.org (LAN and VPN;
+  # nothing in external-access). The job's urgent notice gives that link; host-maintenance mails it.
+  # shm_size: Chrome's renderers use /dev/shm, and Docker's default 64 MB makes them crash.
+  job-akc_littermates:
+    image: ${BREEDING_RESEARCH_AKC_BROWSER_IMAGE:-gitea.asyla.org/personal/breeding-research-akc-browser:latest}
+    container_name: breeding-research-akc_littermates
+    command: ["scripts/akc_browser_entry.sh"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import os, time; assert time.time() - os.path.getmtime("/data/jobs/akc_littermates/status.json") < 600']
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    user: "${DOCKER_UID:-1003}:${DOCKER_GID:-1000}"
+    shm_size: 1gb
+    environment:
+      - TZ=${LOCAL_TZ:-America/Chicago}
+      - JOBS_DIR=/data/jobs
+      # Name only: breeding-research.sh sets it. The job names its database (dsf) itself.
+      - DSF_DATABASE_URL
+    volumes:
+      - ${DOCKER_DL:-/mnt/docker}/breeding-research/jobs:/data/jobs:rw
+    cpus: 1
+    mem_limit: 2g   # Chrome
+    networks:
+      - breeding_research_net
