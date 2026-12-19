@@ -60,13 +60,14 @@ is_registered() {
   [ -s "$DATA_DIR/.runner" ]
 }
 
-# Where this host's jobs go: <host>/apps/gitea-runner/jobs.conf beside this script's symlink, if
-# there is one (d02: its ci-docker daemon, all on /mnt/docker). KEY=value lines, read, never sourced:
+# Where this host's jobs go: <host>/apps/gitea-runner/jobs.conf, if there is one (d02: its ci-docker
+# daemon, all on /mnt/docker). Found from this script's real folder, so the same in the host's
+# ~/scripts tree and in build_host.py's bundle (which sends it). KEY=value lines, read, never sourced:
 #   JOBS_DOCKER_HOST     unix:///PATH  DOCKER_HOST for every job, instead of the host's daemon
 #   JOBS_WORKDIR_PARENT  /PATH         job checkouts, instead of ~docker/.cache/act
 #   JOBS_CACHE_DIR       /PATH         the action cache, instead of ~docker/.cache/actcache
 # A key that is set must be valid, or install refuses. Without the file, the runner's defaults.
-JOBS_CONF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/jobs.conf"
+JOBS_CONF="$SCRIPT_DIR/../../$RUNNER_NAME/apps/gitea-runner/jobs.conf"
 JOBS_DOCKER_HOST=""
 JOBS_WORKDIR_PARENT=""
 JOBS_CACHE_DIR=""
@@ -137,15 +138,24 @@ do_install() {
   local cfg
   cfg=$(mktemp)
   render_config > "$cfg"
+  local changed=0
   if ! cmp -s "$cfg" "$DATA_DIR/config.yaml"; then
     install -m 0644 "$cfg" "$DATA_DIR/config.yaml"
     echo "[INFO] Installed $DATA_DIR/config.yaml (labels $(labels_csv))"
+    changed=1
   fi
   rm -f "$cfg"
   if ! cmp -s "$SCRIPT_DIR/$UNIT" "/etc/systemd/system/$UNIT"; then
     sudo install -m 0644 "$SCRIPT_DIR/$UNIT" "/etc/systemd/system/$UNIT"
     sudo systemctl daemon-reload
     echo "[INFO] Installed /etc/systemd/system/$UNIT"
+    changed=1
+  fi
+  # A running daemon keeps the config it started with: apply a change now (a running job gets
+  # shutdown_timeout to finish). Unchanged files restart nothing.
+  if [ "$changed" = 1 ] && systemctl is-active --quiet "$UNIT"; then
+    sudo systemctl try-restart "$UNIT"
+    echo "[INFO] Restarted $UNIT to apply the change"
   fi
 }
 

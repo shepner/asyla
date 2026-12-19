@@ -1923,7 +1923,13 @@ def phase_gitea_runner(spec: dict, apply: bool, gitea_host: str = GITEA_TOKEN_HO
         if legacy(spec):
             ssh(host, f"{app_script(host, 'gitea-runner')} {switches}", stdin=stdin, stream=stdin is None)
         else:
-            build_run(host, ["docker/gitea-runner", f"{host}/host.toml"],
+            # jobs.conf, where the host has one: without it the jobs would use the host's daemon.
+            # Looked up in origin/master, which is what bundle() sends.
+            jobs_conf = f"{host}/apps/gitea-runner/jobs.conf"
+            run(["git", "-C", str(REPO), "fetch", "-q", "origin", "master"])
+            has_jobs_conf = subprocess.run(["git", "-C", str(REPO), "cat-file", "-e", f"origin/master:{jobs_conf}"],
+                                           capture_output=True).returncode == 0
+            build_run(host, ["docker/gitea-runner", f"{host}/host.toml"] + ([jobs_conf] if has_jobs_conf else []),
                       f'bash "$B/docker/gitea-runner/gitea-runner.sh" {switches}', as_root=False, stdin=stdin)
 
     if registered:
