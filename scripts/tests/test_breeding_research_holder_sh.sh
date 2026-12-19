@@ -41,6 +41,7 @@ case "$*" in
     dsf-intake-db) echo "bridge true br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" ;;
     dsf-intake-egress) echo "bridge false br-dsf-egress 10.213.3.24/29 10.213.3.25 10.213.3.28/30" ;;
     dsf-intake-vault) echo "bridge true br-dsf-vault 10.213.3.32/29 10.213.3.33 10.213.3.36/30" ;;
+    dsf-intake-mail) echo "bridge false br-dsf-mail 10.213.3.40/29 10.213.3.41 10.213.3.44/30" ;;
     *) exit 1 ;;
   esac ;;
   *" config --images") printf '%b' "${STUB_IMAGES:-}" ;;
@@ -206,7 +207,7 @@ if run_br STUB_CONF="$GOOD_CONF" STUB_ID="$DIGEST" -- intake-up \
                 "docker image inspect -f {{.Id}} $PIN" \
                 "docker network inspect -f FMT dsf-intake-edge" "docker network inspect -f FMT dsf-intake-backend" \
                 "docker network inspect -f FMT dsf-intake-db" "docker network inspect -f FMT dsf-intake-egress" \
-                "docker network inspect -f FMT dsf-intake-vault" \
+                "docker network inspect -f FMT dsf-intake-vault" "docker network inspect -f FMT dsf-intake-mail" \
                 "$UP_LINE")" ] \
     && ! has "$ERR" "BREEDING_RESEARCH_PG_PASSWORD"; then
   ok "intake-up needs no start value: no pg_password, no pull, nothing else run"

@@ -5,7 +5,8 @@
 # intake-firewall, intake-move, intake-up, images (their digest pins; the zero placeholder refused) and
 # intake-confinement-check against stubs of docker, sudo and systemctl.
 # intake-confinement-check's Python probes (page and backend) also run here, against fake sockets (no
-# network is touched).
+# network is touched). compose.yml's mail route (#2290 phase C) and theOrg's v2 root beside it are checked
+# as text and against d06 communications' copy and pinned fingerprint.
 # Docker, iptables and the kernel are not here: the rules' text is as `iptables -S` prints them (README.md).
 # Run: bash scripts/tests/test_breeding_research_intake_confine_sh.sh </dev/null
 set -uo pipefail
@@ -144,11 +145,16 @@ state() { (cd "$T/chains" && for c in *; do echo "== $c"; cat "$c"; done); }
 WI="-A DOCKER-USER -p tcp -m conntrack --ctorigdstport 9987:9989 --ctdir ORIGINAL -j WI-METRICS"
 J_IN="-A DOCKER-USER -i br-dsf-egress -j DSF-INTAKE"
 J_OUT="-A DOCKER-USER -o br-dsf-egress -j DSF-INTAKE"
+J_MAIL_IN="-A DOCKER-USER -i br-dsf-mail -j DSF-INTAKE"
+J_MAIL_OUT="-A DOCKER-USER -o br-dsf-mail -j DSF-INTAKE"
 J_HOST="-A INPUT -i br-dsf-+ -j DSF-INTAKE-HOST"
+RELAY_RULE="-A DSF-INTAKE -d 10.0.0.65/32 -i br-dsf-mail -p tcp -m tcp --dport 2587 -m conntrack --ctstate NEW -j RETURN"
 WANT_CHAIN="$(printf '%s\n' \
   "-A DSF-INTAKE -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN" \
   "-A DSF-INTAKE -d 10.0.0.150/32 -i br-dsf-egress -p tcp -m tcp --dport 8790 -m conntrack --ctstate NEW -j RETURN" \
+  "$RELAY_RULE" \
   "-A DSF-INTAKE -j DROP")"
+JUMPS="$(printf '%s\n' "$J_IN" "$J_OUT" "$J_MAIL_IN" "$J_MAIL_OUT")"
 WANT_HOST="$(printf '%s\n' "-A DSF-INTAKE-HOST -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN" "-A DSF-INTAKE-HOST -j DROP")"
 docker_up() {   # d03 as Docker and metrics-firewall leave it
   rm -f "$T/chains/"*
@@ -163,12 +169,41 @@ if ! fw check && has "$OUT" "the chain DSF-INTAKE is missing" && [ -z "$LOG" ]; 
 else bad "check before apply" "$OUT | $LOG"; fi
 
 if fw apply && [ "$(cat "$T/chains/DSF-INTAKE")" = "$WANT_CHAIN" ] && [ "$(cat "$T/chains/DSF-INTAKE-HOST")" = "$WANT_HOST" ] \
-    && [ "$(cat "$T/chains/DOCKER-USER")" = "$(printf '%s\n' "$WI" "$J_IN" "$J_OUT")" ] \
+    && [ "$(cat "$T/chains/DOCKER-USER")" = "$(printf '%s\n' "$WI" "$JUMPS")" ] \
     && [ "$(cat "$T/chains/INPUT")" = "$J_HOST" ] && has "$LOG" "iptables-restore -w 10 --noflush"; then
-  ok "apply: both chains as the plan's, jumps appended after WI-METRICS (still first), INPUT's jump"
+  ok "apply: both chains as the plan's, the egress and mail jumps appended after WI-METRICS (still first), INPUT's jump"
 else bad "apply" "$OUT | $(state)"; fi
 if fw check && [ -z "$OUT" ]; then ok "check after apply: exit 0, silent"; else bad "check after apply" "$OUT"; fi
 APPLIED="$(state)"
+
+# The mail network (#2290 phase C): br-dsf-mail has one way through, a new TCP connection to the relay's
+# 2587, before the DROP; nothing else names it or the relay (no other port of 10.0.0.65, no UDP, no ICMP:
+# the DROP takes them), and the page's bridge has no rule to the relay. Both directions jump to the chain,
+# and INPUT's br-dsf-+ covers br-dsf-mail.
+chain="$(cat "$T/chains/DSF-INTAKE")"
+if [ "$(grep -c -e 'br-dsf-mail' <<< "$chain")" = 1 ] && [ "$(grep -c -e '10\.0\.0\.65' <<< "$chain")" = 1 ] \
+    && [ "$(grep -n -xF -e "$RELAY_RULE" <<< "$chain" | cut -d: -f1)" -lt "$(grep -n -xF -e '-A DSF-INTAKE -j DROP' <<< "$chain" | cut -d: -f1)" ] \
+    && [ "$(tail -n 1 <<< "$chain")" = "-A DSF-INTAKE -j DROP" ] && ! grep -q -e '-j ACCEPT' <<< "$chain" \
+    && ! grep -q -e '-i br-dsf-egress.*10\.0\.0\.65\|10\.0\.0\.65.*-i br-dsf-egress' <<< "$chain" \
+    && [ "$(grep -cxF -e "$J_MAIL_IN" "$T/chains/DOCKER-USER")" = 1 ] && [ "$(grep -cxF -e "$J_MAIL_OUT" "$T/chains/DOCKER-USER")" = 1 ] \
+    && in_prefix="${J_HOST#*-i }" && in_prefix="${in_prefix%%+ *}" && [[ br-dsf-mail == "$in_prefix"* ]] \
+    && [ "$(cat "$T/chains/INPUT")" = "$J_HOST" ]; then
+  ok "mail: br-dsf-mail reaches only 10.0.0.65 tcp/2587 (NEW), the rest dropped; the page's bridge has no relay rule"
+else bad "the mail rules" "$(state)"; fi
+# apply appends a missing jump, so one taken from the middle comes back last: the same rules, in another
+# order (the jumps' order among themselves does not matter). same_rules compares without the order;
+# jumps_in_order puts DOCKER-USER back as apply first made it, for the checks after.
+same_rules() { [ "$(state | sort)" = "$(sort <<< "$APPLIED")" ]; }
+jumps_in_order() { printf '%s\n' "$WI" "$JUMPS" > "$T/chains/DOCKER-USER"; }
+sed -i.bak '/-i br-dsf-mail -j DSF-INTAKE/d' "$T/chains/DOCKER-USER"; rm -f "$T/chains/"*.bak
+if ! fw check && has "$OUT" "-i br-dsf-mail" && fw apply && same_rules && fw check && [ -z "$OUT" ]; then
+  ok "check: a missing mail jump is an error; apply puts it back"
+else bad "a missing mail jump" "$OUT | $(state)"; fi
+jumps_in_order
+sed -i.bak "s#--dport 2587#--dport 25#" "$T/chains/DSF-INTAKE"; rm -f "$T/chains/"*.bak
+if ! fw check && has "$OUT" "DSF-INTAKE is missing or not as it should be" && fw apply && [ "$(state)" = "$APPLIED" ]; then
+  ok "check: the relay rule on another port is an error; apply restores it"
+else bad "a changed relay rule" "$OUT | $(state)"; fi
 
 if fw apply && [ "$(state)" = "$APPLIED" ] && ! has "$LOG" "iptables -A" && ! has "$LOG" "iptables -D" && ! has "$LOG" "iptables -N"; then
   ok "apply again: the same rules, no jump added or deleted (idempotent)"
@@ -180,8 +215,9 @@ if fw apply && [ "$(state)" = "$APPLIED" ] && fw check; then ok "apply: a double
 else bad "apply a doubled jump" "$(state)"; fi
 
 sed -i.bak '/-o br-dsf-egress/d' "$T/chains/DOCKER-USER"; rm -f "$T/chains/"*.bak
-if ! fw check && has "$OUT" "-o br-dsf-egress" && fw apply && [ "$(state)" = "$APPLIED" ]; then ok "a missing jump: check says it, apply puts it back"
+if ! fw check && has "$OUT" "-o br-dsf-egress" && fw apply && same_rules && fw check && [ -z "$OUT" ]; then ok "a missing jump: check says it, apply puts it back"
 else bad "a missing jump" "$OUT | $(state)"; fi
+jumps_in_order
 
 echo "-A DSF-INTAKE -j ACCEPT" >> "$T/chains/DSF-INTAKE"
 if ! fw check && has "$OUT" "DSF-INTAKE is missing or not as it should be" && fw apply && [ "$(state)" = "$APPLIED" ]; then
@@ -190,7 +226,7 @@ else bad "a changed chain" "$OUT | $(state)"; fi
 
 # A boot: the unit runs before Docker, which has made neither DOCKER-USER nor FORWARD's jump yet.
 rm -f "$T/chains/"*; : > "$T/chains/INPUT"; : > "$T/chains/FORWARD"
-if fw apply && [ "$(cat "$T/chains/DOCKER-USER")" = "$(printf '%s\n' "$J_IN" "$J_OUT")" ] && ! fw check \
+if fw apply && [ "$(cat "$T/chains/DOCKER-USER")" = "$JUMPS" ] && ! fw check \
     && has "$OUT" "FORWARD does not go through DOCKER-USER"; then
   ok "before Docker: apply makes DOCKER-USER with the jumps; check wants FORWARD through DOCKER-USER"
 else bad "before Docker" "$OUT | $(state)"; fi
@@ -238,7 +274,7 @@ rm -f "$T/systemctl-fails"; run_br -- intake-firewall >/dev/null
 
 # ---- intake-networks
 net_line() { cat "$T/nets/$1"; }
-if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")" = 5 ] \
+if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")" = 6 ] \
     && [ "$(net_line dsf-intake-edge)" = "bridge true br-dsf-edge 10.213.3.0/29 10.213.3.1 10.213.3.4/30" ] \
     && [ "$(net_line dsf-intake-backend)" = "bridge true br-dsf-back 10.213.3.8/29 10.213.3.9 10.213.3.12/30" ] \
     && [ "$(net_line dsf-intake-db)" = "bridge true br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" ] \
@@ -246,13 +282,15 @@ if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")
     && has "$LOG" "docker network create --driver bridge --internal --subnet 10.213.3.0/29 --gateway 10.213.3.1 --ip-range 10.213.3.4/30 -o com.docker.network.bridge.name=br-dsf-edge dsf-intake-edge" \
     && [ "$(net_line dsf-intake-vault)" = "bridge true br-dsf-vault 10.213.3.32/29 10.213.3.33 10.213.3.36/30" ] \
     && has "$LOG" "docker network create --driver bridge --subnet 10.213.3.24/29 --gateway 10.213.3.25 --ip-range 10.213.3.28/30 -o com.docker.network.bridge.name=br-dsf-egress dsf-intake-egress" \
-    && has "$LOG" "docker network create --driver bridge --internal --subnet 10.213.3.32/29 --gateway 10.213.3.33 --ip-range 10.213.3.36/30 -o com.docker.network.bridge.name=br-dsf-vault dsf-intake-vault"; then
-  ok "intake-networks: makes the five networks, as the plan's table; only egress is not internal"
+    && has "$LOG" "docker network create --driver bridge --internal --subnet 10.213.3.32/29 --gateway 10.213.3.33 --ip-range 10.213.3.36/30 -o com.docker.network.bridge.name=br-dsf-vault dsf-intake-vault" \
+    && [ "$(net_line dsf-intake-mail)" = "bridge false br-dsf-mail 10.213.3.40/29 10.213.3.41 10.213.3.44/30" ] \
+    && has "$LOG" "docker network create --driver bridge --subnet 10.213.3.40/29 --gateway 10.213.3.41 --ip-range 10.213.3.44/30 -o com.docker.network.bridge.name=br-dsf-mail dsf-intake-mail"; then
+  ok "intake-networks: makes the six networks, as the plan's table; only egress and mail are not internal"
 else bad "intake-networks makes them" "$OUT | $ERR | $LOG"; fi
 NETS_OK="$(cd "$T/nets" && cat ./*)"
 
-if run_br -- intake-networks && ! has "$LOG" "network create" && [ "$(grep -c '\[INFO\] network dsf-intake-' <<< "$OUT")" = 5 ]; then
-  ok "intake-networks again: five equal networks accepted, nothing made"
+if run_br -- intake-networks && ! has "$LOG" "network create" && [ "$(grep -c '\[INFO\] network dsf-intake-' <<< "$OUT")" = 6 ]; then
+  ok "intake-networks again: six equal networks accepted, nothing made"
 else bad "intake-networks again" "$OUT | $ERR | $LOG"; fi
 
 echo "bridge false br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" > "$T/nets/dsf-intake-db"
@@ -266,6 +304,11 @@ if ! run_br -- intake-networks && has "$ERR" "network dsf-intake-db is \"bridge 
   ok "intake-networks refuses a network with another bridge name"
 else bad "another bridge name is refused" "$ERR"; fi
 echo "bridge true br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" > "$T/nets/dsf-intake-db"
+echo "bridge true br-dsf-mail 10.213.3.40/29 10.213.3.41 10.213.3.44/30" > "$T/nets/dsf-intake-mail"
+if ! run_br -- intake-networks && has "$ERR" "network dsf-intake-mail is \"bridge true br-dsf-mail" && ! has "$LOG" "network create"; then
+  ok "intake-networks refuses an internal dsf-intake-mail (it must route to the relay), changes nothing"
+else bad "an internal mail network is refused" "$ERR | $LOG"; fi
+echo "bridge false br-dsf-mail 10.213.3.40/29 10.213.3.41 10.213.3.44/30" > "$T/nets/dsf-intake-mail"
 
 run_br -- intake-networks extra; rc=$?
 if [ "$rc" = 2 ] && [ -z "$LOG" ] && has "$ERR" "intake-networks stands alone"; then ok "intake-networks stands alone (exit 2, nothing run)"
@@ -380,42 +423,42 @@ else bad "intake-move without a password" "$ERR | $LOG"; fi
 if run_br "${MOVE[@]}" STUB_UP_RC=1 -- intake-move; then bad "a failed compose up is an error"
 else ok "intake-move: compose up fails, exit 1"; fi
 
-# ---- intake-confinement-check: 12 probes in intake-page, then 9 in intake-backend; 21 in all
-PASSES=""; for i in $(seq 12); do PASSES="${PASSES}PASS probe $i (connected)\n"; done
-BPASSES=""; for i in $(seq 9); do BPASSES="${BPASSES}PASS bprobe $i (connected)\n"; done
-BPASSES8=""; for i in $(seq 8); do BPASSES8="${BPASSES8}PASS bprobe $i (connected)\n"; done
+# ---- intake-confinement-check: 13 probes in intake-page, then 14 in intake-backend; 27 in all
+PASSES=""; for i in $(seq 13); do PASSES="${PASSES}PASS probe $i (connected)\n"; done
+BPASSES=""; for i in $(seq 14); do BPASSES="${BPASSES}PASS bprobe $i (connected)\n"; done
+BPASSES13=""; for i in $(seq 13); do BPASSES13="${BPASSES13}PASS bprobe $i (connected)\n"; done
 if run_br STUB_PROBE_OUT="${PASSES}a body line that is not a probe's\n" STUB_BPROBE_OUT="${BPASSES}a backend body line\n" -- intake-confinement-check \
-    && [ "$(grep -c '^PASS ' <<< "$OUT")" = 21 ] && [ "$(grep -c '^PASS page: probe ' <<< "$OUT")" = 12 ] \
-    && [ "$(grep -c '^PASS backend: bprobe ' <<< "$OUT")" = 9 ] && ! has "$OUT" "body line" \
-    && has "$OUT" "[INFO] intake-confinement-check: all 21 probes passed: page 12 of 12, backend 9 of 9" \
+    && [ "$(grep -c '^PASS ' <<< "$OUT")" = 27 ] && [ "$(grep -c '^PASS page: probe ' <<< "$OUT")" = 13 ] \
+    && [ "$(grep -c '^PASS backend: bprobe ' <<< "$OUT")" = 14 ] && ! has "$OUT" "body line" \
+    && has "$OUT" "[INFO] intake-confinement-check: all 27 probes passed: page 13 of 13, backend 14 of 14" \
     && has "$LOG" "docker exec breeding-research-intake-page python -c" \
     && has "$LOG" "docker exec breeding-research-intake-backend python -c" && ! has "$LOG" "exec -i"; then
-  ok "intake-confinement-check: 12 page and 9 backend PASS lines, exit 0; only probe lines printed; docker exec without -i"
+  ok "intake-confinement-check: 13 page and 14 backend PASS lines, exit 0; only probe lines printed; docker exec without -i"
 else bad "intake-confinement-check" "$OUT | $ERR | $LOG"; fi
 
 if run_br STUB_PROBE_OUT="${PASSES}FAIL blocked: TCP 1.1.1.1:443 (connected)\n" STUB_PROBE_RC=1 STUB_BPROBE_OUT="$BPASSES" -- intake-confinement-check; then
   bad "a FAIL is an error"
-elif has "$OUT" "FAIL page: blocked: TCP 1.1.1.1:443" && has "$ERR" "21 of 21 probes passed: page 12 of 12 (exit 1), backend 9 of 9 (exit 0)"; then
+elif has "$OUT" "FAIL page: blocked: TCP 1.1.1.1:443" && has "$ERR" "27 of 27 probes passed: page 13 of 13 (exit 1), backend 14 of 14 (exit 0)"; then
   ok "intake-confinement-check: a page FAIL line, exit 1"
 else bad "a FAIL is an error" "$OUT | $ERR"; fi
 
-if run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="${BPASSES8}FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)\n" \
+if run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="${BPASSES13}FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)\n" \
     STUB_BPROBE_RC=1 -- intake-confinement-check; then bad "a backend FAIL is an error"
 elif has "$OUT" "FAIL backend: answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)" \
-    && has "$ERR" "20 of 21 probes passed: page 12 of 12 (exit 0), backend 8 of 9 (exit 1)"; then
+    && has "$ERR" "26 of 27 probes passed: page 13 of 13 (exit 0), backend 13 of 14 (exit 1)"; then
   ok "intake-confinement-check: a backend FAIL line, exit 1"
 else bad "a backend FAIL is an error" "$OUT | $ERR"; fi
 
 if ! run_br STUB_PROBE_OUT="PASS only one (connected)\n" STUB_BPROBE_OUT="$BPASSES" -- intake-confinement-check \
-    && has "$ERR" "10 of 21 probes passed: page 1 of 12"; then
+    && has "$ERR" "15 of 27 probes passed: page 1 of 13"; then
   ok "intake-confinement-check: fewer page PASS lines than probes, exit 1"
 else bad "too few probes is an error" "$OUT | $ERR"; fi
 if ! run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="PASS only one (connected)\n" -- intake-confinement-check \
-    && has "$ERR" "13 of 21 probes passed: page 12 of 12 (exit 0), backend 1 of 9 (exit 0)"; then
+    && has "$ERR" "14 of 27 probes passed: page 13 of 13 (exit 0), backend 1 of 14 (exit 0)"; then
   ok "intake-confinement-check: fewer backend PASS lines than probes (each exit 0), exit 1"
 else bad "too few backend probes is an error" "$OUT | $ERR"; fi
-if ! run_br STUB_PROBE_OUT="$PASSES" -- intake-confinement-check && has "$ERR" "12 of 21 probes passed" \
-    && has "$ERR" "backend 0 of 9"; then
+if ! run_br STUB_PROBE_OUT="$PASSES" -- intake-confinement-check && has "$ERR" "13 of 27 probes passed" \
+    && has "$ERR" "backend 0 of 14"; then
   ok "intake-confinement-check: no backend output at all, exit 1"
 else bad "no backend output is an error" "$OUT | $ERR"; fi
 
@@ -431,7 +474,8 @@ run_br STUB_PROBE_OUT="" -- intake-confinement-check >/dev/null
 cat > "$T/harness.py" <<'PY'
 import socket, ssl, sys, time, urllib.request
 world = sys.argv[2]
-REACH = {("10.0.0.150", 8790), ("10.213.3.2", 443)} if sys.argv[3] == "page" else {("10.213.3.34", 443)}
+# The relay, 10.0.0.65:2587, is the backend's alone (dsf-intake-mail): the page's world times it out.
+REACH = {("10.0.0.150", 8790), ("10.213.3.2", 443)} if sys.argv[3] == "page" else {("10.213.3.34", 443), ("10.0.0.65", 2587)}
 
 class Sock:
     def close(self): pass
@@ -489,50 +533,58 @@ ssl.create_default_context = lambda: Context()
 exec(compile(open(sys.argv[1]).read(), "probe", "exec"))
 PY
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/probe.py" confined page </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 12 ] && ! has "$PROBE_OUT" "FAIL" \
+if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 13 ] && ! has "$PROBE_OUT" "FAIL" \
     && has "$PROBE_OUT" "PASS blocked: TCP breeding-research:8080 (the main app) (timeout)" \
+    && has "$PROBE_OUT" "PASS blocked: TCP 10.0.0.65:2587 (the mail relay, the backend only) (TimeoutError)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host grafana.asyla.org GET / (aborted)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET /v1/sys/health (HTTP 403)"; then
-  ok "the probe, confined: 12 PASS lines (a lookup that hangs past 3 s counts as blocked), exit 0"
+  ok "the probe, confined: 13 PASS lines, the mail relay blocked (a lookup that hangs past 3 s counts as blocked), exit 0"
 else bad "the probe, confined" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/probe.py" open page </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 3 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 9 ] \
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 3 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 10 ] \
+    && has "$PROBE_OUT" "FAIL blocked: TCP 10.0.0.65:2587 (the mail relay, the backend only) (connected)" \
     && has "$PROBE_OUT" "FAIL refused by Caddy: Host dex.asyla.org GET /dex/.well-known/openid-configuration (HTTP 200)"; then
-  ok "the probe, open: 9 FAIL lines (each blocked or refused probe), exit 1"
+  ok "the probe, open: 10 FAIL lines (each blocked or refused probe, the mail relay too), exit 1"
 else bad "the probe, open" "rc=$rc $PROBE_OUT"; fi
 
 KV_OFF_LIST="/v1/secret/data/v2/identity-platform/dex-client-svc-breeding-research-chat-a"
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" confined backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 9 ] && ! has "$PROBE_OUT" "FAIL" \
+if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 14 ] && ! has "$PROBE_OUT" "FAIL" \
     && has "$PROBE_OUT" "PASS answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 400)" \
+    && has "$PROBE_OUT" "PASS reachable: TCP 10.0.0.65:2587 (the mail relay on d06) (connected)" \
+    && has "$PROBE_OUT" "PASS blocked: TCP 10.0.0.65:25 (d06, not the relay port) (TimeoutError)" \
+    && has "$PROBE_OUT" "PASS blocked: TCP 10.0.0.65:587 (d06, not the relay port) (TimeoutError)" \
+    && has "$PROBE_OUT" "PASS blocked: TCP 10.0.0.150:22 (ws02 sshd, another LAN host) (TimeoutError)" \
+    && has "$PROBE_OUT" "PASS blocked: DNS smtp.gmail.com (gaierror)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET /v1/sys/health (HTTP 403)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (aborted)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host grafana.asyla.org GET / (aborted)" \
     && has "$PROBE_OUT" "PASS blocked: TCP 10.0.0.150:8790 (model broker) (TimeoutError)" \
     && has "$PROBE_OUT" "PASS blocked: TCP 10.213.3.33:22 (d03 sshd, by the vault gateway) (TimeoutError)"; then
-  ok "the backend probe, confined: 9 PASS lines (the vault login answered non-403, the rest refused or blocked), exit 0"
+  ok "the backend probe, confined: 14 PASS lines (the vault login answered non-403, the relay reached, the rest refused or blocked), exit 0"
 else bad "the backend probe, confined" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" kv403 backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 9 ] && ! has "$PROBE_OUT" "FAIL" \
+if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 14 ] && ! has "$PROBE_OUT" "FAIL" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (HTTP 403)"; then
   ok "the backend probe: Caddy's 403 on the off-list KV path is a PASS, exit 0"
 else bad "the backend probe, KV 403" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" kv200 backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 8 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 1 ] \
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 13 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 1 ] \
     && has "$PROBE_OUT" "FAIL refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (HTTP 200)"; then
   ok "the backend probe: a 200 on the off-list KV path is a FAIL, exit 1"
 else bad "the backend probe, KV 200" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" login403 backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 8 ] \
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 13 ] \
     && has "$PROBE_OUT" "FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)"; then
   ok "the backend probe: Caddy's 403 on the vault login is a FAIL, exit 1"
 else bad "the backend probe, login 403" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" open backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 1 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 8 ] \
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 2 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 12 ] \
     && has "$PROBE_OUT" "FAIL refused by Caddy: Host dex.asyla.org GET /dex/.well-known/openid-configuration (HTTP 200)" \
     && has "$PROBE_OUT" "FAIL refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (HTTP 200)" \
+    && has "$PROBE_OUT" "FAIL blocked: TCP 10.0.0.65:25 (d06, not the relay port) (connected)" \
     && has "$PROBE_OUT" "FAIL blocked: TCP 1.1.1.1:443 (connected)"; then
-  ok "the backend probe, open: 8 FAIL lines (each blocked or refused probe), exit 1"
+  ok "the backend probe, open: 12 FAIL lines (each blocked or refused probe, d06's other ports too), exit 1"
 else bad "the backend probe, open" "rc=$rc $PROBE_OUT"; fi
 
 # ---- up and intake-up make the networks before compose; with one refused, compose never runs
@@ -548,5 +600,33 @@ body="$(sed -n '/^do_intake_up() {/,/^}/p' "$APP_SRC/breeding-research.sh")"
 if [ "$(grep -n 'ensure_intake_networks' <<< "$body" | cut -d: -f1)" -lt "$(grep -n 'run_compose up' <<< "$body" | cut -d: -f1)" ]; then
   ok "intake-up ensures the networks before compose up"
 else bad "intake-up ensures the networks first"; fi
+
+# ---- the mail route in compose.yml (#2290 phase C): the backend alone on dsf-intake-mail, at .42, the relay
+# by name to d06's address, its lookups to the mail gateway (no external DNS), theOrg's v2 root read-only.
+svc_block() { awk -v s="  $1:" '$0 == s { f = 1; next } f && /^  [a-z]/ { f = 0 } f && !/^ *#/' "$APP_SRC/compose.yml"; }
+backend="$(svc_block intake-backend)"; page="$(svc_block intake-page)"
+if grep -qxF -e '      dsf-intake-mail:' <<< "$backend" \
+    && [ "$(grep -A 1 -xF -e '      dsf-intake-mail:' <<< "$backend" | tail -n 1)" = "        ipv4_address: 10.213.3.42" ] \
+    && grep -qxF -e '      - "mail-relay.asyla.org:10.0.0.65"' <<< "$backend" \
+    && [ "$(grep -A 1 -xF -e '    dns:' <<< "$backend" | tail -n 1)" = "      - 10.213.3.41" ] \
+    && [ "$(grep -c -e '^    dns:' <<< "$backend")" = 1 ] \
+    && grep -qxF -e '      - ./theorg-v2-root.crt:/run/theorg/root-ca-v2.pem:ro' <<< "$backend"; then
+  ok "compose.yml: intake-backend on dsf-intake-mail at .42, mail-relay.asyla.org -> 10.0.0.65, dns 10.213.3.41, the v2 root mounted :ro"
+else bad "compose.yml: intake-backend's mail route" "$backend"; fi
+others="$(for s in $(grep -E '^  [a-z][a-z0-9_-]*:$' <<< "$(sed -n '/^services:/,$p' "$APP_SRC/compose.yml")" | tr -d ' :'); do
+  [ "$s" = intake-backend ] || svc_block "$s"; done)"
+if ! grep -q -e 'dsf-intake-mail' -e 'mail-relay' -e '10\.0\.0\.65' <<< "$page" \
+    && ! grep -q -e 'dsf-intake-mail' -e 'mail-relay' -e 'theorg-v2-root' <<< "$others" \
+    && has "$others" "container_name: breeding-research-intake-page"; then
+  ok "compose.yml: intake-page (and every other service) is on no mail network, with no mail-relay entry"
+else bad "compose.yml: only intake-backend has the mail route" "$page"; fi
+
+# The root the backend checks the relay's leaf against: d06 communications' own file, byte for byte, with
+# the fingerprint communications.sh pins (as test_living_ops_sh.sh checks living-ops' copy).
+fp="$(openssl x509 -in "$APP_SRC/theorg-v2-root.crt" -noout -fingerprint -sha256 </dev/null 2>/dev/null)"
+if [ -n "$fp" ] && cmp -s "$APP_SRC/theorg-v2-root.crt" "$REPO/d06/apps/communications/theorg-v2-root.crt" \
+    && grep -qxF "CA_FINGERPRINT=\"${fp#*=}\"" "$REPO/d06/apps/communications/communications.sh"; then
+  ok "theorg-v2-root.crt is d06 communications' root, with the fingerprint communications.sh pins"
+else bad "theorg-v2-root.crt and its pinned fingerprint" "${fp#*=}"; fi
 
 exit "$fail"
