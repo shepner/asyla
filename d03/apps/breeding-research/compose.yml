@@ -15,12 +15,14 @@ networks:
     name: breeding_research_net
     driver: bridge
   # The dog-info page's confinement (personal #2290; README.md, "The dog-info page's confinement"):
-  # `breeding-research.sh intake-networks` makes these five (fixed bridge names and subnets, which
+  # `breeding-research.sh intake-networks` makes these six (fixed bridge names and subnets, which
   # dsf-intake-firewall names); up, intake-up and rebuild make them first too. Never made by compose.
   # edge: Caddy .2, page .3. backend: page .10, backend .11. db: backend .18, postgres .19 (all internal).
-  # egress: the page .26 alone, the only one with a route out (the firewall lets only the broker through).
+  # egress: the page .26 alone, routed (the firewall lets only the model broker through).
   # vault: Caddy .34, backend .35 (internal): the backend's only way to OpenBao, through Caddy, which
   # allows it only its SPIFFE login, its token's revoke-self and its two KV reads (personal #2290).
+  # mail: the backend .42 alone, routed (bridge br-dsf-mail, gateway .41; #2290 phase C): the firewall
+  # lets only theOrg's mail relay on d06 through, 10.0.0.65:2587; the page is not on it and cannot reach it.
   dsf-intake-edge:
     name: dsf-intake-edge
     external: true
@@ -35,6 +37,9 @@ networks:
     external: true
   dsf-intake-vault:
     name: dsf-intake-vault
+    external: true
+  dsf-intake-mail:
+    name: dsf-intake-mail
     external: true
 
 volumes:
@@ -117,8 +122,10 @@ services:
   # (intake-page, below) reaches it, as http://intake-backend:8090 on dsf-intake-backend, and nothing
   # is in external-access. It reaches postgres on dsf-intake-db, and OpenBao only through Caddy on
   # dsf-intake-vault (extra_hosts, below; Caddy allows it only POST /v1/auth/spiffe/login, POST
-  # /v1/auth/token/revoke-self and GET of its two KV paths). All three networks are internal, so it has no
-  # route out at all (personal #2290). Same image as the app; its CMD is uvicorn, on the image's PATH.
+  # /v1/auth/token/revoke-self and GET of its two KV paths). Those three networks are internal. Its one route
+  # out is dsf-intake-mail (#2290 phase C), for the email codes: dsf-intake-firewall lets it reach only theOrg's
+  # mail relay on d06, mail-relay.asyla.org = 10.0.0.65:2587 (STARTTLS, AUTH), whose leaf it checks against
+  # theOrg's v2 root mounted below. Same image as the app; its CMD is uvicorn, on the image's PATH.
   # Read-only root, /tmp a tmpfs, no capabilities, no new privileges.
   # No secret here, of any kind (personal #2290, section 5a): it reads its database password and its key
   # from OpenBao by its SPIFFE identity (spiffe://theorg.asyla.org/d03/breeding-research/intake-backend),
@@ -153,12 +160,28 @@ services:
       # None of these is a secret. Secrets by SPIFFE; the backend's defaults are right for the rest.
       - INTAKE_BACKEND_SECRETS=spiffe
       - OPENBAO_ADDR=https://vault.asyla.org
-    # OpenBao through Caddy on dsf-intake-vault, never routed, and no external DNS for it.
+      # PLACEHOLDER (#2290 phase C): the mail settings for the email codes go here once the
+      # breeding-research app team names them; none is set yet. No secret here either (above). What they
+      # will point at: mail-relay.asyla.org (extra_hosts), port 2587, CA file /run/theorg/root-ca-v2.pem.
+    # OpenBao through Caddy on dsf-intake-vault, never routed, and no external DNS for it. The mail relay
+    # by its name, so its certificate's name checks, to d06's LAN address (routed on dsf-intake-mail).
     extra_hosts:
       - "vault.asyla.org:10.213.3.34"
+      - "mail-relay.asyla.org:10.0.0.65"
+    # No external DNS at all, as intake-page's (17378c1): on dsf-intake-mail, a routed network, Docker's
+    # resolver would forward a name it does not know to d03's own resolver from the host side, past every
+    # firewall rule, so the backend could send data out in lookups. Pointed at dsf-intake-mail's gateway
+    # (.41, the gateway of its one routed network, as the page's is egress's), its lookups leave from the
+    # backend's own side on br-dsf-mail and DSF-INTAKE-HOST drops them; container names (postgres) still
+    # resolve. It needs no outside name: the relay and OpenBao are in extra_hosts.
+    dns:
+      - 10.213.3.41
     volumes:
       # The SPIRE agent's Workload API socket, as intake-page's: the directory, read-only.
       - workload-identity-agent-socket:/run/spire/agent/public:ro
+      # theOrg's v2 root, the one d06's mail relay's step-ca leaf chains to (d06/apps/communications
+      # CA_FINGERPRINT); public, not a secret. The file beside this one, installed with the scripts.
+      - ./theorg-v2-root.crt:/run/theorg/root-ca-v2.pem:ro
     read_only: true
     tmpfs: ["/tmp:size=64m,mode=1777"]
     cap_drop: [ALL]
@@ -179,6 +202,8 @@ services:
         ipv4_address: 10.213.3.18
       dsf-intake-vault:
         ipv4_address: 10.213.3.35
+      dsf-intake-mail:
+        ipv4_address: 10.213.3.42
 
   # The dog-info page (the breeding-research repo's app/intake.py, app/intake_chat.py; docs/intake-d03.md,
   # option B; asyla #2263). LAN only: no host port; internal-access's Caddy reaches it as
@@ -186,7 +211,7 @@ services:
   # external-access. Confined (personal #2290): it reaches its backend on dsf-intake-backend, and Dex and
   # OpenBao only through Caddy on dsf-intake-edge (extra_hosts, below; Caddy refuses it all but those
   # calls). dsf-intake-egress is its only route out, and dsf-intake-firewall lets only theOrg's model broker
-  # through. New egress (the mail relay) needs that firewall changed first. Read-only root, /tmp a tmpfs,
+  # through. It is not on dsf-intake-mail: the mail relay is the backend's alone. Read-only root, /tmp a tmpfs,
   # no capabilities, no new privileges.
   # No secret here, of any kind. It reads the backend key from OpenBao by its SPIFFE identity, which d03's
   # SPIRE agent gives it through the socket volume below (asyla #2272; the repo's app/intake_spiffe.py and

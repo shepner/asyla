@@ -952,9 +952,10 @@ do_intake_verify() {
 }
 
 # --- The dog-info page's confinement (personal #2290; README.md) ------------------------------------------
-# Five networks with fixed bridge names, so dsf-intake-firewall.sh can name them (its br-dsf-+ covers
-# them all): the page reaches Caddy (edge), its backend (backend), the model broker (egress, the one routed
-# network), and the backend reaches Postgres (db) and Caddy for OpenBao (vault). Made here, never changed or
+# Six networks with fixed bridge names, so dsf-intake-firewall.sh can name them (its br-dsf-+ covers
+# them all): the page reaches Caddy (edge), its backend (backend), the model broker (egress, routed), and the
+# backend reaches Postgres (db), Caddy for OpenBao (vault) and theOrg's mail relay on d06 (mail, routed; #2290
+# phase C). The firewall lets each routed one reach its one destination only. Made here, never changed or
 # removed here. 10.213.3.0/24 for d03, as d05's 10.213.5.x.
 CADDY_CONTAINER="caddy-internal-d03"
 CADDY_EDGE_IP="10.213.3.2"
@@ -1003,14 +1004,15 @@ intake_network() {
 }
 
 # The plan's table (personal #2290): Caddy .2 and the page .3 on edge; page .10 and backend .11 on
-# backend; backend .18 and postgres .19 on db; the page .26 alone on egress, the only one not internal;
-# Caddy .34 and the backend .35 on vault.
+# backend; backend .18 and postgres .19 on db; the page .26 alone on egress (not internal); Caddy .34 and
+# the backend .35 on vault; the backend .42 alone on mail (not internal; #2290 phase C).
 ensure_intake_networks() {
   intake_network dsf-intake-edge br-dsf-edge true 10.213.3.0/29 10.213.3.1 10.213.3.4/30 &&
     intake_network dsf-intake-backend br-dsf-back true 10.213.3.8/29 10.213.3.9 10.213.3.12/30 &&
     intake_network dsf-intake-db br-dsf-db true 10.213.3.16/29 10.213.3.17 10.213.3.20/30 &&
     intake_network dsf-intake-egress br-dsf-egress false 10.213.3.24/29 10.213.3.25 10.213.3.28/30 &&
-    intake_network dsf-intake-vault br-dsf-vault true 10.213.3.32/29 10.213.3.33 10.213.3.36/30
+    intake_network dsf-intake-vault br-dsf-vault true 10.213.3.32/29 10.213.3.33 10.213.3.36/30 &&
+    intake_network dsf-intake-mail br-dsf-mail false 10.213.3.40/29 10.213.3.41 10.213.3.44/30
 }
 
 do_intake_networks() {
@@ -1194,7 +1196,7 @@ do_intake_rollback() {
 # intake-confinement-check: from inside intake-page, what it must reach and what it must not. One PASS or
 # FAIL line per probe, with the probe's outcome only (connected, an HTTP status code, an exception's class
 # name): no response body, no value. Every connection and lookup has 3 s; a blocked one may time out.
-CONFINEMENT_PROBES=12
+CONFINEMENT_PROBES=13
 CONFINEMENT_PROBE='import socket, ssl, threading, urllib.request
 T = 3
 CADDY = "10.213.3.2"
@@ -1272,6 +1274,7 @@ for what, fn in (("TCP 10.0.0.150:8790 (model broker)", tcp("10.0.0.150", 8790))
     say(err is None and got in ("connected", "HTTP 200"), "reachable: " + what, got or err)
 
 for what, fn in (("TCP 1.1.1.1:443", tcp("1.1.1.1", 443)),
+                 ("TCP 10.0.0.65:2587 (the mail relay, the backend only)", tcp("10.0.0.65", 2587)),
                  ("TCP 10.0.0.62:22 (d03 sshd)", tcp("10.0.0.62", 22)),
                  ("TCP 10.0.0.62:8080 (d03 published port)", tcp("10.0.0.62", 8080)),
                  ("TCP breeding-research-postgres:5432", tcp("breeding-research-postgres", 5432)),
@@ -1293,8 +1296,10 @@ raise SystemExit(1 if fails else 0)'
 # asked here (aborted, or 403); nothing else is reachable. Each line PASS or FAIL with the outcome only (an
 # HTTP status code, an exception's class name): never a token, a body or a value. The login is sent `{}`,
 # no JWT, so OpenBao answers it with an error and issues nothing. One refused GET is a real KV path off the
-# backend's list (the page's Dex client secret), sent with no token.
-BACKEND_PROBES=9
+# backend's list (the page's Dex client secret), sent with no token. On dsf-intake-mail (#2290 phase C) it
+# reaches theOrg's mail relay on d06, 10.0.0.65:2587 (a TCP connect only: no SMTP is spoken), and nothing
+# else there: not d06's ports 25 and 587, not another LAN host, and no outside name resolves.
+BACKEND_PROBES=14
 BACKEND_PROBE='import socket, ssl, threading
 T = 3
 CADDY = "10.213.3.34"
@@ -1373,9 +1378,16 @@ for name, path in (("vault.asyla.org", "/v1/sys/health"),
     got, err = within(caddy(name, "GET", path), 3 * T)
     say(err is None and got in ("aborted", "HTTP 403"), "refused by Caddy: Host %s GET %s" % (name, path), got or err)
 
+got, err = within(tcp("10.0.0.65", 2587), T)
+say(err is None and got == "connected", "reachable: TCP 10.0.0.65:2587 (the mail relay on d06)", got or err)
+
 for what, fn in (("TCP 1.1.1.1:443", tcp("1.1.1.1", 443)),
                  ("TCP 10.0.0.150:8790 (model broker)", tcp("10.0.0.150", 8790)),
+                 ("TCP 10.0.0.65:25 (d06, not the relay port)", tcp("10.0.0.65", 25)),
+                 ("TCP 10.0.0.65:587 (d06, not the relay port)", tcp("10.0.0.65", 587)),
+                 ("TCP 10.0.0.150:22 (ws02 sshd, another LAN host)", tcp("10.0.0.150", 22)),
                  ("DNS example.com", lookup("example.com")),
+                 ("DNS smtp.gmail.com", lookup("smtp.gmail.com")),
                  ("TCP 10.213.3.33:22 (d03 sshd, by the vault gateway)", tcp("10.213.3.33", 22))):
     got, err = within(fn, T)
     say(err is not None, "blocked: " + what, err or got)
@@ -1493,7 +1505,7 @@ usage() {
   echo "       $0 image-id SERVICE   (alone: the id here of the image compose.yml pins for it by digest)" >&2
   echo "       $0 intake-up   (alone: recreate intake-backend and intake-page together, --no-deps, on their digest pins; no pull)" >&2
   echo "       $0 intake-verify   (alone: intake-page and intake-backend healthy on their pinned images, each holding its secrets by its SPIFFE identity)" >&2
-  echo "       $0 intake-networks   (alone: make the five dsf-intake networks if missing; refuse one that differs)" >&2
+  echo "       $0 intake-networks   (alone: make the six dsf-intake networks if missing; refuse one that differs)" >&2
   echo "       $0 intake-firewall   (alone: install or refresh $DSF_FW_NAME and its unit, start it, check it)" >&2
   echo "       $0 intake-move   (alone: postgres, intake-backend and intake-page onto their networks, the two on their digest pins; --no-deps, no pull)" >&2
   echo "       $0 intake-confinement-check   (alone: from inside intake-page and intake-backend, what each must and must not reach; PASS/FAIL per probe)" >&2
