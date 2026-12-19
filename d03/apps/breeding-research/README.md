@@ -161,7 +161,7 @@ Check from d03's Caddy container: `GET http://breeding-research-intake-page:8081
 
 #### The dog-info page's confinement (personal #2290)
 
-The page and its backend leave `breeding_research_net` for five networks of their own, each with a fixed
+The page and its backend leave `breeding_research_net` for six networks of their own, each with a fixed
 bridge name so the firewall can name it. `breeding-research.sh` makes them when missing (`up`, `intake-up`,
 `rebuild` and `intake-networks`) and refuses one that exists with other settings; it never changes or
 removes one.
@@ -173,32 +173,42 @@ removes one.
 | `dsf-intake-db` | `br-dsf-db` | yes | 10.213.3.16/29 | backend .18, postgres .19 |
 | `dsf-intake-egress` | `br-dsf-egress` | no | 10.213.3.24/29 | page .26 alone |
 | `dsf-intake-vault` | `br-dsf-vault` | yes | 10.213.3.32/29 | Caddy .34, backend .35 |
+| `dsf-intake-mail` | `br-dsf-mail` | no | 10.213.3.40/29 | backend .42 alone |
 
-- The backend is on internal networks only, so it has no route out at all. Postgres stays on
-  `breeding_research_net` as well.
+- The backend's one route out is `dsf-intake-mail` (#2290 phase C), for its email codes: the firewall lets
+  `br-dsf-mail` reach only theOrg's mail relay on d06, 10.0.0.65:2587, which the backend names as
+  `mail-relay.asyla.org` (`extra_hosts`) so the relay's certificate name checks. Its `dns:` is the mail
+  gateway, 10.213.3.41, as the page's is egress's: Docker's resolver would otherwise forward unknown names
+  to d03's resolver past the firewall, and the firewall drops lookups sent to the gateway. It checks the
+  relay's step-ca leaf against theOrg's v2 root, `theorg-v2-root.crt` here (d06 communications' file,
+  same fingerprint), mounted read-only at `/run/theorg/root-ca-v2.pem`. The page is not on this network.
+  Its other networks are internal. Postgres stays on `breeding_research_net` as well.
 - `dsf-intake-vault` is the backend's only way to OpenBao, through Caddy, for its SPIFFE login and its
   two secrets. It is internal, so it has no route out, and it needs no new firewall rule:
   `dsf-intake-firewall.sh`'s `INPUT -i br-dsf-+` guard already covers `br-dsf-vault`.
 - The firewall is `dsf-intake-firewall.sh` (`apply`, `check`, `remove`), installed as
   `/usr/local/sbin/dsf-intake-firewall` and run by `dsf-intake-firewall.service` before each start of
-  Docker. From `br-dsf-egress` it lets through only new TCP to theOrg's model broker (10.0.0.150:8790) and
-  the answers; it drops the internet, the LAN, d03's published ports and DNS. Nothing on any `br-dsf-*`
-  bridge reaches d03 itself.
+  Docker. From `br-dsf-egress` it lets through only new TCP to theOrg's model broker (10.0.0.150:8790),
+  and from `br-dsf-mail` only new TCP to the mail relay (10.0.0.65:2587), and the answers; it drops the
+  internet, the LAN, d06's other ports, d03's published ports and DNS. Each rule names its bridge, so
+  neither reaches the other's destination. Nothing on any `br-dsf-*` bridge reaches d03 itself.
 - Subcommands:
-  - `intake-networks` makes or checks the five networks.
+  - `intake-networks` makes or checks the six networks.
   - `intake-firewall` installs or refreshes the script and its unit, enables and starts the unit, then
     checks the rules.
   - `intake-move` recreates postgres, intake-backend and intake-page on compose.yml's networks
     (`--no-deps --pull never`), and nothing else. It refuses unless Caddy is on `dsf-intake-edge` at
     10.213.3.2 and the firewall checks clean.
   - `intake-confinement-check` probes from inside the page: the broker, Caddy and the backend must
-    answer; the internet, d03's sshd and published ports, Postgres, the main app and external DNS must
-    fail; Caddy must refuse other names. Then 9 probes from inside the backend: its one OpenBao login
+    answer; the internet, the mail relay, d03's sshd and published ports, Postgres, the main app and
+    external DNS must fail; Caddy must refuse other names. Then 14 probes from inside the backend: its one OpenBao login
     must be answered; Caddy must refuse vault `/v1/sys/health`, a real KV path off the backend's list
     (`/v1/secret/data/v2/identity-platform/dex-client-svc-breeding-research-chat-a`, the page's Dex
     secret, sent with no token: aborted or 403 passes, any other status fails), and Host dex and Host
-    grafana; 1.1.1.1:443, the broker 10.0.0.150:8790, DNS for example.com and the gateway .33 must be
-    blocked. 21 probes in all (12 page, 9 backend); it prints one PASS or FAIL line per probe.
+    grafana; the relay 10.0.0.65:2587 must connect (TCP only, no SMTP); 1.1.1.1:443, the broker
+    10.0.0.150:8790, d06's ports 25 and 587, ws02's sshd, DNS for example.com and smtp.gmail.com and the
+    gateway .33 must be blocked. 27 probes in all (13 page, 14 backend); it prints one PASS or FAIL line
+    per probe.
 - Both the backend and the page run on compose.yml's digest pins, never on d03's local `:latest` (d03's
   CI tags `:latest` here before its tests, so it can be an untested build). `intake-up` recreates the two
   together, `--no-deps --pull never`, and nothing else.
@@ -218,8 +228,11 @@ removes one.
 - The Caddy side is in internal-access `hosts/d03`. Caddy joins `dsf-intake-edge` at 10.213.3.2. The page
   reaches Dex and OpenBao through it (`extra_hosts`), and Caddy refuses the page everything but those Dex
   and OpenBao calls.
-- New egress for the page (such as the mail relay) needs a firewall change in `dsf-intake-firewall.sh`
-  first, and a Caddy change for any new OpenBao path.
+- New egress for the page or the backend needs a firewall change in `dsf-intake-firewall.sh` first, and a
+  Caddy change for any new OpenBao path.
+- The backend's mail settings (`INTAKE_SMTP_*`, `INTAKE_MAIL_PAGE_URL`; breeding-research PR #67) are set
+  in compose.yml, none secret: the relay login is the backend's JWT-SVID, audience `mail-relay`. The page
+  has none of them.
 
 Offline test: `scripts/tests/test_breeding_research_intake_confine_sh.sh`.
 

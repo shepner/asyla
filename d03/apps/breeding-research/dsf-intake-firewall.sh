@@ -8,12 +8,17 @@
 #   check    say what is missing (exit 1). Changes nothing
 #   remove   take them out
 #
-# Only dsf-intake-egress (bridge br-dsf-egress, intake-page alone) has a route out. What it sends that
-# leaves d03 passes FORWARD, so DOCKER-USER: only a new TCP connection to theOrg's model broker on ws02
-# (10.0.0.150:8790) and the answers to it go on to Docker's own rules; the rest is dropped: the internet,
-# the LAN, d03's published ports (DNAT'd, so FORWARD too) and DNS. Nothing that comes in on any of the four
-# dsf-intake bridges (br-dsf-+) reaches d03 itself (INPUT): sshd and the rest. The other three networks
-# are internal: Docker gives them no route out at all.
+# Two dsf-intake networks have a route out, each for one container and one destination. What they send
+# that leaves d03 passes FORWARD, so DOCKER-USER, where only a new TCP connection to the one destination
+# and the answers to it go on to Docker's own rules; the rest is dropped: the internet, the LAN, the other
+# ports of that destination host, UDP and ICMP, d03's published ports (DNAT'd, so FORWARD too) and DNS:
+#   dsf-intake-egress (bridge br-dsf-egress, intake-page alone): theOrg's model broker on ws02,
+#     10.0.0.150:8790.
+#   dsf-intake-mail (bridge br-dsf-mail, intake-backend alone; #2290 phase C): theOrg's mail relay on d06,
+#     10.0.0.65:2587 (SMTP submission, STARTTLS and AUTH).
+# Neither bridge reaches the other's destination: each RETURN names its bridge (-i). Nothing that comes in
+# on any of the six dsf-intake bridges (br-dsf-+) reaches d03 itself (INPUT): sshd, DNS and the rest. The
+# other four networks are internal: Docker gives them no route out at all.
 #
 # The jumps are appended, never put first: workload-identity's metrics-firewall checks that its jump is
 # DOCKER-USER's first rule. RETURN, not ACCEPT, as there: what is not dropped goes on to Docker's rules.
@@ -24,12 +29,17 @@ HOST_CHAIN=DSF-INTAKE-HOST
 EGRESS=br-dsf-egress
 BROKER=10.0.0.150
 BROKER_PORT=8790
-USER_JUMPS=("-A DOCKER-USER -i $EGRESS -j $CHAIN" "-A DOCKER-USER -o $EGRESS -j $CHAIN")
+MAIL=br-dsf-mail
+RELAY=10.0.0.65
+RELAY_PORT=2587
+USER_JUMPS=("-A DOCKER-USER -i $EGRESS -j $CHAIN" "-A DOCKER-USER -o $EGRESS -j $CHAIN"
+  "-A DOCKER-USER -i $MAIL -j $CHAIN" "-A DOCKER-USER -o $MAIL -j $CHAIN")
 INPUT_JUMP="-A INPUT -i br-dsf-+ -j $HOST_CHAIN"
 
 rules() {        # DSF-INTAKE, as `iptables -S` prints it
   echo "-A $CHAIN -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN"
   echo "-A $CHAIN -d $BROKER/32 -i $EGRESS -p tcp -m tcp --dport $BROKER_PORT -m conntrack --ctstate NEW -j RETURN"
+  echo "-A $CHAIN -d $RELAY/32 -i $MAIL -p tcp -m tcp --dport $RELAY_PORT -m conntrack --ctstate NEW -j RETURN"
   echo "-A $CHAIN -j DROP"
 }
 
