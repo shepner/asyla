@@ -271,7 +271,7 @@ services:
   # gives that identity to the container of compose project communications, service mail-relay
   # (name: above), and only to the image ids d05's hostid/image-digests.json lists for it
   # (relay_holder.py puts them there). So the image is pinned by digest, at theOrg communications
-  # 6ff1842a (publish-images run 33499; d04 keeps it on gitea: d04/apps/gitea/README.md, How a pinned
+  # 76fcb224 (publish-images run 40111; d04 keeps it on gitea: d04/apps/gitea/README.md, How a pinned
   # image is kept): one that followed a tag would change by itself and lose its identity. Then it makes its
   # own leaf from step-ca (key in memory, never stored), so no TLS or key mount. Its mounts are
   # step-ca's public root, which communications.sh up places and checks against its pin (the relay
@@ -281,7 +281,7 @@ services:
   # they were before asyla #1861, in one deploy; never the image alone, as an older image does not
   # know OPENBAO_IDENTITY.
   mail-relay:
-    image: gitea.asyla.org/theorg/communications-mail-relay:6ff1842a27931ec34c30abda10803643d984a18c@sha256:3aba55c2407a3b4936f2bbf0c0c52b84c619a8f1cfcd47eff9116cfb748c13fa
+    image: gitea.asyla.org/theorg/communications-mail-relay:76fcb224b5e7cac332f6fb4ba25a96756f0c3618@sha256:b91e52fea33ac63e4c991c6271eea654da33a55444a53de9d03dcd245ca8f3db
     environment:
       # None of these is a secret (DEPLOY.md's table). There is no OPENBAO_WRAPPED_TOKEN (with one
       # set as well, the relay exits 2), no OPENBAO_BROKER_PORT and no MAIL_RELAY_TOKEN_ROLE: they

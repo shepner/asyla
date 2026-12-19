@@ -14,7 +14,7 @@
 # mail relay (asyla #657; by its SPIFFE identity since asyla #1861): started once, last, with
 # --wait, its socket volume made only when absent (a failed create or a failed wait fails up), its
 # compose service (no token, broker port or token role; the SPIFFE settings; its image pinned by
-# digest at theOrg 6ff1842a; the root file and the agent's socket directory as its only mounts, the
+# digest at theOrg 76fcb224; the root file and the agent's socket directory as its only mounts, the
 # volume external; 2587 on 10.0.0.65 only, 9117 never published), no COMMS_RELAY_TAG left, the root
 # pin agreeing three ways, relay-status's word for stubbed docker output and relay-arm's stdin
 # reaching arm.py as uid 10002 (both kept for the back-out), `image-id`, verify's relay check
@@ -516,7 +516,7 @@ CS_SRC="$REPO/d06/apps/communications/communications.sh"
 APP_SRC="$REPO/d06/apps/communications"
 # The mail-relay service's block of compose.yml, comments dropped.
 RELAY_BLOCK="$(awk '/^  mail-relay:$/{f=1;print;next} f && /^  [a-z]|^[a-z]/{f=0} f' "$APP_SRC/compose.yml" | grep -vE '^ *#')"
-RELAY_PIN="6ff1842a27931ec34c30abda10803643d984a18c"
+RELAY_PIN="76fcb224b5e7cac332f6fb4ba25a96756f0c3618"
 SOCK_VOL="workload-identity-agent-socket"
 # The line number in LOG of the first line holding $1 (empty when none).
 log_line() { grep -nF -- "$1" <<< "$LOG" | head -n 1 | cut -d: -f1; }
@@ -580,7 +580,8 @@ elif has "$OUT" "[ERROR] cannot create volume $SOCK_VOL; vector and the mail rel
 else bad "a socket volume that cannot be made starts no vector" "$OUT / $LOG"; fi
 
 # R2. The compose service: no token variable or value, broker port or token role; the SPIFFE
-# settings; the image pinned by digest at 6ff1842a (d04 keeps a pinned image on gitea);
+# settings; the image pinned by digest at 76fcb224 (d04 keeps a pinned image on gitea: since asyla
+# #2224 a pin by digest is kept by its nightly deploy- tag, and the rule's fixed commits are frozen);
 # COMMS_ROOT its only variable; the root file and the agent's socket directory, read-only, its only
 # mounts (no TLS or key); the volume external; the project named communications (SPIRE's selector);
 # restart unless-stopped, 2587 on 10.0.0.65 only, 9116 on loopback only, 9117 never published.
@@ -599,10 +600,9 @@ if grep -qx '      - OPENBAO_IDENTITY=spiffe' <<< "$RELAY_BLOCK" \
   ok "mail-relay: OPENBAO_IDENTITY=spiffe, OPENBAO_SPIFFE_ROLE=spiffe-communications-mail-relay"
 else bad "mail-relay: OPENBAO_IDENTITY=spiffe, OPENBAO_SPIFFE_ROLE=spiffe-communications-mail-relay" "$(grep OPENBAO_ <<< "$RELAY_BLOCK")"; fi
 if [[ "$img" =~ ^gitea\.asyla\.org/theorg/communications-mail-relay:([0-9a-f]{40})@sha256:[0-9a-f]{64}$ ]] \
-    && [ "${BASH_REMATCH[1]}" = "$RELAY_PIN" ] && [ "$img" = "$RELAY_IMG" ] \
-    && grep -qF "$RELAY_PIN" "$REPO/d04/apps/gitea/gitea.sh"; then
-  ok "mail-relay: image pinned by digest at theOrg $RELAY_PIN (gitea.sh keeps the tag)"
-else bad "mail-relay: image pinned by digest at theOrg $RELAY_PIN (gitea.sh keeps the tag)" "$img"; fi
+    && [ "${BASH_REMATCH[1]}" = "$RELAY_PIN" ] && [ "$img" = "$RELAY_IMG" ]; then
+  ok "mail-relay: image pinned by digest at theOrg $RELAY_PIN"
+else bad "mail-relay: image pinned by digest at theOrg $RELAY_PIN" "$img"; fi
 if [ "$vols" = "      - \${COMMS_ROOT:?}/mail-relay-ca/root_ca.crt:/etc/mail-relay/ca/root_ca.crt:ro
       - $SOCK_VOL:/run/spire/agent/public:ro" ] \
     && ! grep -qE 'tls|key' <<< "$vols" && grep -qx '    restart: unless-stopped' <<< "$RELAY_BLOCK"; then
