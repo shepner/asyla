@@ -93,6 +93,7 @@ import json, sys
 services = json.load(sys.stdin)["services"]
 app = services["breeding-research"]
 jobs = {n: s for n, s in services.items() if n.startswith("job-")}
+assert jobs
 for n, s in jobs.items():
     name = n.removeprefix("job-")
     assert s["image"] == app["image"], n
