@@ -33,9 +33,11 @@ Requires:
 - Internal Caddy for split DNS: `asyla/projects/internal-access` (`hosts/d01/`), deployed to `~/scripts/d01/apps/internal-access/`.
   The old `apps/internal-proxy/` was retired 2026-09-28.
 - `deploy.sh` – Workstation: run `update_scripts.sh`, deploy internal-access, restart services. It pushes no secrets.
-- Secrets live only on d01 (mode 600); there are no workstation copies. To rotate, edit the file on d01, then restart:
-  - `/mnt/docker/cloudflared/.env` (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_API_TOKEN`, `TUNNEL_TOKEN`)
-    → `~/scripts/d01/apps/cloudflared/cloudflared.sh restart`
+- cloudflared keeps no secret on d01 (asyla #2407): the tunnel's token and the Cloudflare API key are
+  `D01_TUNNEL_TOKEN` and `D01_CF_API_TOKEN` in OpenBao, read at use. To rotate, store the new value, then
+  redeploy from ~/local/asyla: `python3 core/tools/credentials.py exec D01_TUNNEL_TOKEN -- python3
+  projects/asyla-hosts/scripts/build_host.py d01 build --only apps --app cloudflared --apply`.
+- Other secrets live on d01 (mode 600); there are no workstation copies. To rotate, edit the file on d01, then restart:
   - `/mnt/docker/internal-proxy/.env` (`CF_API_TOKEN`, `BREEDING_PROGRAM_LAN_SECRET`)
     → `~/scripts/d01/apps/internal-access/internal-access.sh restart`
 - `apps/media/` – Media stack: Sonarr, Radarr, Seerr, Jackett, Transmission (media.sh); access via cloudflared/internal proxy.
