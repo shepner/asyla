@@ -269,7 +269,7 @@ log_info "Scripts updated successfully (no build files kept: setup/, host.toml a
 # in place and skips the keeper. An incomplete one (list exits 2, its reasons on stderr) is installed
 # and the keeper runs for the pins in it; then the run fails. An empty list is a failed one, whatever
 # its exit code: python itself exits 2 when it cannot open the script. The time limits stay under the
-# 480 s host-maintenance gives this whole script.
+# 480 s host-maintenance gives this whole script, image pruning's below included.
 keep_gitea_pins() {
     local app="$HOSTNAME/apps/gitea" pins="$TMPDIR_ROOT/theorg-pins.txt" list_rc=0 rc=0 also=""
     [ -f "$WORKDIR/$app/keep_pins.py" ] || return 0
@@ -286,7 +286,7 @@ keep_gitea_pins() {
         log_error "Could not install $TARGET_SCRIPTS/$app/theorg-pins.txt; keep-pins does not run; the scripts are installed"
         return 1
     fi
-    (cd / && sudo -u "$TARGET_USER" -H timeout -k 30 270 "$TARGET_SCRIPTS/$app/gitea.sh" keep-pins </dev/null) || rc=$?
+    (cd / && sudo -u "$TARGET_USER" -H timeout -k 30 230 "$TARGET_SCRIPTS/$app/gitea.sh" keep-pins </dev/null) || rc=$?
     case "$rc" in
         0) ;;
         3) log_warn "gitea.sh keep-pins did not run: Gitea does not run here, or another host serves it" ;;
@@ -298,5 +298,22 @@ keep_gitea_pins() {
         return 1
     fi
 }
+# asyla #2393: then `gitea.sh prune-images`, which keeps latest and the newest 3 builds of every owner's
+# images and deletes the rest; it does nothing until the operator's yes sets GITEA_PRUNE_IMAGES=1 in
+# gitea.sh. Same host rule and exits as keep-pins: 3 only warns, any other failure fails the run. It does
+# not run when keep-pins failed, so that one [ERROR] line stays the last, which host-maintenance reports.
+prune_gitea_images() {
+    local app="$HOSTNAME/apps/gitea" rc=0
+    [ -f "$WORKDIR/$app/prune_images.py" ] || return 0
+    log_info "Pruning old container images (gitea.sh prune-images)..."
+    (cd / && sudo -u "$TARGET_USER" -H timeout -k 10 120 "$TARGET_SCRIPTS/$app/gitea.sh" prune-images </dev/null) || rc=$?
+    case "$rc" in
+        0) ;;
+        3) log_warn "gitea.sh prune-images did not run: Gitea does not run here, or another host serves it" ;;
+        *) log_error "gitea.sh prune-images failed (exit $rc): old images may remain; the scripts are installed; see d04/apps/gitea/README.md, Image pruning"
+           return 1 ;;
+    esac
+}
 keep_gitea_pins || exit 1
+prune_gitea_images || exit 1
 # <<< gitea keep-pins

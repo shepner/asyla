@@ -1,6 +1,7 @@
 #!/bin/bash
 # Offline test: the last block of every host's update_scripts.sh (asyla #2224), which writes the list
-# of pinned theOrg images from the clone and runs `gitea.sh keep-pins` on Gitea's host.
+# of pinned theOrg images from the clone and runs `gitea.sh keep-pins` on Gitea's host, then, only when
+# that succeeded, `gitea.sh prune-images` (asyla #2393).
 #
 # The block (between its "# >>> gitea keep-pins" and "# <<< gitea keep-pins" lines) runs alone under
 # the script's own `set -euo pipefail`, after the script's own credential block, with sudo, timeout,
@@ -35,7 +36,7 @@ check "that is 10 updaters (d01-d07, ns01, ns02, test01)" '[ "$hosts" -eq 10 ]'
 check "the next run keeps the pin list on the host (.gitignore)" \
   'git -C "$REPO" check-ignore -q --no-index d04/apps/gitea/theorg-pins.txt'
 check "the .gitignore line covers the pin list only" \
-  '[ "$(git -C "$REPO" check-ignore --no-index d04/apps/gitea/{gitea.sh,keep_pins.py,README.md,theorg-pins.txt})" = d04/apps/gitea/theorg-pins.txt ]'
+  '[ "$(git -C "$REPO" check-ignore --no-index d04/apps/gitea/{gitea.sh,keep_pins.py,prune_images.py,README.md,theorg-pins.txt})" = d04/apps/gitea/theorg-pins.txt ]'
 
 # The stand-ins.
 mkdir "$TMP/bin"
@@ -49,6 +50,7 @@ EOF
 cat > "$TMP/bin/timeout" <<'EOF'
 #!/bin/bash
 [ "$1" = -k ] || exit 98
+echo "$1 $2 $3 ${@: -1}" >> "$CALLS.timeouts"
 shift 3
 exec "$@"
 EOF
@@ -62,6 +64,7 @@ cat > "$TMP/gitea.sh" <<'EOF'
 #!/bin/bash
 echo "gitea.sh $* as=${RUN_AS:-root} cwd=$PWD stdin=$(wc -c | tr -d ' ')" >> "$CALLS"
 env > "$CALLS.keeper-env"
+[ "$1" = prune-images ] && exit "${PRUNE_RC:-0}"
 exit "${KEEP_RC:-0}"
 EOF
 cat > "$TMP/keep_pins.py" <<'EOF'
@@ -96,6 +99,7 @@ run() {
   PINS="$d/home/scripts/d04/apps/gitea/theorg-pins.txt"
   mkdir -p "$d/tmp/repo/d04/apps/gitea" "$d/tmp/repo/$host/apps" "$d/home/scripts/d04/apps/gitea"
   cp "$TMP/keep_pins.py" "$d/tmp/repo/d04/apps/gitea/"
+  : > "$d/tmp/repo/d04/apps/gitea/prune_images.py"
   cp "$TMP/gitea.sh" "$d/home/scripts/d04/apps/gitea/"
   echo "# the last run's list" > "$PINS"
   : > "$CALLS"
@@ -125,10 +129,12 @@ check "list ok: the case did start with the git credential set" 'grep -qx "git c
 check "list ok: keep_pins.py lists the clone" 'grep -qx "keep_pins.py list --repo $TMP/run$n/tmp/repo" "$CALLS"'
 check "list ok: the list is installed for docker, mode 644" \
   'grep -qx "install -o docker -m 644 $TMP/run$n/tmp/theorg-pins.txt $PINS" "$CALLS" && grep -q "example:deploy-1" "$PINS"'
-check "list ok: gitea.sh keep-pins runs once, as docker, from /, with nothing on stdin" \
-  '[ "$(grep "^gitea.sh" "$CALLS")" = "gitea.sh keep-pins as=docker cwd=/ stdin=0" ]'
-check "list ok: the order is list, install, keeper" \
-  '[ "$(sed "s/ .*//" "$CALLS" | tr "\n" " ")" = "keep_pins.py install sudo gitea.sh " ]'
+check "list ok: gitea.sh keep-pins, then prune-images, run once each, as docker, from /, with nothing on stdin" \
+  '[ "$(grep "^gitea.sh" "$CALLS")" = "$(printf "gitea.sh %s as=docker cwd=/ stdin=0\n" keep-pins prune-images)" ]'
+check "list ok: the order is list, install, keeper, pruner" \
+  '[ "$(sed "s/ .*//" "$CALLS" | tr "\n" " ")" = "keep_pins.py install sudo gitea.sh sudo gitea.sh " ]'
+check "list ok: the list gets 60 s (+10), keep-pins 230 s (+30), prune-images 120 s (+10): 460 s, under 480 s" \
+  '[ "$(cat "$CALLS.timeouts")" = "$(printf "%s\n" "-k 10 60 $TMP/run$n/tmp/repo" "-k 30 230 keep-pins" "-k 10 120 prune-images")" ]'
 check "list ok: the keeper has an environment, without the git credential" \
   'grep -q "^RUN_AS=docker" "$CALLS.keeper-env" && ! grep -qE "example_value|example_user|^ASYLA_HOSTS_GIT|^GIT_CONFIG" "$CALLS.keeper-env"'
 check "list ok: keep_pins.py list does not have it either" \
@@ -151,8 +157,19 @@ check "the list cannot be installed: one error, exit 1, no keeper" \
 # 4. The keeper fails (an uncovered pin, the time limit, sudo): the same.
 for rc in 1 2 124 137; do
   run d04 KEEP_RC=$rc
-  check "keeper exits $rc: one error, exit 1" "$failed"' && grep -qF "[ERROR] gitea.sh keep-pins failed (exit $rc)" <<<"$OUT" && ! grep -q "incomplete" <<<"$OUT"'
+  check "keeper exits $rc: one error, exit 1, no pruning" \
+    "$failed"' && grep -qF "[ERROR] gitea.sh keep-pins failed (exit $rc)" <<<"$OUT" && ! grep -q "incomplete" <<<"$OUT" && ! grep -q "^gitea.sh prune-images" "$CALLS"'
 done
+
+# 4c. The pruner fails (the time limit, the API): one error, its last line, exit 1. Its exit 3 (no Gitea
+#     here, or another host serves the name) is a warning only.
+for rc in 1 124; do
+  run d04 PRUNE_RC=$rc
+  check "pruner exits $rc: one error, exit 1" "$failed"' && grep -qF "[ERROR] gitea.sh prune-images failed (exit $rc)" <<<"$OUT"'
+done
+run d04 PRUNE_RC=3
+check "pruner exits 3: one warning, exit 0" \
+  "$ended"' && [ "$(grep -c "^\[WARN\]" <<<"$OUT")" -eq 1 ] && grep -q "^\[WARN\] gitea.sh prune-images did not run" <<<"$OUT" && ! grep -q "^\[ERROR\]" <<<"$OUT"'
 
 # 4a. The keeper says with exit 3 that it does not apply (no Gitea here, or another host serves the
 #     name): a warning only.

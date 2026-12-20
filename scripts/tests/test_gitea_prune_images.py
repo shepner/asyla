@@ -46,6 +46,9 @@ here = pathlib.Path({here!r})
 args = sys.argv[1:]
 with open(here / "argv.log", "a") as log:
     log.write(json.dumps(args) + "\\n")
+if args == ["container", "inspect", "-f", "{{{{.State.Running}}}}", "gitea"]:     # gitea.sh's check
+    print("true")
+    sys.exit(0)
 if args[:4] != ["exec", "-u", "git", "gitea"]:
     sys.exit("stub: unexpected docker call")
 if args[4] == "sqlite3":
@@ -351,6 +354,57 @@ class Token(Case):
         code, _, err = self.run_script("apply")
         self.assertEqual(code, 1)
         self.assertIn("Temporary token 'prune-images-old' of an earlier run is still there", err)
+
+
+class Switch(Case):
+    """gitea.sh prune-images-plan and prune-images; getent and hostname say that this host serves Gitea."""
+
+    GITEA_SH = ROOT / "d04/apps/gitea/gitea.sh"
+    OFF = "\nGITEA_PRUNE_IMAGES=0\n"
+
+    def gitea_sh(self, switch, on=False):
+        home = self.dir / "home"
+        if not home.exists():
+            home.mkdir()
+            (home / "scripts").symlink_to(ROOT)     # gitea.sh loads ~/scripts/docker/backup_lib.sh
+            for name, text in (("getent", "echo '127.0.0.9 STREAM gitea.asyla.org'"), ("hostname", "echo '127.0.0.9 '")):
+                (self.dir / "bin" / name).write_text(f"#!/bin/sh\n{text}\n")
+                (self.dir / "bin" / name).chmod(0o755)
+        script = self.GITEA_SH
+        if on:
+            script = self.dir / "app/gitea.sh"
+            script.parent.mkdir()
+            script.write_text(self.GITEA_SH.read_text().replace(self.OFF, "\nGITEA_PRUNE_IMAGES=1\n"))
+            (script.parent / SCRIPT.name).write_text(SCRIPT.read_text())
+        env = {"HOME": str(home), "PATH": f"{self.dir / 'bin'}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin",
+               "GITEA_LOCAL_URL": f"http://127.0.0.1:{self.server.server_port}", "http_proxy": "http://127.0.0.1:9"}
+        done = subprocess.run(["bash", str(script), switch], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env=env, timeout=LIMIT_S)
+        return done.returncode, done.stdout, done.stderr
+
+    def test_gitea_sh_ships_it_off(self):
+        self.assertEqual(self.GITEA_SH.read_text().count(self.OFF), 1)
+        self.builds("theorg", "app", 5)
+        code, out, err = self.gitea_sh("prune-images")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("[INFO] Image pruning is off (GITEA_PRUNE_IMAGES=0", out)
+        self.assertFalse((self.dir / "argv.log").exists(), "no docker call")
+        self.assertEqual(self.names("theorg", "app"), ["b1", "b2", "b3", "b4", "b5"])
+
+    def test_plan_switch(self):
+        self.builds("theorg", "app", 5)
+        code, out, err = self.gitea_sh("prune-images-plan")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("[PLAN] delete theorg/app:b1 ", out)
+        self.assertEqual(self.requests, [])
+
+    def test_switched_on_it_prunes(self):
+        self.builds("theorg", "app", 5)
+        code, out, err = self.gitea_sh("prune-images", on=True)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("Done: 2 tags and 0 untagged pieces deleted", out)
+        self.assertEqual(self.names("theorg", "app"), ["b3", "b4", "b5"])
+        self.assertEqual(self.tokens(), [])
 
 
 if __name__ == "__main__":

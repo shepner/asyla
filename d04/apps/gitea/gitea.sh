@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gitea on d04 (copied from d03/apps/gitea at the move; verify differs). Usage: gitea.sh [switch ...] e.g. backup|restore|update|refresh|up|down|restart|verify|cron-config|keep-pins-plan|keep-pins|oidc-plan|oidc-apply|local-password-plan|local-password-retire|local-password-set|logs
+# Gitea on d04 (copied from d03/apps/gitea at the move; verify differs). Usage: gitea.sh [switch ...] e.g. backup|restore|update|refresh|up|down|restart|verify|cron-config|keep-pins-plan|keep-pins|prune-images-plan|prune-images|oidc-plan|oidc-apply|local-password-plan|local-password-retire|local-password-set|logs
 # Switches can be combined (e.g. down backup up). Run from anywhere; loads ~/scripts/docker/common.env.
 # Data under /mnt/docker/Gitea; backup mirrors it to /mnt/nas/data1/docker/Gitea/mirror (Gitea briefly stopped).
 
@@ -272,6 +272,11 @@ check_cleanup_rules() {
 # writes the list, keep_pins.py gives each pin a deploy- tag. A variable so that tests can point at a
 # fixture.
 GITEA_PINS_FILE="${GITEA_PINS_FILE:-$SCRIPT_DIR/theorg-pins.txt}"
+
+# Image pruning (README, "Image pruning"): prune_images.py keeps latest and the newest 3 builds of every
+# owner's images and deletes the rest. asyla #2393: the operator's yes sets it to 1; until then the
+# prune-images switch does nothing. prune-images-plan always runs: it only reads.
+GITEA_PRUNE_IMAGES=0
 
 # keep_pins <plan|apply|verify>. A pin is safe only if the rule that Gitea runs keeps it, so the
 # keeper gets that rule's pattern from the DB, not the one above: until that one is pasted into
@@ -1125,6 +1130,19 @@ run_cmd() {
       require_serving_host "not changing image tags: only the host that serves it keeps the pinned images" 3
       keep_pins apply || exit 1
       ;;
+    # The same exits as keep-pins. While GITEA_PRUNE_IMAGES is 0, prune-images only says so (exit 0).
+    prune-images-plan)
+      python3 "$SCRIPT_DIR/prune_images.py" plan || exit 1
+      ;;
+    prune-images)
+      if [ "$GITEA_PRUNE_IMAGES" != 1 ]; then
+        echo "[INFO] Image pruning is off (GITEA_PRUNE_IMAGES=0 in gitea.sh, asyla #2393): nothing deleted; see gitea.sh prune-images-plan"
+      else
+        require_gitea_running
+        require_serving_host "not deleting images: only the host that serves it prunes the registry" 3
+        python3 "$SCRIPT_DIR/prune_images.py" apply || exit 1
+      fi
+      ;;
     # Exit on failure inside do_oidc. The secret is stdin's first line (scripts/app_switch.sh).
     oidc-plan)
       do_oidc plan
@@ -1172,6 +1190,10 @@ if [ $# -eq 0 ]; then
   echo "  keep-pins - give each theOrg image in $GITEA_PINS_FILE a deploy- tag, which theOrg's" >&2
   echo "             cleanup rule keeps, and delete old unpinned deploy- tags; exit 1 when a pin is not kept;" >&2
   echo "             refused with exit 3 unless Gitea runs here and $GITEA_SERVED_NAME resolves to this host" >&2
+  echo "  prune-images-plan - what prune-images would delete (read-only)" >&2
+  echo "  prune-images - for every owner's images keep latest and the newest 3 builds, delete the other tags and" >&2
+  echo "             the untagged pieces nothing uses; at most 40 s of deletions a run; does nothing while" >&2
+  echo "             GITEA_PRUNE_IMAGES=0 in gitea.sh; else refused with exit 3 as keep-pins" >&2
   echo "  oidc-plan - what oidc-apply would change on the Keycloak login source '$OIDC_NAME' (read-only; client secret on stdin)" >&2
   echo "  oidc-apply - add or update login source '$OIDC_NAME' (OpenID Connect, $OIDC_ISSUER, client $OIDC_KEY);" >&2
   echo "             secret from stdin's first line, on no ssh or docker command line (the in-container gitea CLI's argv" >&2
@@ -1191,7 +1213,7 @@ fi
 
 for cmd in "$@"; do
   if ! run_cmd "$cmd"; then
-    echo "Usage: $0 backup|restore|update|refresh|up|down|restart|verify|cron-config|keep-pins-plan|keep-pins|oidc-plan|oidc-apply|local-password-plan|local-password-retire|local-password-set|logs [ ... ]" >&2
+    echo "Usage: $0 backup|restore|update|refresh|up|down|restart|verify|cron-config|keep-pins-plan|keep-pins|prune-images-plan|prune-images|oidc-plan|oidc-apply|local-password-plan|local-password-retire|local-password-set|logs [ ... ]" >&2
     exit 1
   fi
 done
