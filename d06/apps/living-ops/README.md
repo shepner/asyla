@@ -314,9 +314,9 @@ web serves behind sign-in). `verify` never uses it.
    `living-ops.sh`.
 2. Pin the new collector, oauth2-proxy and web images in `compose.yml`: the 40-hex commit tag and
    the digest the registry gives for it (a HEAD of the manifest with the pull token). The tests
-   check the form. Nothing to do in Gitea: d04 keeps an image pinned by digest
-   (`d04/apps/gitea/README.md`, How a pinned image is kept), and `f4a3654` (the back-out), `ac1e4af`,
-   `393fefc`, `97cc077` and `044cc56` are fixed commits in its rule.
+   check the form. Nothing to do in Gitea: d04 keeps every build that master pins
+   (`d04/apps/gitea/README.md`, How a pinned image is kept). A back-out image stays only while master
+   pins it or it is under 7 days old.
 3. Merge, then install master on d06 (`build_host.py d06 build --only bootstrap --apply`).
 4. `living_ops_holder.py deploy` (above): it adds both new image ids on d05 first, deploys, and once
    verify passed runs `only`, which takes the old ids off d05's lists. A failed deploy leaves both

@@ -326,8 +326,8 @@ IDENTITY_PLATFORM_ROOT="$APP_ROOT"
 # replaces upstream keycloak, by its own tag and digest in compose.keycloak-spiffe.yml, which this
 # tag does not move (2c9beed9 there from e2f17119 to cb177851 here, then e9eb3598 with this tag
 # when the old builds left the registry, asyla #2395; a new digest needs keycloak_holder.py). A new tag here is
-# deploy-<sha>, after a keeper run on d04 (d04/apps/gitea/README.md, How a pinned image is kept). A
-# pin by hand: IDENTITY_PLATFORM_TAG_OVERRIDE=<a theOrg main sha whose images are published>.
+# the full theOrg commit, merged within 7 days of its publish; d04's nightly prune-images keeps every
+# build that master pins (d04/apps/gitea/README.md, How a pinned image is kept). A pin by hand: IDENTITY_PLATFORM_TAG_OVERRIDE=<a theOrg main sha whose images are published>.
 IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-e9eb3598889a2cd0393c151762bcb827ef6e95ac}"
 REGISTRY="gitea.asyla.org"
 export IDENTITY_PLATFORM_ROOT IDENTITY_PLATFORM_TAG

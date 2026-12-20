@@ -3568,7 +3568,7 @@ with tempfile.TemporaryDirectory() as d:
     sh.write_text('OBSERVABILITY_TAG="${OBSERVABILITY_TAG_OVERRIDE:-v1.2}"\n')
     tag_other = stops("tag: a tag that is neither latest nor a sha stops", "no OBSERVABILITY_TAG",
                       lambda: dr.stack_tag(sh))
-    # deploy-<40 hex>: the tag that Gitea keeps for a pin (asyla #2224).
+    # deploy-<40 hex>: the older pin form, still accepted (asyla #2224, #2395).
     sh.write_text(f'x=1\nOBSERVABILITY_TAG="${{OBSERVABILITY_TAG_OVERRIDE:-deploy-{TAG}}}"\n')
     try:
         tag_deploy = dr.stack_tag(sh)

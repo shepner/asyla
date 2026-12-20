@@ -221,7 +221,7 @@ services:
   # override: one that followed a tag would change by itself and lose its identity. Back out
   # (README.md, Vector by SPIFFE identity): revert theOrg #1892's change to this block and to
   # communications.sh, and redeploy; the image before it, communications-vector:696e155, is
-  # unchanged and still kept on gitea.
+  # pullable only while master pins it or it is under 7 days old.
   vector:
     image: gitea.asyla.org/theorg/communications-vector-spiffe:76fcb224b5e7cac332f6fb4ba25a96756f0c3618@sha256:d202dbc3adc1702bde741f9ec44874bf8948930ae69ea928a86bf688c5e30b62
     # SecretSpec starts Vector as its child and forwards signals, but reaps no grandchildren: an

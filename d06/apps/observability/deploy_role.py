@@ -279,8 +279,8 @@ class Stop(Exception):
 
 def stack_tag(script: Path) -> str:
     """The tag this repo's observability.sh runs (its OBSERVABILITY_TAG default): latest, or a theOrg
-    observability commit a commit here pins, as its sha or as deploy-<the 40-hex sha>, the tag that
-    Gitea keeps (d04/apps/gitea/README.md, How a pinned image is kept)."""
+    observability commit a commit here pins, as its sha or as deploy-<the 40-hex sha>, an older form
+    that no new pin uses (d04/apps/gitea/README.md, How a pinned image is kept)."""
     m = TAG_LINE.search(script.read_text())
     if not m:
         raise Stop(f"{script}: no OBSERVABILITY_TAG=\"${{OBSERVABILITY_TAG_OVERRIDE:-latest|<sha>|"

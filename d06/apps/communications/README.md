@@ -501,7 +501,7 @@ waits for `verify`'s vector check (above, Verify).
 Back out: revert this change's merge request and redeploy: `build_host.py d06 build --only apps
 --app communications --apply` under the same `credentials.py exec` names (the reverted
 `relay_holder.py` has no `--service`). The image before it, `communications-vector` at 696e155 (`COMMS_VECTOR_TAG` again after the revert), is
-unchanged and still kept on Gitea; vector then pushes to `loki:3100` again. d05's list entry for
+pullable only while master pins it or it is under 7 days old; vector then pushes to `loki:3100` again. d05's list entry for
 vector can stay: nothing else runs as that holder.
 
 ## Lab

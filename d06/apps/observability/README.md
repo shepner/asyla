@@ -886,11 +886,12 @@ Off here and nowhere else:
 The stack follows theOrg's `latest`: a deploy (above) moves it to the newest images, and the
 tokened services move only through a deploy. The deploy prints the revision R it read from the
 images' provenance (`theOrg observability revision R`), and `verify` prints it again. A pin is a
-commit here that sets `OBSERVABILITY_TAG`'s default in `observability.sh` to `deploy-<sha>`, the full
-40-hex theOrg `main` sha whose images are published. After the merge run d04's keeper, which makes that tag
-([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)), then
+commit here that sets `OBSERVABILITY_TAG`'s default in `observability.sh` to the full 40-hex theOrg
+`main` sha whose images are published. Merge it within 7 days of the publish; d04's nightly pruner then
+keeps it while master pins it
+([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)). Then
 deploy; the deploy stops unless the images' provenance names that sha. A pin by hand on d06,
-`OBSERVABILITY_TAG_OVERRIDE=<sha>`, takes the published sha itself, which Gitea keeps for 7 days.
+`OBSERVABILITY_TAG_OVERRIDE=<sha>`, takes the published sha itself, which d04 keeps for 7 days.
 A pin does not move a holder, which has [its own pin](#a-new-version-of-a-pinned-image).
 After a deploy to a new R, check `compose.yml` against theOrg's `docker-compose.yml` at R (nothing
 checks that before the start; `verify` after it catches a job theOrg drops or renames, as "no
@@ -1140,8 +1141,8 @@ Put `probe` or `restart` in place of `status` for the others (the script's heade
 
 Observability first: it makes `docker-ro` and starts the proxy. Then communications, whose `up`
 starts vector only when both `observability_observability-net` and `docker-ro` exist; otherwise it
-warns and says to deploy observability first. There is nothing to do in Gitea: `696e155` is one
-of the fixed commits in its rule
+warns and says to deploy observability first. There is nothing to do in Gitea: d04 keeps every build
+that master pins
 ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)).
 
 In one sitting ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy)):
