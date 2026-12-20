@@ -83,6 +83,11 @@ tags
 *.pem
 *.p12
 *.pfx
+# Exception: the OpenBao nodes' PUBLIC self-signed certificates (tls-init prints only the
+# certificate; each private key stays on its node, asyla hub decisions/secrets-in-openbao.md)
+!/docker/openbao/certs/d04.pem
+!/docker/openbao/certs/d05.pem
+!/docker/openbao/certs/d06.pem
 
 # SSH keys (private)
 *.rsa
