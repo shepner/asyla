@@ -273,8 +273,8 @@ check_cleanup_rules() {
 # fixture.
 GITEA_PINS_FILE="${GITEA_PINS_FILE:-$SCRIPT_DIR/theorg-pins.txt}"
 
-# Image pruning (README, "Image pruning"): prune_images.py keeps latest and the newest 3 builds of every
-# owner's images and deletes the rest. asyla #2393: on since the operator's "go live tonight" of
+# Image pruning (README, "Image pruning"): prune_images.py keeps latest and every build under 7 days old of
+# every owner's images and deletes the rest. asyla #2393: on since the operator's "go live tonight" of
 # 2026-12-20; 0 turns the prune-images switch into a no-op. prune-images-plan always runs: it only reads.
 # asyla #2395: it keeps every build a host pins, from GITEA_PINS_FILE and from GITEA_REPO_PINS_FILE, every
 # owner's literal pins in the whole repo, which d04's update_scripts.sh writes with prune_images.py scan
@@ -1195,7 +1195,7 @@ if [ $# -eq 0 ]; then
   echo "             cleanup rule keeps, and delete old unpinned deploy- tags; exit 1 when a pin is not kept;" >&2
   echo "             refused with exit 3 unless Gitea runs here and $GITEA_SERVED_NAME resolves to this host" >&2
   echo "  prune-images-plan - what prune-images would delete (read-only)" >&2
-  echo "  prune-images - for every owner's images keep latest, the newest 3 builds and every build pinned in" >&2
+  echo "  prune-images - for every owner's images keep latest, every build under 7 days old and every build pinned in" >&2
   echo "             $GITEA_PINS_FILE or $GITEA_REPO_PINS_FILE, delete the other tags and" >&2
   echo "             the untagged pieces nothing uses; at most 40 s of deletions a run; does nothing while" >&2
   echo "             GITEA_PRUNE_IMAGES=0 in gitea.sh; else refused with exit 3 as keep-pins" >&2

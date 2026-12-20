@@ -300,7 +300,7 @@ keep_gitea_pins() {
         return 1
     fi
 }
-# asyla #2393: then `gitea.sh prune-images`, which keeps latest and the newest 3 builds of every owner's
+# asyla #2393: then `gitea.sh prune-images`, which keeps latest and every build under 7 days old of every owner's
 # images and deletes the rest; GITEA_PRUNE_IMAGES=0 in gitea.sh turns it off. Same host rule and exits as
 # keep-pins: 3 only warns, any other failure fails the run. asyla #2395: it keeps every pinned build itself,
 # from the installed theOrg pin list, however old, and from the repo pin list, which prune_images.py scan

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Prune old container images in Gitea's registry, for every owner that has some (asyla #2393).
 
-For each image: keep `latest`, the newest 3 builds and every build a host pins, delete every other tag, then
+For each image: keep `latest`, every build a host pins and every build under 7 days old (the operator's rule,
+asyla #2395), delete every other tag, then
 delete the untagged pieces (sha256: versions) that no remaining version references. No keep pattern, no
 cleanup rule.
 
@@ -51,7 +52,8 @@ import urllib.request
 ADMIN = "shepner"            # the site admin whose short-lived token deletes
 CONTAINER = "gitea"
 GITEA_DB = "/data/gitea/gitea.db"
-KEEP_BUILDS = 3              # the newest builds of each image that stay, besides latest's
+KEEP_DAYS = 7                # a build younger than this stays (the operator's rule, asyla #2395); Renovate
+                             # proposes a build once it is 3 days old
 PIECE_AGE_S = 86400          # an untagged piece younger than this stays: its tag may still be on its way
 BUDGET_S = 40.0              # no deletion starts after this many seconds; PRUNE_BUDGET_S overrides it
 RUN_LABEL = "prune-images-"  # what the temporary tokens' names start with
@@ -267,16 +269,17 @@ def pinned_builds(pins, tags, pieces):
     return out
 
 
-def doomed_tags(tags, pinned=frozenset()):
-    """The tags to delete, oldest build first. pinned: {(owner, image, digest)} that stay whatever their age."""
+def doomed_tags(tags, now, pinned=frozenset()):
+    """The tags to delete, oldest build first: those of builds made KEEP_DAYS or more before now that neither
+    `latest` holds nor a host pins. pinned: {(owner, image, digest)} that stay whatever their age."""
     images = collections.defaultdict(lambda: collections.defaultdict(list))
     for tag in tags:
         images[tag.owner, tag.image][tag.digest].append(tag)
     out = []
     for (owner, image), builds in images.items():
         age = {digest: min(tag.created for tag in held) for digest, held in builds.items()}
-        newest = sorted(builds, key=lambda digest: (age[digest], digest), reverse=True)
-        kept = set(newest[:KEEP_BUILDS]) | {tag.digest for held in builds.values() for tag in held if tag.tag == "latest"}
+        kept = {digest for digest in builds if now - age[digest] < KEEP_DAYS * 86400}
+        kept |= {tag.digest for held in builds.values() for tag in held if tag.tag == "latest"}
         kept |= {digest for digest in builds if (owner, image, digest) in pinned}
         out += [(age[digest], digest, tag) for digest in builds if digest not in kept for tag in builds[digest]]
     out.sort(key=lambda each: (each[0], each[2].owner, each[2].image, each[1], each[2].tag))
@@ -451,6 +454,7 @@ class Gitea:
 
 def kept_pins(pins, tags, pieces):
     pinned = pinned_builds(pins, tags, pieces)
+    info(f"Keeping latest, every pinned build and every build under {KEEP_DAYS} days old")
     info(f"Pins: {len(pins)} references (the two pin lists), {len(pinned)} builds in the registry; those stay")
     return pinned
 
@@ -458,9 +462,10 @@ def kept_pins(pins, tags, pieces):
 def cmd_plan(pins):
     tags, pieces, refs = read_registry()
     pinned = kept_pins(pins, tags, pieces)
-    doomed = doomed_tags(tags, pinned)
+    doomed = doomed_tags(tags, time.time(), pinned)
     for tag in doomed:
-        print(f"[PLAN] delete {tag.owner}/{tag.image}:{tag.tag} (build {short(tag.digest)})", flush=True)
+        print(f"[PLAN] delete {tag.owner}/{tag.image}:{tag.tag} (build {short(tag.digest)}, over {KEEP_DAYS} days "
+              "old)", flush=True)
     later = doomed_pieces(pieces, refs, {tag[:3] for tag in doomed}, time.time(), pinned)
     for piece in later:
         print(f"[PLAN] delete {piece.owner}/{piece.image}@{piece.version} (untagged, unreferenced, "
@@ -476,7 +481,7 @@ def prune(gitea, seconds, pins):
     start = time.monotonic()
     tags, pieces, _ = read_registry()
     pinned = kept_pins(pins, tags, pieces)
-    doomed = doomed_tags(tags, pinned)
+    doomed = doomed_tags(tags, time.time(), pinned)
     for number, tag in enumerate(doomed):
         if time.monotonic() - start >= seconds:
             info(f"Time budget ({seconds:g} s) used: {number} tags deleted; {len(doomed) - number} tags and the "

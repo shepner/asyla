@@ -1,4 +1,5 @@
-"""d04/apps/gitea/prune_images.py: keep latest and the newest 3 builds of each image, for every owner.
+"""d04/apps/gitea/prune_images.py: keep latest, every pinned build and every build under 7 days old of each
+image, for every owner (asyla #2395).
 
 Run: python3 -m unittest scripts/tests/test_gitea_prune_images.py </dev/null
 
@@ -191,8 +192,9 @@ class Case(unittest.TestCase):
         return sha(body)
 
     def builds(self, owner, image, count, first_days=1.0):
-        """`count` builds, tagged b1 (oldest) .. b<count>, one day apart; the newest is first_days old."""
-        return [self.version(owner, image, f"b{n}", f"{owner}/{image}/{n}", first_days + count - n)
+        """`count` builds, tagged b1 (oldest) .. b<count>, 2.5 days apart; the newest is first_days old. With
+        the default, the newest 3 are under 7 days old (1, 3.5 and 6 days) and every older one is over."""
+        return [self.version(owner, image, f"b{n}", f"{owner}/{image}/{n}", first_days + 2.5 * (count - n))
                 for n in range(1, count + 1)]
 
     def names(self, owner, image):
@@ -278,24 +280,28 @@ class Case(unittest.TestCase):
 
 
 class Tags(Case):
-    def test_newest_three_builds_and_latest_stay(self):
-        self.builds("theorg", "app", 6)
-        self.version("theorg", "app", "latest", "theorg/app/6", 0.5)
-        self.apply()
-        self.assertEqual(self.names("theorg", "app"), ["b4", "b5", "b6", "latest"])
-        self.assertEqual(self.deletes(), [f"/v2/theorg/app/manifests/b{n}" for n in (1, 2, 3)], "oldest build first")
+    def test_every_build_under_7_days_stays_and_every_older_one_goes(self):
+        for days in (0.5, 1, 2, 3, 4, 5, 6.9):                 # 7 builds under 7 days: there is no count limit
+            self.version("theorg", "app", f"d{days}", f"theorg/app/{days}", days)
+        for days in (7.1, 30):
+            self.version("theorg", "app", f"d{days}", f"theorg/app/{days}", days)
+        _, out, _ = self.apply()
+        self.assertEqual(self.names("theorg", "app"), sorted(f"d{days}" for days in (0.5, 1, 2, 3, 4, 5, 6.9)))
+        self.assertEqual(self.deletes(), ["/v2/theorg/app/manifests/d30", "/v2/theorg/app/manifests/d7.1"],
+                         "oldest build first")
+        self.assertIn("Keeping latest, every pinned build and every build under 7 days old", out)
 
-    def test_a_build_with_several_tags_counts_once_and_keeps_them_all(self):
-        self.builds("theorg", "app", 3, first_days=2)          # b1..b3: 4, 3, 2 days old
-        self.version("theorg", "app", "v9", "newest", 1.5)     # one build, two tags
+    def test_a_build_is_as_old_as_its_oldest_tag_and_keeps_all_its_tags(self):
+        self.version("theorg", "app", "b1", "theorg/app/1", 10)
+        self.version("theorg", "app", "v0", "theorg/app/1", 0.1)   # a new tag on an old build: it stays old
+        self.version("theorg", "app", "v9", "newest", 6)           # one build, two tags
         self.version("theorg", "app", "sha-9", "newest", 1.0)
-        self.version("theorg", "app", "v0", "theorg/app/1", 0.1)   # a new tag on the oldest build: it stays old
         self.apply()
-        self.assertEqual(self.names("theorg", "app"), ["b2", "b3", "sha-9", "v9"])
+        self.assertEqual(self.names("theorg", "app"), ["sha-9", "v9"])
 
-    def test_latest_on_an_old_build_keeps_it_and_its_tags(self):
-        self.version("theorg", "app", "v0", "old", 20)
-        self.version("theorg", "app", "latest", "old", 19)
+    def test_latest_however_old_keeps_its_build_and_its_tags(self):
+        self.version("theorg", "app", "v0", "old", 400)
+        self.version("theorg", "app", "latest", "old", 399)
         self.builds("theorg", "app", 4)
         self.apply()
         self.assertEqual(self.names("theorg", "app"), ["b2", "b3", "b4", "latest", "v0"])
@@ -322,8 +328,8 @@ class Tags(Case):
         code, out, err = self.run_script("plan")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual([line for line in out.splitlines() if line.startswith("[PLAN]")][:2],
-                         ["[PLAN] delete theorg/app:b1 (build %s)" % sha(b"theorg/app/1")[7:19],
-                          "[PLAN] delete theorg/app:b2 (build %s)" % sha(b"theorg/app/2")[7:19]])
+                         ["[PLAN] delete theorg/app:b1 (build %s, over 7 days old)" % sha(b"theorg/app/1")[7:19],
+                          "[PLAN] delete theorg/app:b2 (build %s, over 7 days old)" % sha(b"theorg/app/2")[7:19]])
         self.assertIn(f"[PLAN] delete theorg/app@{sha(b'piece')} (untagged", out)
         self.assertEqual(self.names("theorg", "app"), sorted(["b1", "b2", "b3", "b4", "b5", sha(b"piece")]))
         self.assertEqual(self.requests, [])
@@ -398,8 +404,8 @@ class Pieces(Case):
 class Pins(Case):
     """asyla #2395: a build that a host pins stays, from the theOrg pin list and from the repo files."""
 
-    def test_a_pin_older_than_the_newest_three_stays_by_tag_and_by_digest(self):
-        digests = self.builds("theorg", "app", 6)
+    def test_a_pin_over_7_days_old_stays_by_tag_and_by_digest(self):
+        digests = self.builds("theorg", "app", 6)                 # b1..b3: 13.5, 11 and 8.5 days old
         self.pin_list("gitea.asyla.org/theorg/app:b1")
         self.repo_file("d06/apps/app/compose.yml", f"    image: gitea.asyla.org/theorg/app@{digests[1]}\n")
         _, out, err = self.apply()
@@ -489,7 +495,7 @@ class Pins(Case):
         code, out, _ = self.run_script("plan")
         self.assertEqual(code, 0)
         planned = [line for line in out.splitlines() if line.startswith("[PLAN]")]
-        self.assertEqual(planned, [f"[PLAN] delete theorg/app:b3 (build {digests[2][7:19]})"])
+        self.assertEqual(planned, [f"[PLAN] delete theorg/app:b3 (build {digests[2][7:19]}, over 7 days old)"])
         self.assertIn("delete 1 of 7 tags", out)
 
 
