@@ -581,7 +581,7 @@ else bad "a socket volume that cannot be made starts no vector" "$OUT / $LOG"; f
 
 # R2. The compose service: no token variable or value, broker port or token role; the SPIFFE
 # settings; the image pinned by digest at 76fcb224 (d04 keeps a pinned image on gitea: since asyla
-# #2224 a pin by digest is kept by its nightly deploy- tag, and the rule's fixed commits are frozen);
+# #2395 its nightly prune-images keeps every build that master pins);
 # COMMS_ROOT its only variable; the root file and the agent's socket directory, read-only, its only
 # mounts (no TLS or key); the volume external; the project named communications (SPIRE's selector);
 # restart unless-stopped, 2587 on 10.0.0.65 only, 9116 on loopback only, 9117 never published.
@@ -758,8 +758,8 @@ if has "$OUT" "[INFO] mail-relay healthy"; then bad "verify: a failed probe prin
 else ok "verify: a failed probe prints no [INFO] for the relay"; fi
 
 # U2. vector's compose service by its SPIFFE identity (theOrg #1892): pinned by digest at theOrg
-# communications 4e83164e (d04 keeps a pin by digest by its nightly deploy- tag, asyla #2224; the
-# keep pattern's fixed commits are frozen, so the test does not look there), init, the gateway and OpenBao settings and no
+# communications 4e83164e (d04's nightly prune-images keeps every build that master pins, asyla #2395),
+# init, the gateway and OpenBao settings and no
 # password variable, COMMS_ROOT its only variable, the socket directory read-only; its name, label,
 # networks and health check as before. COMMS_VECTOR_TAG is gone.
 VECTOR_BLOCK="$(awk '/^  vector:$/{f=1;print;next} f && /^  [a-z]|^[a-z]/{f=0} f' "$APP_SRC/compose.yml" | grep -vE '^ *#')"

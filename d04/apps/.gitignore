@@ -14,7 +14,7 @@
 .env.bak*
 
 # The theOrg images that all hosts pin, written by d04's update_scripts.sh from its clone and read by
-# gitea.sh keep-pins and verify (gitea/README.md, "How a pinned image is kept").
+# gitea.sh prune-images (gitea/README.md, "How a pinned image is kept").
 /gitea/theorg-pins.txt
 # Every owner's literal pins in the whole repo, written the same way and read by gitea.sh prune-images
 # (gitea/README.md, "Image pruning").

@@ -1241,9 +1241,9 @@ A new version, from the workstation, with the service's values from the table:
 3. Put that reference in `compose.yml`, at the service (for a gateway, at all three).
 4. Nothing to do in Gitea: d04 keeps an image that master pins by digest
    ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)). Merge within a week of the image's
-   publish: Gitea deletes an image that no pin names once it is 7 days old.
+   publish: d04 deletes an image that no pin names once it is 7 days old.
 5. Merge, install the scripts and deploy, in one sitting ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy)).
-6. Nothing to clean up: d04 removes the old image's `deploy-` tag by itself, at the earliest after 30 days.
+6. Nothing to clean up: once no pin names the old image, d04 deletes it by itself when it is over 7 days old.
 
 By hand on d06, `pull` and `update` fetch the pinned digest again and never a newer one. They fail when the registry has lost it.
 After a new pin, use the deploy and not `up` by hand: once the image is on d06, `up` starts it, also when d05 does not list it. Then it gets no identity.
