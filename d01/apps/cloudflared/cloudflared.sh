@@ -3,9 +3,15 @@
 # Usage: cloudflared.sh [switch ...] e.g. backup|up|down|restart|logs|refresh|update
 # Switches can be combined (e.g. down backup up). Run from anywhere.
 #
-# Secrets/local state live in DATA_DIR (/mnt/docker/cloudflared), NOT in ~/scripts/.
-# On up/restart, the script auto-migrates any secrets found in the script dir to DATA_DIR,
-# and auto-generates config.yml if credentials.json is present but config.yml is not.
+# No secret on disk (asyla #2407): up, restart and refresh take the tunnel token from
+# D01_TUNNEL_TOKEN in this process's environment, which the workstation's build_host.py sends over
+# SSH stdin ([[app]] start_env in d01/host.toml; OpenBao, through the credentials capability):
+#   cd ~/local/asyla && python3 core/tools/credentials.py exec D01_TUNNEL_TOKEN -- \
+#     python3 projects/asyla-hosts/scripts/build_host.py d01 build --only apps --app cloudflared --apply
+# They refuse without it before anything is stopped, so an unattended start (host-maintenance)
+# never recreates the tunnel tokenless; a running container keeps its token across reboots
+# (unless-stopped). DATA_DIR/.env is no longer read (until 2026-12-20 it held the token).
+# Legacy config-file mode (credentials.json + config.yml in DATA_DIR) needs no token.
 # Backups: daily-friendly rsync snapshots with hardlinks, under ${DOCKER_D1}/cloudflared-d01/<stamp>/.
 
 set -euo pipefail
@@ -28,6 +34,13 @@ export DATA_DIR
 BACKUP_DIR="${DOCKER_D1}/cloudflared-d01/mirror"
 
 COMPOSE_FILE="docker-compose.yml"
+
+# The token under the name compose and cloudflared read; the start_env name is dropped at once.
+if [ -n "${D01_TUNNEL_TOKEN:-}" ]; then
+  TUNNEL_TOKEN="$D01_TUNNEL_TOKEN"
+  export TUNNEL_TOKEN
+fi
+unset D01_TUNNEL_TOKEN
 
 # ---------------------------------------------------------------------------
 # Migrate any secrets that are still in the script dir to DATA_DIR
@@ -58,8 +71,35 @@ ensure_config() {
   fi
 }
 
+config_mode() {
+  [ -f "$DATA_DIR/config.yml" ] && [ -f "$DATA_DIR/credentials.json" ]
+}
+
+# Before any start command, ahead of `down`: token mode needs TUNNEL_TOKEN from the environment.
+require_tunnel_token() {
+  config_mode && return 0
+  case "${TUNNEL_TOKEN:-}" in
+    "")
+      echo "[ERROR] TUNNEL_TOKEN is not in the environment: start d01's cloudflared from the workstation" \
+        "(build_host.py d01 build --only apps --app cloudflared --apply, under the credentials capability" \
+        "with D01_TUNNEL_TOKEN); nothing was stopped" >&2
+      exit 1 ;;
+    *[[:space:]]*)
+      echo "[ERROR] TUNNEL_TOKEN holds whitespace; nothing was stopped" >&2
+      exit 1 ;;
+  esac
+}
+
+# A secret line left in DATA_DIR/.env is not read, but it should not be there (asyla #2407).
+warn_secret_lines() {
+  [ -f "$DATA_DIR/.env" ] || return 0
+  if grep -qE '^[[:space:]]*(export[[:space:]]+)?(TUNNEL_TOKEN|CLOUDFLARE_API_TOKEN)=' "$DATA_DIR/.env"; then
+    echo "[WARN] $DATA_DIR/.env still holds a TUNNEL_TOKEN or CLOUDFLARE_API_TOKEN line; it is not read: remove it" >&2
+  fi
+}
+
 compose_mode() {
-  if [ -f "$DATA_DIR/config.yml" ] && [ -f "$DATA_DIR/credentials.json" ]; then
+  if config_mode; then
     echo "-f docker-compose.config.yml"
   fi
 }
@@ -75,15 +115,14 @@ ensure_networks() {
 run_compose() {
   local extra
   extra="$(compose_mode)"
-  local env_args=""
-  [ -f "$DATA_DIR/.env" ] && env_args="--env-file $DATA_DIR/.env"
+  # No --env-file: the token is in the environment only (header).
   # shellcheck disable=SC2086
-  docker compose -f "$COMPOSE_FILE" $extra $env_args "$@"
+  docker compose -f "$COMPOSE_FILE" $extra "$@"
 }
 
 do_backup() {
-  # cloudflared state is tiny: .env, credentials.json, config.yml — back up
-  # the whole DATA_DIR. Nothing churny to exclude.
+  # cloudflared state is tiny (token mode: none; legacy config mode: credentials.json,
+  # config.yml): back up the whole DATA_DIR. Nothing churny to exclude.
   do_rsync_mirror_backup "$DATA_DIR" "$BACKUP_DIR"
 }
 
@@ -94,14 +133,14 @@ do_update() {
 
 prepare() {
   migrate_secrets
-  [ -f "$DATA_DIR/.env" ] && . "$DATA_DIR/.env" || true
+  warn_secret_lines
   ensure_config
   ensure_networks
   local mode
-  if [ -f "$DATA_DIR/config.yml" ] && [ -f "$DATA_DIR/credentials.json" ]; then
+  if config_mode; then
     mode="config-file ($DATA_DIR/config.yml)"
   else
-    mode="token (TUNNEL_TOKEN from $DATA_DIR/.env)"
+    mode="token (TUNNEL_TOKEN from the environment: build_host.py start_env D01_TUNNEL_TOKEN)"
   fi
   echo "[INFO] Mode: $mode"
 }
@@ -114,6 +153,7 @@ run_cmd() {
     restore) do_rsync_mirror_restore "$BACKUP_DIR" "$DATA_DIR" ;;
     update)  do_update ;;
     up)
+      require_tunnel_token
       prepare
       run_compose up -d
       ;;
@@ -121,11 +161,13 @@ run_cmd() {
       run_compose down
       ;;
     restart)
+      require_tunnel_token
       run_compose down
       prepare
       run_compose up -d
       ;;
     refresh)
+      require_tunnel_token
       prepare
       run_compose pull
       run_compose up -d
@@ -152,7 +194,8 @@ if [ $# -eq 0 ]; then
   echo "  restart  - Down then up" >&2
   echo "  logs     - Follow logs (optionally for one service)" >&2
   echo "" >&2
-  echo "  DATA_DIR: $DATA_DIR  (secrets: .env, credentials.json, config.yml)" >&2
+  echo "  up, restart, refresh need D01_TUNNEL_TOKEN in the environment (build_host.py start_env)" >&2
+  echo "  DATA_DIR: $DATA_DIR  (token mode: no file; legacy config mode: credentials.json, config.yml)" >&2
   exit 1
 fi
 

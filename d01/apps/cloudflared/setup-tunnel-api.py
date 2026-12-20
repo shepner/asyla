@@ -3,15 +3,17 @@
 Full tunnel automation via Cloudflare API.
 Creates or reuses a tunnel, pushes ingress from apps.yml, syncs DNS CNAMEs,
 and creates/updates a Cloudflare Access application for hostnames with access: true.
-Run on d01: credentials come from /mnt/docker/cloudflared/.env, the only copy (no workstation copy).
+Legacy: the live tunnel is managed with external-access scripts/public-hostname.py, which changes
+one name; this script replaces the whole ingress and Access app settings.
+Credentials come from the environment: no file on d01 holds them (asyla #2407). The Cloudflare API
+key is D01_CF_API_TOKEN (credentials capability); the tunnel token D01_TUNNEL_TOKEN (OpenBao).
 
 Ref: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel-api/
 
 Usage:
-  ~/scripts/d01/apps/cloudflared/setup-tunnel-api.py
-      (reads DATA_DIR/.env, DATA_DIR = $DATA_DIR or $DOCKER_DL/cloudflared or /mnt/docker/cloudflared;
-       falls back to .env in the script dir; apps.yml from the script dir)
-  Or set: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZONE_ID, CLOUDFLARE_API_TOKEN
+  CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_ZONE_ID=... CLOUDFLARE_API_TOKEN=... ./setup-tunnel-api.py
+      (apps.yml from the script dir; a DATA_DIR/.env or script-dir .env, if one exists, is still
+       loaded for unset names, but none should hold a secret)
   Optional: TUNNEL_ID (reuse existing), TUNNEL_NAME (default: d01),
             CLOUDFLARE_ACCESS_APP_NAME (default: d01 media)
 
@@ -283,12 +285,13 @@ def main() -> None:
 
     print()
     if os.environ.get("TUNNEL_TOKEN", "").strip() == tunnel_token:
-        print(f"TUNNEL_TOKEN in {ENV_FILE} is current.")
+        print("TUNNEL_TOKEN in the environment is current.")
         return
-    print(f"Set this in {DATA_DIR / '.env'} on the tunnel host (mode 600):")
+    print("Store this in OpenBao as D01_TUNNEL_TOKEN, never in a file (asyla #2407):")
     print(f"TUNNEL_TOKEN={tunnel_token}")
     print()
-    print("Then restart the tunnel: ~/scripts/d01/apps/cloudflared/cloudflared.sh restart")
+    print("Then redeploy from the workstation: build_host.py d01 build --only apps --app cloudflared --apply"
+          " under credentials.py exec D01_TUNNEL_TOKEN (README)")
 
 
 if __name__ == "__main__":

@@ -43,11 +43,6 @@ path = "/mnt/docker/breeding-program/app.env"
 owner = "docker:asyla"
 mode = "600"
 [[secret]]
-var = "D01_CLOUDFLARED_ENV"
-path = "/mnt/docker/cloudflared/.env"
-owner = "docker:asyla"
-mode = "600"
-[[secret]]
 var = "D01_INTERNAL_PROXY_ENV"
 path = "/mnt/docker/internal-proxy/.env"
 owner = "docker:asyla"
@@ -74,8 +69,17 @@ verify = ["verify"]
 [[app]]
 name = "gym"              # gym.asyla.org, LAN and WARP only (asyla #1728); its server and settings come back with the mirror
 verify = ["verify"]
+# d01's own tunnel (token mode, container cloudflared-d01). No file on d01 holds its token (asyla
+# #2407; until 2026-12-20 the [[secret]] D01_CLOUDFLARED_ENV installed /mnt/docker/cloudflared/.env
+# with it and the Cloudflare API key): its start gets D01_TUNNEL_TOKEN from OpenBao over SSH stdin
+# and cloudflared.sh refuses up, restart and refresh without it. A replica gets no start_env, so a
+# d01 replica must leave cloudflared out ([replica] apps): it would be a second connector of d01's
+# live tunnel. Redeploy by hand:
+#   cd ~/local/asyla && python3 core/tools/credentials.py exec D01_TUNNEL_TOKEN -- \
+#     python3 projects/asyla-hosts/scripts/build_host.py d01 build --only apps --app cloudflared --apply
 [[app]]
-name = "cloudflared"       # d01's own tunnel (token mode, container cloudflared-d01), as it runs live
+name = "cloudflared"
+start_env = ["D01_TUNNEL_TOKEN"]
 
 # Deployed onto this host by other repos, from the workstation.
 [[external]]

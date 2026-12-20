@@ -3,7 +3,8 @@
 #
 # Setup:
 # 1. Create tunnel in Cloudflare Zero Trust dashboard, get TUNNEL_TOKEN
-# 2. Set TUNNEL_TOKEN in /mnt/docker/cloudflared/.env on d01 (mode 600; copy from .env.example)
+# 2. Store it in OpenBao as D01_TUNNEL_TOKEN (asyla hub data/components.toml); cloudflared.sh takes
+#    it from its environment (build_host.py start_env, over SSH stdin), never a file (asyla #2407)
 # 3. Add app networks to the networks list below as apps are added
 # 4. Configure Public Hostnames in Cloudflare dashboard
 
@@ -12,10 +13,13 @@ services:
     image: cloudflare/cloudflared:latest
     container_name: cloudflared-d01
     restart: unless-stopped
-    # Token mode (from setup-tunnel-api.py or dashboard): config is remote
-    command: ["tunnel", "run", "--token", "${TUNNEL_TOKEN}"]
+    # Token mode: config is remote. cloudflared reads the token from TUNNEL_TOKEN (`tunnel run
+    # --help`: "--token ... [$TUNNEL_TOKEN]"), so it is not in the process's arguments (ps, docker
+    # inspect's Args), as external-access's d05 and d06.
+    command: ["tunnel", "run"]
     environment:
-      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+      # From cloudflared.sh's environment only (build_host.py start_env); empty for down and pull.
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN:-}
       # Metrics and /ready on loopback only; `cloudflared tunnel ready` (the healthcheck) reads the
       # same variable: exit 0 at the live address, 1 at a dead port (d01, cloudflared 2026.10.1,
       # 2026-10-20). /ready is 200 only while the tunnel has a connection to Cloudflare.
