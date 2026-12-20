@@ -276,10 +276,11 @@ GITEA_PINS_FILE="${GITEA_PINS_FILE:-$SCRIPT_DIR/theorg-pins.txt}"
 # Image pruning (README, "Image pruning"): prune_images.py keeps latest and the newest 3 builds of every
 # owner's images and deletes the rest. asyla #2393: on since the operator's "go live tonight" of
 # 2026-12-20; 0 turns the prune-images switch into a no-op. prune-images-plan always runs: it only reads.
-# asyla #2395: it keeps every build a host pins, from GITEA_PINS_FILE and from a scan of the repo files
-# installed under GITEA_PIN_SCAN_DIR (update_scripts.sh's TARGET_SCRIPTS); variables so tests can use fixtures.
+# asyla #2395: it keeps every build a host pins, from GITEA_PINS_FILE and from GITEA_REPO_PINS_FILE, every
+# owner's literal pins in the whole repo, which d04's update_scripts.sh writes with prune_images.py scan
+# from its clone; a variable so tests can use a fixture.
 GITEA_PRUNE_IMAGES=1
-GITEA_PIN_SCAN_DIR="${GITEA_PIN_SCAN_DIR:-$HOME/scripts}"
+GITEA_REPO_PINS_FILE="${GITEA_REPO_PINS_FILE:-$SCRIPT_DIR/repo-pins.txt}"
 
 # keep_pins <plan|apply|verify>. A pin is safe only if the rule that Gitea runs keeps it, so the
 # keeper gets that rule's pattern from the DB, not the one above: until that one is pasted into
@@ -1135,7 +1136,7 @@ run_cmd() {
       ;;
     # The same exits as keep-pins. While GITEA_PRUNE_IMAGES is 0, prune-images only says so (exit 0).
     prune-images-plan)
-      python3 "$SCRIPT_DIR/prune_images.py" plan --pins "$GITEA_PINS_FILE" --scan "$GITEA_PIN_SCAN_DIR" || exit 1
+      python3 "$SCRIPT_DIR/prune_images.py" plan --pins "$GITEA_PINS_FILE" --repo-pins "$GITEA_REPO_PINS_FILE" || exit 1
       ;;
     prune-images)
       if [ "$GITEA_PRUNE_IMAGES" != 1 ]; then
@@ -1143,7 +1144,7 @@ run_cmd() {
       else
         require_gitea_running
         require_serving_host "not deleting images: only the host that serves it prunes the registry" 3
-        python3 "$SCRIPT_DIR/prune_images.py" apply --pins "$GITEA_PINS_FILE" --scan "$GITEA_PIN_SCAN_DIR" || exit 1
+        python3 "$SCRIPT_DIR/prune_images.py" apply --pins "$GITEA_PINS_FILE" --repo-pins "$GITEA_REPO_PINS_FILE" || exit 1
       fi
       ;;
     # Exit on failure inside do_oidc. The secret is stdin's first line (scripts/app_switch.sh).
@@ -1195,7 +1196,7 @@ if [ $# -eq 0 ]; then
   echo "             refused with exit 3 unless Gitea runs here and $GITEA_SERVED_NAME resolves to this host" >&2
   echo "  prune-images-plan - what prune-images would delete (read-only)" >&2
   echo "  prune-images - for every owner's images keep latest, the newest 3 builds and every build pinned in" >&2
-  echo "             $GITEA_PINS_FILE or in $GITEA_PIN_SCAN_DIR's repo files, delete the other tags and" >&2
+  echo "             $GITEA_PINS_FILE or $GITEA_REPO_PINS_FILE, delete the other tags and" >&2
   echo "             the untagged pieces nothing uses; at most 40 s of deletions a run; does nothing while" >&2
   echo "             GITEA_PRUNE_IMAGES=0 in gitea.sh; else refused with exit 3 as keep-pins" >&2
   echo "  oidc-plan - what oidc-apply would change on the Keycloak login source '$OIDC_NAME' (read-only; client secret on stdin)" >&2

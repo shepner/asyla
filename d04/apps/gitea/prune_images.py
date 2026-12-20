@@ -5,17 +5,21 @@ For each image: keep `latest`, the newest 3 builds and every build a host pins, 
 delete the untagged pieces (sha256: versions) that no remaining version references. No keep pattern, no
 cleanup rule.
 
-  prune_images.py plan  --pins FILE --scan DIR   print what apply would delete; read-only, mints no token
-  prune_images.py apply --pins FILE --scan DIR   delete it, oldest build first, for at most PRUNE_BUDGET_S
-                                                 seconds (default 40)
+  prune_images.py plan  --pins FILE --repo-pins FILE   print what apply would delete; read-only, mints no token
+  prune_images.py apply --pins FILE --repo-pins FILE   delete it, oldest build first, for at most
+                                                       PRUNE_BUDGET_S seconds (default 40)
+  prune_images.py scan  --repo DIR                     print the repo pin list of the git clone DIR
 
 A build is a manifest digest: all tags that hold it are one build, as old as its oldest tag. The build
 that `latest` holds always stays, and so does every tag of a kept build. A pinned build stays whatever its
-age (asyla #2395). The pins come from two places: FILE, the theOrg pin list that d04's nightly scripts run
-writes (keep_pins.py list; only its lines are read, its age does not matter), and every literal
-gitea.asyla.org/<owner>/<name>:<tag> or @sha256:<digest> in the *.yml, *.yaml, *.sh, *.conf and *.env*
-files under DIR (tests/, lab/ and docs/ skipped). A missing or damaged FILE, or no DIR, stops the run
-before anything is read or deleted (exit 1). A pin the registry no longer has changes nothing: a [WARN].
+age (asyla #2395). The pins come from two lists that d04's nightly scripts run writes from its clone of the
+whole repo; only their lines are read, their age does not matter. --pins is the theOrg pin list
+(keep_pins.py list), which also resolves variables; --repo-pins is the repo pin list (scan): every literal
+gitea.asyla.org/<owner>/<name>:<tag> or @sha256:<digest>, of any owner, in the *.yml, *.yaml, *.sh, *.conf
+and *.env* files of the clone's HEAD commit (tests/, lab/ and docs/ skipped), read from git so that every
+host's files count, not only the checked-out ones. A missing or damaged list stops the run before anything
+is read or deleted (exit 1); scan refuses to print an empty list (exit 1). A pin the registry no longer has
+changes nothing: a [WARN].
 Each deletion briefly locks
 Gitea's sqlite, so apply starts no deletion once its time budget is used; the next run goes on from
 there. An untagged piece goes only when no remaining version references it ('container.manifest.reference')
@@ -67,6 +71,7 @@ TOKEN_RE = re.compile(r"[0-9a-f]{40}")
 PIN_RE = re.compile(r"(?<![\w.])gitea\.asyla\.org/([a-z0-9][a-z0-9_.-]*)/([a-z0-9]+(?:[._/-]+[a-z0-9]+)*)"
                     r"(?::([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?(?:@(sha256:[0-9a-f]{64}))?(?![\w.$@:{/-])")
 PINS_HEADER_RE = re.compile(r"# theOrg image pins: commit=[0-9a-f]{40} time=\S+ count=(\d+)(?: problems=\d+)?")
+REPO_PINS_HEADER_RE = re.compile(r"# repo image pins: commit=[0-9a-f]{40} time=\S+ count=(\d+)")
 SCAN_FILES = ("*.yml", "*.yaml", "*.sh", "*.conf", "*.env*")
 SCAN_SKIP = {"tests", "lab", "docs", ".git"}
 
@@ -155,55 +160,90 @@ def read_registry():
     return tags, pieces, refs
 
 
-def read_pin_list(path):
-    """{(owner, image, tag, digest): [where]} of the theOrg pin list. Raises PruneError if missing or damaged."""
+def read_pin_list(path, repo=False):
+    """{(owner, image, tag, digest): [where]} of the theOrg pin list, or (repo=True) of the repo pin list that
+    scan writes. Raises PruneError if missing or damaged."""
     try:
         with open(path, encoding="utf-8") as handle:
             lines = handle.read().split("\n")
     except (OSError, UnicodeDecodeError) as exc:
         raise PruneError(f"pin list {path}: {getattr(exc, 'strerror', None) or 'not text'}; nothing pruned") from None
-    header = PINS_HEADER_RE.fullmatch(lines[0])
+    header = (REPO_PINS_HEADER_RE if repo else PINS_HEADER_RE).fullmatch(lines[0])
     if not header or lines[-1] != "" or len(lines) - 2 != int(header.group(1)):
         raise PruneError(f"pin list {path} is damaged (header, count or end); nothing pruned")
     out = collections.defaultdict(list)
     for number, line in enumerate(lines[1:-1], 2):
         ref, _, files = line.partition("\t")
         found = PIN_RE.fullmatch(ref)
-        if not found or not files or found.group(1) != "theorg" or not found.group(3):
+        if (not found or not files or not (found.group(3) or found.group(4))
+                or not repo and (found.group(1) != "theorg" or not found.group(3))):
             raise PruneError(f"pin list {path} is damaged at line {number}; nothing pruned")
         owner, image, tag, digest = found.groups()
-        out[owner, image, tag.lower(), digest].append(f"{path} ({files})")
+        out[owner, image, tag.lower() if tag else None, digest].append(f"{path} ({files})")
     return out
 
 
-def scan_pins(folder):
-    """{(owner, image, tag, digest): [file]} of every literal pin in the repo files under folder."""
-    if not os.path.isdir(folder):
-        raise PruneError(f"no folder {folder} to scan for pins; nothing pruned")
-    out = collections.defaultdict(list)
-    for top, dirs, files in os.walk(folder):
-        dirs[:] = sorted(name for name in dirs if name not in SCAN_SKIP)
-        for name in sorted(files):
-            if not any(fnmatch.fnmatch(name, pattern) for pattern in SCAN_FILES):
-                continue
-            where = os.path.join(top, name)
-            try:
-                with open(where, encoding="utf-8", errors="replace") as handle:
-                    text = handle.read()
-            except OSError as exc:
-                raise PruneError(f"{where}: {exc.strerror}; not scanned for pins, so nothing pruned") from None
-            for found in PIN_RE.finditer(text):
-                owner, image, tag, digest = found.groups()
-                if tag or digest:
-                    key = (owner, image, tag.lower() if tag else None, digest)
-                    if where not in out[key]:
-                        out[key].append(where)
-    return out
+def git(repo, *args, give=b""):
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    try:
+        done = subprocess.run(["git", "-C", repo, *args], env=env, input=give, capture_output=True,
+                              timeout=CALL_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PruneError(f"git {args[0]} in {repo}: {type(exc).__name__}") from None
+    if done.returncode:
+        why = done.stderr.decode(errors="replace").strip()[:200]
+        raise PruneError(f"git {args[0]} in {repo} failed: {why or args[-1]}")
+    return done.stdout
 
 
-def read_pins(path, folder):
+def scan_repo(repo):
+    """(commit, {(owner, image, tag, digest): [file]}) of every literal pin in the repo files of the HEAD
+    commit of the git clone repo. Read from git, so a file that is not checked out counts too."""
+    commit = git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").decode().strip()
+    wanted = []
+    for entry in git(repo, "ls-tree", "-r", "-z", commit).decode(errors="replace").split("\0"):
+        about, _, name = entry.partition("\t")
+        parts = name.split("/")
+        if (" blob " in about and not SCAN_SKIP & set(parts[:-1])
+                and any(fnmatch.fnmatch(parts[-1], pattern) for pattern in SCAN_FILES)):
+            wanted.append((name, about.split()[2]))
+    data = git(repo, "cat-file", "--batch", give="".join(f"{sha}\n" for _, sha in wanted).encode())
+    out, pos = collections.defaultdict(list), 0
+    for name, sha in wanted:
+        end = data.find(b"\n", pos)
+        head = data[pos:end].decode(errors="replace").split() if end >= 0 else []
+        if len(head) != 3 or head[:2] != [sha, "blob"] or not head[2].isdigit():
+            raise PruneError(f"git cat-file in {repo}: no content for {name}")
+        body = data[end + 1:end + 1 + int(head[2])]
+        pos = end + 2 + int(head[2])
+        for found in PIN_RE.finditer(body.decode(errors="replace")):
+            owner, image, tag, digest = found.groups()
+            if tag or digest:
+                key = (owner, image, tag.lower() if tag else None, digest)
+                if name not in out[key]:
+                    out[key].append(name)
+    return commit, out
+
+
+def pin_ref(owner, image, tag, digest):
+    return f"gitea.asyla.org/{owner}/{image}" + (f":{tag}" if tag else "") + (f"@{digest}" if digest else "")
+
+
+def cmd_scan(repo):
+    commit, pins = scan_repo(repo)
+    if not pins:
+        error(f"no image is pinned in {repo} at {commit}; refusing to write an empty list")
+        return 1
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    lines = [f"# repo image pins: commit={commit} time={now} count={len(pins)}"]
+    lines += [f"{pin_ref(*key)}\t{','.join(pins[key])}" for key in sorted(pins, key=lambda key: pin_ref(*key))]
+    sys.stdout.write("\n".join(lines) + "\n")
+    return 0
+
+
+def read_pins(path, repo_path):
     pins = read_pin_list(path)
-    for key, where in scan_pins(folder).items():
+    for key, where in read_pin_list(repo_path, repo=True).items():
         pins[key] += where
     return pins
 
@@ -411,7 +451,7 @@ class Gitea:
 
 def kept_pins(pins, tags, pieces):
     pinned = pinned_builds(pins, tags, pieces)
-    info(f"Pins: {len(pins)} references (pin list and scan), {len(pinned)} builds in the registry; those stay")
+    info(f"Pins: {len(pins)} references (the two pin lists), {len(pinned)} builds in the registry; those stay")
     return pinned
 
 
@@ -482,12 +522,19 @@ def cmd_apply(pins):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("command", choices=("plan", "apply"))
-    parser.add_argument("--pins", required=True, help="the theOrg pin list (gitea.sh's GITEA_PINS_FILE)")
-    parser.add_argument("--scan", required=True, help="the folder whose repo files are scanned for pins")
+    parser.add_argument("command", choices=("plan", "apply", "scan"))
+    parser.add_argument("--pins", help="plan, apply: the theOrg pin list (gitea.sh's GITEA_PINS_FILE)")
+    parser.add_argument("--repo-pins", help="plan, apply: the repo pin list (gitea.sh's GITEA_REPO_PINS_FILE)")
+    parser.add_argument("--repo", help="scan: the git clone whose HEAD commit is scanned")
     args = parser.parse_args(argv)
+    if args.command == "scan" and not args.repo:
+        parser.error("scan needs --repo DIR")
+    if args.command != "scan" and not (args.pins and args.repo_pins):
+        parser.error(f"{args.command} needs --pins FILE and --repo-pins FILE")
     try:
-        pins = read_pins(args.pins, args.scan)
+        if args.command == "scan":
+            return cmd_scan(args.repo)
+        pins = read_pins(args.pins, args.repo_pins)
         return cmd_plan(pins) if args.command == "plan" else cmd_apply(pins)
     except PruneError as exc:
         error(str(exc))
