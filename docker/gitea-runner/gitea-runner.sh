@@ -9,7 +9,7 @@
 #             stores it. Does nothing if already registered.
 #   up | down | restart | refresh | update | backup | status | logs
 #   config    Print the config.yaml install would write (read-only).
-#   Where jobs go (docker daemon, checkouts, cache): an optional jobs.conf, see render_config.
+#   Where jobs go (docker daemon, checkouts, cache, TMPDIR): an optional jobs.conf, see JOBS_CONF.
 #
 # Labels: RUNNER_LABELS below (hub ADR-010, ADR-011), all host mode. Changing them needs only
 # install + restart: the daemon takes labels from config.yaml, not from .runner.
@@ -66,11 +66,14 @@ is_registered() {
 #   JOBS_DOCKER_HOST     unix:///PATH  DOCKER_HOST for every job, instead of the host's daemon
 #   JOBS_WORKDIR_PARENT  /PATH         job checkouts, instead of ~docker/.cache/act
 #   JOBS_CACHE_DIR       /PATH         the action cache, instead of ~docker/.cache/actcache
+#   JOBS_TMPDIR          /PATH         TMPDIR for every job, instead of /tmp (d02: a folder its CI
+#                                      daemon also mounts, so a job's mktemp file can be bind-mounted)
 # A key that is set must be valid, or install refuses. Without the file, the runner's defaults.
 JOBS_CONF="$SCRIPT_DIR/../../$RUNNER_NAME/apps/gitea-runner/jobs.conf"
 JOBS_DOCKER_HOST=""
 JOBS_WORKDIR_PARENT=""
 JOBS_CACHE_DIR=""
+JOBS_TMPDIR=""
 if [ -f "$JOBS_CONF" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue ;; esac
@@ -80,7 +83,7 @@ if [ -f "$JOBS_CONF" ]; then
       JOBS_DOCKER_HOST)
         [[ "$val" =~ ^unix:///[A-Za-z0-9/._-]+$ ]] || { echo "[ERROR] $JOBS_CONF: $key must be unix:///PATH" >&2; exit 1; }
         JOBS_DOCKER_HOST="$val" ;;
-      JOBS_WORKDIR_PARENT|JOBS_CACHE_DIR)
+      JOBS_WORKDIR_PARENT|JOBS_CACHE_DIR|JOBS_TMPDIR)
         [[ "$val" =~ ^/[A-Za-z0-9/._-]+$ ]] || { echo "[ERROR] $JOBS_CONF: $key must be an absolute path" >&2; exit 1; }
         printf -v "$key" '%s' "$val" ;;
       *) echo "[ERROR] $JOBS_CONF: unknown key '$key'" >&2; exit 1 ;;
@@ -94,9 +97,10 @@ render_config() {
   echo "  labels:"
   local l
   for l in "${RUNNER_LABELS[@]}"; do echo "    - \"$l:host\""; done
-  if [ -n "$JOBS_DOCKER_HOST" ]; then
+  if [ -n "$JOBS_DOCKER_HOST" ] || [ -n "$JOBS_TMPDIR" ]; then
     echo "  envs:"
-    echo "    DOCKER_HOST: \"$JOBS_DOCKER_HOST\""
+    [ -z "$JOBS_DOCKER_HOST" ] || echo "    DOCKER_HOST: \"$JOBS_DOCKER_HOST\""
+    [ -z "$JOBS_TMPDIR" ] || echo "    TMPDIR: \"$JOBS_TMPDIR\""
   fi
   if [ -n "$JOBS_CACHE_DIR" ]; then
     echo "cache:"
@@ -203,7 +207,7 @@ do_status() {
   echo "node:       $(node --version 2>/dev/null || echo absent)"
   echo "registered: $(is_registered && echo yes || echo no)"
   echo "labels:     $(labels_csv)"
-  echo "jobs:       docker ${JOBS_DOCKER_HOST:-host daemon}; workdir ${JOBS_WORKDIR_PARENT:-default}; cache ${JOBS_CACHE_DIR:-default}"
+  echo "jobs:       docker ${JOBS_DOCKER_HOST:-host daemon}; workdir ${JOBS_WORKDIR_PARENT:-default}; cache ${JOBS_CACHE_DIR:-default}; tmp ${JOBS_TMPDIR:-default}"
   echo "service:    $(systemctl is-active "$UNIT" 2>/dev/null || true) ($(systemctl is-enabled "$UNIT" 2>/dev/null || echo not-installed))"
 }
 

@@ -9,8 +9,9 @@ dont use the root partition".
 
 - **Not the root partition.** The daemon's whole store (images, build cache, containers, volumes) is
   `/mnt/docker/ci-docker/data`; the runner's job checkouts are `/mnt/docker/ci-docker/work` and its
-  action cache `/mnt/docker/ci-docker/actcache` (`../gitea-runner/jobs.conf`). `up` and `verify`
-  refuse if `/mnt/docker/ci-docker` is on `/`. On `/` there are only the two pinned images of this app
+  action cache `/mnt/docker/ci-docker/actcache`, and their `TMPDIR` is `/mnt/docker/ci-docker/tmp`
+  (`../gitea-runner/jobs.conf`). `up` and `verify` refuse if `/mnt/docker/ci-docker` is on `/`. On
+  `/` there are only the two pinned images of this app
   in the host's daemon. The socket is `/mnt/docker/ci-docker/run/docker.sock` (not `/run`, so it
   comes back after a reboot with the daemon).
 - **Plex first.** The host's daemon is not changed or restarted: Plex keeps running as it was. This
@@ -26,6 +27,13 @@ Every job on d02's runner gets `DOCKER_HOST=unix:///mnt/docker/ci-docker/run/doc
 down, jobs fail; they never fall back to the host's daemon. A workflow that must reach the host's
 daemon on d02 does not belong on d02's runner.
 
+Paths a job hands to `docker run -v` must exist inside this daemon's container, so the two folders a
+job writes to are mounted at the same path inside and out: `work/` (checkouts) and `tmp/` (every job
+gets `TMPDIR=/mnt/docker/ci-docker/tmp`). Before `tmp/`, a job's `mktemp` landed in d02's `/tmp`,
+which this daemon cannot see: `docker run -v /tmp/tmp.X/file:/p` gave the container an empty
+directory at `/p` (asyla #2372). A path anywhere else on d02 still does not work. Nothing sweeps
+`tmp/` yet: a job killed before its own cleanup leaves its files there (on `/mnt/docker`, not `/`).
+
 The socket has the host's `docker` group, and the daemon is privileged: a job here is root on d02 in
 effect, as it already was with the host's daemon (`docker/gitea-runner/README.md`, Safety). No TCP
 listener and no published port.
@@ -34,7 +42,7 @@ listener and no published port.
 
 ```bash
 ~/scripts/d02/apps/ci-docker/ci-docker.sh up       # start (creates /mnt/docker/ci-docker)
-~/scripts/d02/apps/ci-docker/ci-docker.sh verify   # store, limits, no TCP, gc, a job container runs
+~/scripts/d02/apps/ci-docker/ci-docker.sh verify   # store, limits, no TCP, gc, a job container runs, a tmp/ file mounts
 ~/scripts/d02/apps/ci-docker/ci-docker.sh status   # containers, the daemon's disk use, free space
 ~/scripts/d02/apps/ci-docker/ci-docker.sh prune    # one gc pass now
 ~/scripts/d02/apps/ci-docker/ci-docker.sh down

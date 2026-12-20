@@ -1,6 +1,6 @@
 #!/bin/bash
 # Offline test of jobs.conf in docker/gitea-runner/gitea-runner.sh: without the file the rendered
-# config.yaml is as before; with it, jobs get DOCKER_HOST, a workdir and a cache dir; a bad or
+# config.yaml is as before; with it, jobs get DOCKER_HOST, TMPDIR, a workdir and a cache dir; a bad or
 # unknown key is refused. Also renders the repo's own d02 file. Runs `gitea-runner.sh config`
 # (read-only) from a temp copy of the tree, with a stub `hostname`. Nothing is installed.
 #
@@ -55,10 +55,24 @@ check "d02: capacity kept" '[ "$(yaml_get "$T/d02.yaml" runner.capacity)" = 10 ]
 check "d02: jobs use ci-docker" '[ "$(yaml_get "$T/d02.yaml" runner.envs.DOCKER_HOST)" = unix:///mnt/docker/ci-docker/run/docker.sock ]'
 check "d02: workdir on /mnt/docker" '[ "$(yaml_get "$T/d02.yaml" host.workdir_parent)" = /mnt/docker/ci-docker/work ]'
 check "d02: cache on /mnt/docker" '[ "$(yaml_get "$T/d02.yaml" cache.dir)" = /mnt/docker/ci-docker/actcache ]'
+check "d02: jobs' TMPDIR on /mnt/docker" '[ "$(yaml_get "$T/d02.yaml" runner.envs.TMPDIR)" = /mnt/docker/ci-docker/tmp ]'
+
+# JOBS_TMPDIR alone still renders runner.envs; without it there is no TMPDIR key and the rest of the
+# config is the same as with it, but for that one line.
+render d02 "JOBS_TMPDIR=/mnt/t" > "$T/tmp_only.yaml"
+check "TMPDIR alone: under runner.envs" '[ "$(yaml_get "$T/tmp_only.yaml" runner.envs.TMPDIR)" = /mnt/t ]'
+check "TMPDIR alone: no DOCKER_HOST" '[ -z "$(yaml_get "$T/tmp_only.yaml" runner.envs.DOCKER_HOST)" ]'
+check "TMPDIR alone: labels kept" '[ "$(yaml_get "$T/tmp_only.yaml" runner.labels)" = "$want_labels" ]'
+render d02 "$(grep -v '^JOBS_TMPDIR=' "$REPO/d02/apps/gitea-runner/jobs.conf")" > "$T/d02_notmp.yaml"
+check "no JOBS_TMPDIR: no TMPDIR key" '! grep -q TMPDIR "$T/d02_notmp.yaml"'
+check "no JOBS_TMPDIR: the rest unchanged" '[ "$(grep -v "^    TMPDIR: " "$T/d02.yaml")" = "$(cat "$T/d02_notmp.yaml")" ]'
+check "no JOBS_TMPDIR: DOCKER_HOST still set" '[ "$(yaml_get "$T/d02_notmp.yaml" runner.envs.DOCKER_HOST)" = unix:///mnt/docker/ci-docker/run/docker.sock ]'
 
 check "a tcp DOCKER_HOST is refused" '[ "$(render d02 "JOBS_DOCKER_HOST=tcp://10.0.0.1:2375")" = REFUSED ]'
 check "a relative workdir is refused" '[ "$(render d02 "JOBS_WORKDIR_PARENT=work")" = REFUSED ]'
 check "a value with a space is refused" '[ "$(render d02 "JOBS_CACHE_DIR=/mnt/a b")" = REFUSED ]'
+check "a relative TMPDIR is refused" '[ "$(render d02 "JOBS_TMPDIR=tmp")" = REFUSED ]'
+check "a TMPDIR with a bad character is refused" '[ "$(render d02 "JOBS_TMPDIR=/mnt/t\$x")" = REFUSED ]'
 check "an unknown key is refused" '[ "$(render d02 "DOCKER_HOST=unix:///x")" = REFUSED ]'
 check "comments and blank lines are skipped" '[ "$(render d02 $'"'"'# c\n\nJOBS_WORKDIR_PARENT=/w'"'"' | tail -2 | head -1)" = "host:" ]'
 

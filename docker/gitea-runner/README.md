@@ -16,6 +16,7 @@ The files live here once. Each host's `apps/gitea-runner/gitea-runner.sh` is a s
 | Data | `/var/lib/gitea-runner`: `.runner` (the runner's credential, 0600) and `config.yaml` (rendered by `install` with this host's labels) |
 | Job workspaces | `~docker/.cache/act` (runner default), or `JOBS_WORKDIR_PARENT` in the host's `jobs.conf` |
 | Jobs' docker | the host's daemon, or `JOBS_DOCKER_HOST` in the host's `jobs.conf` (d02: its `ci-docker` daemon) |
+| Jobs' temp files | `/tmp`, or `JOBS_TMPDIR` in the host's `jobs.conf` (d02: `/mnt/docker/ci-docker/tmp`) |
 
 ## What a job gets
 
@@ -34,9 +35,13 @@ cgroup, e.g. `sudo systemd-run --unit=<name> <command>`, and report back another
 A host may have `apps/gitea-runner/jobs.conf` beside its symlink: `KEY=value` lines, read (never
 sourced) by `install`, which renders them into `config.yaml`. `JOBS_DOCKER_HOST` (a `unix:///` socket)
 becomes every job's `DOCKER_HOST`; `JOBS_WORKDIR_PARENT` and `JOBS_CACHE_DIR` (absolute paths) move job
-checkouts and the action cache. Any other key, or a bad value, makes `install` refuse.
-`gitea-runner.sh config` prints what `install` would write. d02 has one: its jobs use
-`d02/apps/ci-docker` and stay off the root disk. Test: `scripts/tests/test_gitea_runner_jobs_conf.sh`.
+checkouts and the action cache. `JOBS_TMPDIR` (an absolute path) becomes every job's `TMPDIR`: with
+a separate daemon, a job's temp files must be in a folder that daemon also mounts (at the same path),
+or `docker run -v "$(mktemp)":...` gives the container an empty directory; it also keeps them off
+`/`. Nothing sweeps that folder: a job killed before its own cleanup leaves files there. Any other
+key, or a bad value, makes `install` refuse. `gitea-runner.sh config` prints what `install` would
+write. d02 has one: its jobs use `d02/apps/ci-docker` and stay off the root disk. Test:
+`scripts/tests/test_gitea_runner_jobs_conf.sh`.
 
 ## Safety
 

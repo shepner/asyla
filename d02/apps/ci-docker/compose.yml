@@ -35,6 +35,8 @@ services:
       - ${DOCKER_DL:-/mnt/docker}/ci-docker/data:/var/lib/docker
       # The same path inside and out: a job's `docker run -v <checkout>:...` names a host path.
       - ${DOCKER_DL:-/mnt/docker}/ci-docker/work:${DOCKER_DL:-/mnt/docker}/ci-docker/work
+      # Jobs' TMPDIR (../gitea-runner/jobs.conf), the same way: `docker run -v "$(mktemp)":...` works.
+      - ${DOCKER_DL:-/mnt/docker}/ci-docker/tmp:${DOCKER_DL:-/mnt/docker}/ci-docker/tmp
       - ${DOCKER_DL:-/mnt/docker}/ci-docker/run:/mnt/docker/ci-docker/run
 
   # Removes what the jobs leave behind (gc.sh), every 6 hours.
