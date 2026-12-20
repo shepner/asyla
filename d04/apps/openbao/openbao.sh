@@ -1,0 +1,1 @@
+../../../docker/openbao/openbao.sh

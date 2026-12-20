@@ -1,0 +1,29 @@
+# Rendered by docker/openbao/openbao.sh into /mnt/docker/openbao/config/openbao.hcl. No secret here:
+# the seal key and the TLS key are files under /openbao/seal (the host's /etc/asyla/openbao).
+
+storage "raft" {
+  path    = "/openbao/data"
+  node_id = "@NODE_ID@"
+@RETRY_JOIN@}
+
+seal "static" {
+  current_key_id = "@SEAL_KEY_ID@"
+  current_key    = "file:///openbao/seal/seal.key"
+}
+
+listener "tcp" {
+  address         = "0.0.0.0:8200"
+  cluster_address = "0.0.0.0:8201"
+  tls_cert_file   = "/openbao/seal/tls/cert.pem"
+  tls_key_file    = "/openbao/seal/tls/key.pem"
+}
+
+# As production (theOrg secrets-vault scripts/entrypoint.sh).
+telemetry {
+  prometheus_retention_time = "30s"
+  disable_hostname         = true
+}
+
+ui           = true
+api_addr     = "https://@ADDR@:8200"
+cluster_addr = "https://@ADDR@:8201"

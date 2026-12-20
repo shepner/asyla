@@ -1,0 +1,28 @@
+# One OpenBao raft node (docker/openbao/openbao.sh up; never `docker compose up` by hand: the script
+# checks the cutover flag, the seal key and the certificates, renders the config and sets
+# OPENBAO_ADDR, this host's LAN address from nodes.conf).
+name: openbao
+services:
+  openbao:
+    # The official image, pinned (asyla hub decisions/secrets-in-openbao.md, "Seal: the static seal").
+    image: openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+    container_name: openbao
+    restart: unless-stopped
+    # Neither the image's docker-entrypoint.sh (it chowns and adds its own -config) nor theOrg's
+    # entrypoint.sh (it initialises an empty vault): the server, with the rendered config only.
+    entrypoint: ["bao"]
+    command: ["server", "-config=/openbao/config/openbao.hcl"]
+    # A dedicated uid: the image's uid 100 is dhcpcd on the Debian hosts. No cap_add (2.7 has no mlock).
+    user: "62100:62100"
+    ports:
+      # The host's LAN address only: the API, and raft's cluster port.
+      - "${OPENBAO_ADDR:?}:8200:8200"
+      - "${OPENBAO_ADDR:?}:8201:8201"
+    volumes:
+      # Rendered by openbao.sh: openbao.hcl and peers/<node>.pem (no secret).
+      - /mnt/docker/openbao/config:/openbao/config:ro
+      # Raft's data.
+      - /mnt/docker/openbao/data:/openbao/data
+      # The seal key (seal.key, a [[secret]] of the host spec) and tls/ (key.pem, cert.pem), both
+      # outside /mnt/docker, so the NAS mirror never holds them.
+      - /etc/asyla/openbao:/openbao/seal:ro
