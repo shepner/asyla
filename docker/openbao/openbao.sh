@@ -312,7 +312,7 @@ do_up() {
   why="$(certs_problem)"
   [ -z "$why" ] || refuse "$why"
   if [ -e "$MIGRATED" ] && ! [ -e "$SEAL_MIGRATED" ]; then
-    refuse "data/ holds the migrated Shamir-sealed data and its seal migration is not done (up-shamir, then seal-migrate)"
+    refuse "data/ holds the migrated Shamir-sealed data and its seal migration is not done (up-shamir, then seal-restart, the migrate unseal and seal-confirm; or seal-migrate)"
   fi
   render_config
   sudo install -d -o "$RUN_UID" -g "$RUN_UID" -m 700 "$DATA_DIR"

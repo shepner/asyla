@@ -491,7 +491,9 @@ for st in PENDING SHAMIR_OPEN DOWN; do
     && ok "seal-confirm on $st: FAIL with the observed state, exit 1, no marker" || bad "seal-confirm on $st" "rc=$rc $(tr '\n' ' ' < "$T/out")"
 done
 run d06 "$E6" "$R6" up
-expect_refused "up after seal-restart, before seal-confirm, refuses" "seal migration is not done"
+# It names the split path's next steps (the test01 rehearsal: after the migrate unseal it named only
+# seal-migrate, which reads the key on the node).
+expect_refused "up after seal-restart, before seal-confirm, refuses and names seal-confirm" "seal migration is not done (up-shamir, then seal-restart, the migrate unseal and seal-confirm; or seal-migrate)"
 # The migrate unseal still finishing: a pending read first, then the good state.
 printf '%s\n' "$S_PENDING" "$S_DONE" > "$SEQ"
 runx d06 "$E6" "$R6" "$T/key.in" seal-confirm
