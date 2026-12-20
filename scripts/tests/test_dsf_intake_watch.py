@@ -140,7 +140,7 @@ class IntakeLimit(unittest.TestCase):
     def test_every_known_scope_counts_under_its_own_name(self):
         got = counts([refused(s) for s in sorted(dw.SCOPES)], "intake")
         self.assertEqual(got, {f"refused:{s}": 1 for s in dw.SCOPES})
-        self.assertEqual(len(dw.SCOPES), 14)
+        self.assertEqual(len(dw.SCOPES), 15)
 
     def test_every_window_and_retry_form(self):
         lines = [refused("address_form", "min", "30"), refused("db_capture", "day", "none"),
@@ -201,9 +201,19 @@ class Problems(unittest.TestCase):
         # global refusals are not part of that sum
         self.assertEqual(keys(self.judge(**under, **{"refused:global_message": 30})), ["limit-global-refused"])
 
+    def test_model_cap_and_address_tarpit_count_at_the_threshold(self):
+        # global_model holds and refuses no one: no ticket at once, only past REFUSED_MAX with the rest
+        self.assertEqual(self.judge(**{"refused:global_model": 1}), [])
+        under = {"refused:global_model": 10, "refused:address_tarpit": 10}
+        self.assertEqual(self.judge(**under), [])
+        (p,) = self.judge(**{**under, "refused:address_tarpit": 11})
+        self.assertEqual(p["key"], "limit-refused")
+        self.assertIn("address_tarpit 11, global_model 10", p["message"])
+        self.assertEqual(counts([refused("address_tarpit", "any", "30")], "intake"), {"refused:address_tarpit": 1})
+
     def test_every_problem_is_a_warn(self):
         found = dw.problems_of(Counter({"over_hard": 1, "table_full": 1, "delay_band": 9,
-                                        "refused:global_model": 1, "delaying:global_model": 1,
+                                        "refused:global_message": 1, "delaying:global_model": 1,
                                         "refused:address_form": 50}),
                                {dw.CADDY: "exit 1"}, 60)
         self.assertEqual(keys(found), [f"logs:{dw.CADDY}", "tarpit-refusing", "tarpit-table-full",
@@ -238,13 +248,13 @@ class Run(unittest.TestCase):
         }
         for name, (failing, why) in cases.items():
             with self.subTest(name):
-                s = {**spec(page_lines=[refused("global_model")]), **failing}
+                s = {**spec(page_lines=[refused("global_message")]), **failing}
                 data, _, text = self.docker.run(s, timeout=1)
                 self.assertEqual(keys(data["problems"]), [f"logs:{dw.CADDY}", "limit-global-refused"])
                 self.assertIn(f"({why})", data["problems"][0]["message"])
                 self.assertEqual(data["problems"][0]["severity"], "warn")
                 # a failed read counts nothing of its lines; the other container still counts
-                self.assertEqual(data["counts"], {"refused:global_model": 1})
+                self.assertEqual(data["counts"], {"refused:global_message": 1})
                 self.assertIsNone(IP.search(text), text)
 
     def test_the_page_missing_too(self):

@@ -267,9 +267,9 @@ What it reads, in the last 60 minutes of `docker logs` (stdout and stderr) of:
 | `tarpit-refusing` | any over-hard-limit line | normal use never reaches hard (480, twice soft) |
 | `tarpit-table-full` | any table-full line | new clients are refused outright |
 | `tarpit-delaying` | more than 5 delay-band lines | normal use stays under soft. A few slow visitors are not worth a ticket |
-| `limit-global-refused` | any `global_*` refusal, `global_tarpit` included | a site-wide limit refuses everyone |
+| `limit-global-refused` | any `global_*` refusal, `global_tarpit` included, but `global_model` | a site-wide limit refuses everyone |
 | `limit-global-delaying` | any `delaying` line | the site-wide tarpit is holding everyone's requests |
-| `limit-refused` | more than 20 per-address, `db_*` or unknown refusals | a person who meets a per-address limit, or clicks "resend code" twice, adds a few lines. More than 20 is a scripted client, or a cap too low for real visitors |
+| `limit-refused` | more than 20 per-address, `db_*`, `global_model` or unknown refusals | a person who meets a per-address limit, or clicks "resend code" twice, adds a few lines. More than 20 is a scripted client, or a cap too low for real visitors |
 
 Each run counts the last 60 minutes, which is longer than the monitor's 15 minutes plus the timer's 5,
 so no burst falls between two checks. A problem clears once its lines are older than that.
@@ -298,9 +298,11 @@ intake_limit delaying scope=global limit=<scope> window=<min|h> delay=<s.s>
 ```
 
 Scopes: per address `address_message`, `conversation_message`, `address_new_conversation`,
-`address_form`, `address_lookup`, `address_model`; site-wide `global_message`, `global_new_conversation`,
+`address_form`, `address_lookup`, `address_model`, `address_tarpit` (the site-wide tarpit holds at most 2
+requests per visitor and refuses the next); site-wide `global_message`, `global_new_conversation`,
 `global_model`; the page's tarpit refusing over hard, `global_tarpit`; the database caps `db_capture`,
-`db_file`, `db_code_send`, `db_code_resend`. If the merged format differs, change `SCOPES` and `LIMIT` in
+`db_file`, `db_code_send`, `db_code_resend`. `global_model` holds and refuses no one (the chat switches to
+its fixed questions), so it counts with the per-address scopes, at the threshold. If the merged format differs, change `SCOPES` and `LIMIT` in
 the script and the test.
 
 Offline test: `scripts/tests/test_dsf_intake_watch.py`.

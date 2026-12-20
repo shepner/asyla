@@ -23,8 +23,10 @@ What `run` counts, in `docker logs --since WINDOW` of each container (stdout and
   read loosely, so a later detail does not break the count:
     "intake_limit refused scope=<scope> window=<min|h|day|any> retry_after=<seconds|none>"   one per refusal
     "intake_limit delaying scope=global limit=<scope> window=<min|h> delay=<s.s>"   at most once a minute
-  Scopes (SCOPES): per address, site-wide (global_*), the tarpit's hard refusal (global_tarpit) and the
-  database caps (db_*). A scope not in SCOPES still counts: as "global_other" when it starts with global,
+  Scopes (SCOPES): per address (the page's tarpit past 2 held per visitor is address_tarpit), site-wide
+  (global_*), the tarpit's hard refusal (global_tarpit) and the database caps (db_*). The model cap
+  (global_model) holds and refuses no one: it switches the chat to its fixed questions, so it counts with
+  the per-address scopes, at the threshold (THRESHOLD_ONLY). A scope not in SCOPES still counts: as "global_other" when it starts with global,
   else as "other", so a new scope never vanishes.
 
 The problems it writes, all "warn" (a work item, never mail; operator: urgent only for action needed now):
@@ -32,9 +34,9 @@ The problems it writes, all "warn" (a work item, never mail; operator: urgent on
   tarpit-refusing        any over_hard
   tarpit-table-full      any table_full
   tarpit-delaying        delay_band over DELAY_MAX
-  limit-global-refused   any refused with a global_* scope, counted per scope
+  limit-global-refused   any refused with a global_* scope but global_model, counted per scope
   limit-global-delaying  any delaying line, with the count and the limit= values
-  limit-refused          refused per address, db_* and other over REFUSED_MAX, counted per scope
+  limit-refused          refused per address, db_*, global_model and other over REFUSED_MAX, counted per scope
 A problem clears by itself once its lines are older than the window.
 
 Never a log line in the output or the file: the tarpit's lines carry the client's address (a visitor's IP,
@@ -80,11 +82,13 @@ TARPIT = {
 }
 SCOPES = frozenset({
     "address_message", "conversation_message", "address_new_conversation", "address_form", "address_lookup",
-    "address_model",                                                     # per address
+    "address_model", "address_tarpit",                                   # per address
     "global_message", "global_new_conversation", "global_model",         # site-wide
     "global_tarpit",                                                     # the page's tarpit, over hard
     "db_capture", "db_file", "db_code_send", "db_code_resend",           # database caps
 })
+# Site-wide scopes that hold or refuse no one (breeding-research, 2026-12-20): counted at the threshold.
+THRESHOLD_ONLY = frozenset({"global_model"})
 LIMIT = re.compile(r"intake_limit\s+(refused|delaying)\b(.*)")
 
 
@@ -174,7 +178,7 @@ def problems_of(counts: Counter, failed: dict, minutes: int, delay_max: int = DE
         return ", ".join(f"{s} {n}" for s, n in sorted(d.items()))
 
     refused = {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("refused:") and n}
-    site = {s: n for s, n in refused.items() if s.startswith("global")}
+    site = {s: n for s, n in refused.items() if s.startswith("global") and s not in THRESHOLD_ONLY}
     rest = {s: n for s, n in refused.items() if s not in site}
     if site:
         warn("limit-global-refused", f"dsf-intake page: its site-wide limits refused {sum(site.values())} "
@@ -185,7 +189,7 @@ def problems_of(counts: Counter, failed: dict, minutes: int, delay_max: int = DE
                                       f"{sum(delaying.values())} report(s) {span}, at most one a minute "
                                       f"(by limit: {by(delaying)})")
     if sum(rest.values()) > refused_max:
-        warn("limit-refused", f"dsf-intake page: its per-address and database limits refused "
+        warn("limit-refused", f"dsf-intake page: its per-address, database and model-cap limits refused "
                               f"{sum(rest.values())} request(s) {span} (more than {refused_max}; by scope: {by(rest)})")
     return out
 
