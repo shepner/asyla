@@ -58,9 +58,22 @@ textfile_sources = [
   "/home/docker/maint/guest-health.prom",   # asyla_hw_*, written by host-maintenance's monitor every 15 min (asyla #610 step 5)
 ]
 
-# No [[secret]]: d06 keeps no secret on disk (the operator's rule, 2026-10-18). Ticketing's values
-# and the proxy's Cloudflare key are resolved from OpenBao on the workstation at use (its [[app]],
-# the internal-access [[external]] env).
+# d06 keeps no secret on disk (the operator's rule, 2026-10-18), with one exception: OpenBao's static
+# seal key (the [[secret]] below) and the node's own TLS key (made on d06 by openbao.sh tls-init, never
+# from GitLab). The operator, 2026-12-20, granting it: "I already specified the static seal. It is
+# natively supported, doesnt rely on some homegrown software to run, and your own assessment said it
+# didnt add or reduce the risk." (asyla hub decisions/secrets-in-openbao.md, "Seal: the static seal").
+# Ticketing's values and the proxy's Cloudflare key are resolved from OpenBao on the workstation at
+# use (its [[app]], the internal-access [[external]] env).
+# The seal key: GitLab variable OPENBAO_STATIC_SEAL_KEY (the same on d04, d05 and d06), 64 hex
+# characters with no newline, owned by the server's uid 62100 (the secrets phase makes its folder with
+# that owner too), outside /mnt/docker, so the NAS mirror never holds it. Do not merge this to master
+# before the GitLab variable exists: a full build would fail at the secrets phase without it.
+[[secret]]
+var = "OPENBAO_STATIC_SEAL_KEY"
+path = "/etc/asyla/openbao/seal.key"
+owner = "62100:62100"
+mode = "600"
 
 # Restored from $DOCKER_D1/Ticketing/mirror (theOrg's backup image's copy, mirrored nightly by
 # the host that serves vikunja.asyla.org). At the cutover the Mini's final copy is put there first.
@@ -177,6 +190,22 @@ verify = ["verify"]
 restore = false
 pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
 switch_env = { "verify" = [], "leaf-issue" = ["LIVING_OPS_PROVISIONER_PASSWORD"], "leaf-schedule-install" = [], "leaf-status" = [] }
+
+# OpenBao: one raft node of three, d04, d05, d06 (docker/openbao/openbao.sh; asyla hub
+# decisions/secrets-in-openbao.md, "Seal: the static seal"). The official image from Docker Hub,
+# pinned: no pull token, no start value. Nothing to restore: a node built again with empty data joins
+# the others by retry_join. up starts nothing (exit 0, one "refused:" line) until cutover-allow has set
+# /mnt/docker/openbao/cutover-ok, the seal key is right and all three nodes' certificates are committed
+# in docker/openbao/certs/; until the flag, verify says "not cut over" (exit 0). A replica of this host
+# is no OpenBao node: up and verify say so, exit 0 (name openbao in its [replica] app_verify).
+# switch_env (scripts/app_switch.sh): no switch takes a value. tls-init prints the node's public
+# certificate, to commit; cutover-allow sets the flag; config prints the rendered openbao.hcl.
+[[app]]
+name = "openbao"
+start = ["up"]
+verify = ["verify"]
+restore = false
+switch_env = { "tls-init" = [], "cutover-allow" = [], "verify" = [], "status" = [], "config" = [] }
 
 [[external]]
 name = "internal-access"

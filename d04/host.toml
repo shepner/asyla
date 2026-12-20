@@ -38,6 +38,21 @@ path = "/mnt/docker/cloudflared/.env"
 owner = "docker:docker"
 mode = "600"
 
+# OpenBao's static seal key, and the node's own TLS key (made on d04 by openbao.sh tls-init, never from
+# GitLab): the same exception d05 and d06 make to their no-secret-on-disk rule, granted by the operator
+# on 2026-12-20: "I already specified the static seal. It is natively supported, doesnt rely on some
+# homegrown software to run, and your own assessment said it didnt add or reduce the risk." (asyla hub
+# decisions/secrets-in-openbao.md, "Seal: the static seal"). GitLab variable OPENBAO_STATIC_SEAL_KEY
+# (the same on d04, d05 and d06), 64 hex characters with no newline, owned by the server's uid 62100
+# (the secrets phase makes its folder with that owner too), outside /mnt/docker, so the NAS mirror
+# never holds it. Do not merge this to master before the GitLab variable exists: a full build would
+# fail at the secrets phase without it.
+[[secret]]
+var = "OPENBAO_STATIC_SEAL_KEY"
+path = "/etc/asyla/openbao/seal.key"
+owner = "62100:62100"
+mode = "600"
+
 # Restored from $DOCKER_D1/Gitea/mirror, d03's backup. Built twice (asyla hub
 # decisions/host-layout.md, Consequences 4 and 5): first as the DR test, from d03's last nightly,
 # with no name pointing at d04; then at the cutover with --recreate, after d03's Gitea is stopped
@@ -55,6 +70,22 @@ verify = ["verify"]   # d04's copy: a local :3000 healthz failure fails verify
 # as GITEA_LOCAL_PASSWORD from the operator's environment, on ssh stdin. No switch takes an ARG: the
 # user is fixed in gitea.sh (LPW_USER).
 switch_env = { "oidc-plan" = ["GITEA_OIDC_CLIENT_SECRET"], "oidc-apply" = ["GITEA_OIDC_CLIENT_SECRET"], "local-password-plan" = [], "local-password-retire" = [], "local-password-set" = ["GITEA_LOCAL_PASSWORD"] }
+
+# OpenBao: one raft node of three, d04, d05, d06 (docker/openbao/openbao.sh; asyla hub
+# decisions/secrets-in-openbao.md, "Seal: the static seal"). The official image from Docker Hub,
+# pinned: no pull token, no start value. Nothing to restore: a node built again with empty data joins
+# the others by retry_join. up starts nothing (exit 0, one "refused:" line) until cutover-allow has set
+# /mnt/docker/openbao/cutover-ok, the seal key is right and all three nodes' certificates are committed
+# in docker/openbao/certs/; until the flag, verify says "not cut over" (exit 0). A replica of this host
+# is no OpenBao node: up and verify say so, exit 0 (name openbao in its [replica] app_verify).
+# switch_env (scripts/app_switch.sh): no switch takes a value. tls-init prints the node's public
+# certificate, to commit; cutover-allow sets the flag; config prints the rendered openbao.hcl.
+[[app]]
+name = "openbao"
+start = ["up"]
+verify = ["verify"]
+restore = false
+switch_env = { "tls-init" = [], "cutover-allow" = [], "verify" = [], "status" = [], "config" = [] }
 
 [[external]]
 name = "internal-access"
