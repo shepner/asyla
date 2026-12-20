@@ -258,56 +258,43 @@ rm -f -- "${TARGET_HOME:?}/setup_manual.sh"
 
 log_info "Scripts updated successfully (no build files kept: setup/, host.toml and docker/setup/ are the build's)"
 
-# >>> gitea keep-pins (scripts/tests/test_update_scripts_keep_pins.sh runs this block alone)
-# asyla #2224: on the host whose own tree has Gitea's keeper (d04), write down every theOrg image
-# that this clone's hosts pin (no host keeps the clone) and have `gitea.sh keep-pins` give each a
-# `deploy-` tag before Gitea's nightly cleanup. Same code on every host; it does nothing without
-# the keeper. The keeper runs as the docker user and never sees the GitLab credential. It may write
-# only where gitea.asyla.org is served (gitea.sh checks): its exit 3, no Gitea here or not the one that
-# is served, only warns. Any other failure fails the scripts run, whose exit code is all that
-# host-maintenance reports; the install above is complete by then. A failed list leaves the last one
-# in place and skips the keeper. An incomplete one (list exits 2, its reasons on stderr) is installed
-# and the keeper runs for the pins in it; then the run fails. An empty list is a failed one, whatever
-# its exit code: python itself exits 2 when it cannot open the script. The time limits stay under the
-# 480 s host-maintenance gives this whole script: the list 55 s, keep-pins 260 s, then image pruning's
-# scan 20 s and prune-images 130 s, 465 s. A failure's [ERROR] line goes to GITEA_KEEP_ERROR, which is
-# told after image pruning (below).
-keep_gitea_pins() {
-    local app="$HOSTNAME/apps/gitea" pins="$TMPDIR_ROOT/theorg-pins.txt" list_rc=0 rc=0 also=""
+# >>> gitea prune-images (scripts/tests/test_update_scripts_keep_pins.sh runs this block alone)
+# asyla #2393, #2395: on the host whose own tree has Gitea's image pruner (d04), write down the images
+# that this clone's hosts pin (no host keeps the clone), then run `gitea.sh prune-images`. It keeps latest,
+# every pinned build however old and every build under 7 days old of every owner's images, and deletes
+# the rest; GITEA_PRUNE_IMAGES=0 in gitea.sh turns it off. Nothing else prunes the registry. Same code on
+# every host; it does nothing without the pruner. The two pin lists: theorg-pins.txt (keep_pins.py list,
+# the theOrg pins with their variables resolved) and repo-pins.txt (prune_images.py scan, every owner's
+# literal pins in every host's files, not only the checked-out ones). None of them sees the GitLab
+# credential; the pruner runs as the docker user. It may delete only where gitea.asyla.org is served
+# (gitea.sh checks): its exit 3, no Gitea here or not the one that is served, only warns. Any other
+# failure fails the scripts run, whose exit code is all that host-maintenance reports; the install above
+# is complete by then. A failed or empty theOrg list (python itself exits 2 when it cannot open the
+# script), or a failed install, leaves the last one in place; an incomplete one (list exits 2, its
+# reasons on stderr) is installed. Either way the pruner runs, and the list's [ERROR] line, kept in
+# GITEA_PIN_ERROR, is told after it, so that it is the last, which host-maintenance reports. A failed or
+# empty scan, or a failed install, leaves the last repo list in place and prunes nothing. The time limits
+# stay under the 480 s host-maintenance gives this whole script: the list 55 s, the scan 20 s and
+# prune-images 130 s, 205 s.
+write_theorg_pins() {
+    local app="$HOSTNAME/apps/gitea" pins="$TMPDIR_ROOT/theorg-pins.txt" rc=0
     [ -f "$WORKDIR/$app/keep_pins.py" ] || return 0
     unset ASYLA_HOSTS_GIT_USER ASYLA_HOSTS_GIT_TOKEN ${!GIT_CONFIG_@}
-
-    log_info "Keeping the theOrg images that the hosts pin (gitea.sh keep-pins)..."
-    timeout -k 10 45 python3 "$WORKDIR/$app/keep_pins.py" list --repo "$WORKDIR" </dev/null >"$pins" || list_rc=$?
-    if [ "$list_rc" -eq 2 ]; then also="; the pin list is incomplete too"; fi
-    if [ ! -s "$pins" ] || { [ "$list_rc" -ne 0 ] && [ "$list_rc" -ne 2 ]; }; then
-        GITEA_KEEP_ERROR="keep_pins.py list failed: the pin list is not updated and keep-pins does not run; the scripts are installed"
+    log_info "Listing the theOrg images that the hosts pin (keep_pins.py list)..."
+    timeout -k 10 45 python3 "$WORKDIR/$app/keep_pins.py" list --repo "$WORKDIR" </dev/null >"$pins" || rc=$?
+    if [ ! -s "$pins" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; }; then
+        GITEA_PIN_ERROR="keep_pins.py list failed: the theOrg pin list is not updated, prune-images keeps the last one's pins; the scripts are installed"
         return 1
     fi
     if ! install -o "$TARGET_USER" -m 644 "$pins" "$TARGET_SCRIPTS/$app/theorg-pins.txt"; then
-        GITEA_KEEP_ERROR="Could not install $TARGET_SCRIPTS/$app/theorg-pins.txt; keep-pins does not run; the scripts are installed"
+        GITEA_PIN_ERROR="Could not install $TARGET_SCRIPTS/$app/theorg-pins.txt; prune-images keeps the last list's pins; the scripts are installed"
         return 1
     fi
-    (cd / && sudo -u "$TARGET_USER" -H timeout -k 30 230 "$TARGET_SCRIPTS/$app/gitea.sh" keep-pins </dev/null) || rc=$?
-    case "$rc" in
-        0) ;;
-        3) log_warn "gitea.sh keep-pins did not run: Gitea does not run here, or another host serves it" ;;
-        *) GITEA_KEEP_ERROR="gitea.sh keep-pins failed (exit $rc): a pinned theOrg image may have no deploy- tag$also; the scripts are installed; see d04/apps/gitea/README.md, How a pinned image is kept"
-           return 1 ;;
-    esac
-    if [ "$list_rc" -eq 2 ]; then
-        GITEA_KEEP_ERROR="The pin list is incomplete: the images that keep_pins.py list could not explain (above) get no deploy- tag; the scripts are installed; see d04/apps/gitea/README.md, How a pinned image is kept"
+    if [ "$rc" -eq 2 ]; then
+        GITEA_PIN_ERROR="The pin list is incomplete: prune-images may delete the old builds that keep_pins.py list could not explain (above); the scripts are installed; see d04/apps/gitea/README.md, How a pinned image is kept"
         return 1
     fi
 }
-# asyla #2393: then `gitea.sh prune-images`, which keeps latest and every build under 7 days old of every owner's
-# images and deletes the rest; GITEA_PRUNE_IMAGES=0 in gitea.sh turns it off. Same host rule and exits as
-# keep-pins: 3 only warns, any other failure fails the run. asyla #2395: it keeps every pinned build itself,
-# from the installed theOrg pin list, however old, and from the repo pin list, which prune_images.py scan
-# writes first from this clone: every owner's literal pins in every host's files, not only the checked-out
-# ones. So it runs also when keep-pins failed. A failed or empty scan, or a failed install, leaves the last
-# repo list in place and prunes nothing. keep-pins' [ERROR] line is told after it, so that it stays the
-# last, which host-maintenance reports.
 prune_gitea_images() {
     local app="$HOSTNAME/apps/gitea" pins="$TMPDIR_ROOT/repo-pins.txt" rc=0
     [ -f "$WORKDIR/$app/prune_images.py" ] || return 0
@@ -329,9 +316,9 @@ prune_gitea_images() {
            return 1 ;;
     esac
 }
-GITEA_KEEP_ERROR="" gitea_prune_rc=0
-keep_gitea_pins || GITEA_KEEP_ERROR="${GITEA_KEEP_ERROR:-gitea keep-pins failed}"
+GITEA_PIN_ERROR="" gitea_prune_rc=0
+write_theorg_pins || GITEA_PIN_ERROR="${GITEA_PIN_ERROR:-keep_pins.py list failed}"
 prune_gitea_images || gitea_prune_rc=1
-if [ -n "$GITEA_KEEP_ERROR" ]; then log_error "$GITEA_KEEP_ERROR"; exit 1; fi
+if [ -n "$GITEA_PIN_ERROR" ]; then log_error "$GITEA_PIN_ERROR"; exit 1; fi
 [ "$gitea_prune_rc" -eq 0 ] || exit 1
-# <<< gitea keep-pins
+# <<< gitea prune-images
