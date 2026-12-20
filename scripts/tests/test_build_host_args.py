@@ -1094,10 +1094,12 @@ results = [
                 ["COMMS_POSTGRES_PASSWORD", "COMMS_NATS_WEBHOOK_MQ_USERNAME", "COMMS_NATS_WEBHOOK_MQ_PASSWORD",
                  "COMMS_CHAT_API_TOKEN", "COMMS_VIKUNJA_WEBHOOK_SECRET", "COMMS_CHAT_OIDC_CLIENT_SECRET"],
                 D06_COMMS_MQ, True),
-               ("living-ops", ["verify"], "THEORG_REGISTRY_PULL_TOKEN", None, [], False)]
+               ("living-ops", ["verify"], "THEORG_REGISTRY_PULL_TOKEN", None, [], False),
+               ("openbao", ["verify"], None, None, [], False)]
            and [a.get("start") for a in d["app"] if a["name"] in ("communications", "living-ops")]
            == [["pull", "up"], ["pull", "up"]]
-           and d.get("secret", []) == []
+           # The one file (the operator, 2026-12-20): OpenBao's static seal key.
+           and [s["var"] for s in d.get("secret", [])] == ["OPENBAO_STATIC_SEAL_KEY"]
            and [(e["name"], e.get("env")) for e in d["external"]] == [("internal-access", ["D06_CF_API_TOKEN"])])(
                build_host.load_spec("d06"))),
     # A full or a ticketing-only d06 build passes pre-flight without the observability tokens

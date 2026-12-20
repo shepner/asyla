@@ -167,8 +167,10 @@ check("the external phase refuses an unset env value before running anything",
       "E_KEY is not in the environment" in msg, msg)
 
 d06 = build_host.load_spec("d06")
-check("d06's proxy takes D06_CF_API_TOKEN at use and d06 keeps no secret file",
-      [e.get("env") for e in d06["external"]] == [["D06_CF_API_TOKEN"]] and not d06.get("secret"), str(d06.get("secret")))
+# d06's one secret file is OpenBao's static seal key (the operator's exception, 2026-12-20).
+check("d06's proxy takes D06_CF_API_TOKEN at use and d06 keeps no secret file but the OpenBao seal key",
+      [e.get("env") for e in d06["external"]] == [["D06_CF_API_TOKEN"]]
+      and [s["var"] for s in d06.get("secret", [])] == ["OPENBAO_STATIC_SEAL_KEY"], str(d06.get("secret")))
 
 for h in ("d03", "d04"):
     spec = build_host.load_spec(h)
