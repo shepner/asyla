@@ -69,7 +69,8 @@
 #                  before against an after.
 #   snapshot DEST_DIR [TOKEN_FILE|-]  A raft snapshot of the cluster through this node
 #                  (GET sys/storage/raft/snapshot, what `bao operator raft snapshot save` calls) into
-#                  DEST_DIR/openbao-<node>-<UTC time>.snap, mode 600; prints its path, size and sha256.
+#                  DEST_DIR/openbao-<node>-<UTC time>.snap, mode 600 (DEST_DIR made, mode 700, when its
+#                  parent is writable); prints its path, size and sha256.
 #                  Refuses unless the node answers unsealed. A snapshot is restored only on test01
 #                  (the drill's dr-snapshot-restore step), never onto a running node.
 #
@@ -484,6 +485,7 @@ do_snapshot() {
   [ -e "$FLAG" ] || deny "not cut over (no $FLAG)"
   plain_abs_path "$dest" || deny "DEST_DIR $dest is not an absolute path"
   case "$dest/" in "$DATA_DIR"/*|"$CONFIG_DIR"/*|"$ETC_DIR"/*) deny "DEST_DIR $dest is inside data/, config/ or $ETC_DIR" ;; esac
+  if ! [ -e "$dest" ] && [ -d "$(dirname "$dest")" ] && [ -w "$(dirname "$dest")" ]; then mkdir -m 700 "$dest"; fi
   [ -d "$dest" ] && [ -w "$dest" ] || deny "DEST_DIR $dest is not a directory this user can write"
   read_secret "the token" "${2:--}"
   make_bundle

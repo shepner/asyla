@@ -78,14 +78,20 @@ switch_env = { "oidc-plan" = ["GITEA_OIDC_CLIENT_SECRET"], "oidc-apply" = ["GITE
 # /mnt/docker/openbao/cutover-ok, the seal key is right and all three nodes' certificates are committed
 # in docker/openbao/certs/; until the flag, verify says "not cut over" (exit 0). A replica of this host
 # is no OpenBao node: up and verify say so, exit 0 (name openbao in its [replica] app_verify).
-# switch_env (scripts/app_switch.sh): no switch takes a value. tls-init prints the node's public
-# certificate, to commit; cutover-allow sets the flag; config prints the rendered openbao.hcl.
+# switch_env (scripts/app_switch.sh): tls-init prints the node's public certificate, to commit;
+# cutover-allow sets the flag; config prints the rendered openbao.hcl. The cutover window
+# (openbao.sh's header): migrate-in, up-shamir and seal-migrate on the node that takes the old data;
+# fingerprint and snapshot anywhere. seal-migrate reads the old Shamir key, fingerprint and snapshot
+# a token, as one line on stdin: here from the VAR named (app_switch.sh sends it), or piped straight
+# from the old vault's volume to `openbao.sh SWITCH -` over ssh while no vault answers. switch_args
+# pins migrate-in's source and snapshot's folder, and fingerprint's targets (node, the old vault).
 [[app]]
 name = "openbao"
 start = ["up"]
 verify = ["verify"]
 restore = false
-switch_env = { "tls-init" = [], "cutover-allow" = [], "verify" = [], "status" = [], "config" = [] }
+switch_env = { "tls-init" = [], "cutover-allow" = [], "verify" = [], "status" = [], "config" = [], "migrate-in" = [], "up-shamir" = [], "seal-migrate" = ["OPENBAO_RECOVERY_KEY"], "fingerprint" = ["OPENBAO_ROOT_TOKEN"], "snapshot" = ["OPENBAO_ROOT_TOKEN"] }
+switch_args = { "migrate-in" = ['^/mnt/docker/openbao/migrate-source$'], "fingerprint" = ['^(node|https://vault\.asyla\.org)$'], "snapshot" = ['^/mnt/docker/openbao/snapshots$'] }
 
 [[external]]
 name = "internal-access"

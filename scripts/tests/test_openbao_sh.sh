@@ -16,7 +16,8 @@ set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 T="$(mktemp -d)"
-trap 'rm -rf "$T"' EXIT
+# migrate-in sets its source mode 000: give it back before the removal.
+trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"' EXIT
 fail=0
 ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1${2:+: $2}"; fail=1; }
@@ -31,7 +32,13 @@ for h in d04 d05 d06 test01; do
 done
 
 # Stubs. hostname: $STUB_HOST. sudo: runs the command as this user, without owners (no root here).
-# docker and curl: log their arguments; curl answers from $STUB_SEAL_STATUS.
+# docker and curl: log their arguments to $STUB_LOG. docker ps names openbao when $STUB_RUNNING is
+# set; docker run (migrate-in's) prints the migration's lines and fills the raft folder, or fails
+# with $STUB_MIGRATE_RC. curl appends what it reads on stdin (-H @-, --data-binary @-) to
+# $STUB_STDIN, never to $STUB_LOG; seal-status answers the next line of the file $STUB_SEAL_SEQ
+# (the last one stays), else $STUB_SEAL_STATUS, else fails as a node that is down; sys/unseal
+# answers an error when $STUB_UNSEAL_ERR is set; the API reads $STUB_API/<path with / as _> and needs
+# a token header; a snapshot is written to -o. sleep returns at once.
 printf '#!/bin/sh\necho "$STUB_HOST"\n' > "$T/bin/hostname"
 cat > "$T/bin/sudo" <<'EOF'
 #!/bin/bash
@@ -44,18 +51,64 @@ case "$1" in
   *) exec "$@" ;;
 esac
 EOF
-printf '#!/bin/sh\necho "OPENBAO_ADDR=$OPENBAO_ADDR docker $*" >> "$STUB_LOG"\n' > "$T/bin/docker"
-cat > "$T/bin/curl" <<'EOF'
-#!/bin/sh
-echo "curl $*" >> "$STUB_LOG"
-case "$*" in
-  *sys/health*) if [ -n "$STUB_HEALTH" ]; then echo "$STUB_HEALTH"
-                else echo '{"initialized":true,"sealed":false,"standby":true,"version":"2.7.4"}'; fi ;;
-  *sys/seal-status*) echo "$STUB_SEAL_STATUS" ;;
+cat > "$T/bin/docker" <<'EOF'
+#!/bin/bash
+echo "OPENBAO_ADDR=$OPENBAO_ADDR docker $*" >> "$STUB_LOG"
+case "$1" in
+  ps) [ -z "${STUB_RUNNING:-}" ] || echo openbao ;;
+  logs) echo "2026-12-20T00:00:00.000Z [INFO]  core: seal migration complete" ;;
+  run)
+    data="" prev=""
+    for a in "$@"; do
+      if [ "$prev" = -v ]; then case "$a" in *:/openbao/data) data="${a%:/openbao/data}" ;; esac; fi
+      prev="$a"
+    done
+    if [ "${STUB_MIGRATE_RC:-0}" = 0 ]; then
+      printf 'copied key: core/one\ncopied key: logical/two\ncopied key: sys/three\nSuccess! All of the keys have been migrated.\n'
+      [ -z "$data" ] || touch "$data/vault.db"
+    else
+      echo "Error migrating: a storage error for the test"
+      exit "$STUB_MIGRATE_RC"
+    fi ;;
 esac
 EOF
+cat > "$T/bin/curl" <<'EOF'
+#!/bin/bash
+echo "curl $*" >> "$STUB_LOG"
+in=""
+for a in "$@"; do
+  if [ "$a" = "@-" ]; then in="$(cat)"; printf '%s\n' "$in" >> "$STUB_STDIN"; break; fi
+done
+url="" out="" wcode="" prev=""
+for a in "$@"; do
+  case "$prev" in -o) out="$a" ;; -w) wcode=1 ;; esac
+  case "$a" in https://*) url="$a" ;; esac
+  prev="$a"
+done
+case "$url" in
+  *sys/health*) if [ -n "${STUB_HEALTH:-}" ]; then echo "$STUB_HEALTH"
+                else echo '{"initialized":true,"sealed":false,"standby":true,"version":"2.7.4"}'; fi ;;
+  *sys/seal-status*)
+    if [ -n "${STUB_SEAL_SEQ:-}" ] && [ -s "$STUB_SEAL_SEQ" ]; then
+      head -n 1 "$STUB_SEAL_SEQ"
+      if [ "$(wc -l < "$STUB_SEAL_SEQ")" -gt 1 ]; then tail -n +2 "$STUB_SEAL_SEQ" > "$STUB_SEAL_SEQ.n"; mv "$STUB_SEAL_SEQ.n" "$STUB_SEAL_SEQ"; fi
+    elif [ -n "${STUB_SEAL_STATUS:-}" ]; then echo "$STUB_SEAL_STATUS"
+    else echo "curl: (7) Failed to connect" >&2; exit 7; fi ;;
+  *sys/unseal*) if [ -n "${STUB_UNSEAL_ERR:-}" ]; then echo '{"errors":["unseal failed"]}'; else echo '{"sealed":false}'; fi ;;
+  *sys/storage/raft/snapshot*) printf 'raft snapshot bytes for the test\n' > "$out" ;;
+  *)
+    case "$in" in
+      "X-Vault-Token: "?*) ;;
+      *) echo '{"errors":["permission denied"]}'; [ -z "$wcode" ] || printf '\n403'; exit 0 ;;
+    esac
+    p="${url#*/v1/}"; p="${p%%\?*}"; f="$STUB_API/${p//\//_}"
+    if [ -f "$f" ]; then cat "$f"; code=200; else echo '{"errors":[]}'; code=404; fi
+    [ -z "$wcode" ] || printf '\n%s' "$code" ;;
+esac
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/sleep"
 chmod +x "$T/bin/"*
-export PATH="$T/bin:$PATH" STUB_LOG="$T/stub.log"
+export PATH="$T/bin:$PATH" STUB_LOG="$T/stub.log" STUB_STDIN="$T/stub.stdin" STUB_API="$T/api"
 ALL="$T/all-output"   # every output of every run, for the never-printed check
 : > "$ALL"
 
@@ -68,6 +121,26 @@ run() {
   cat "$T/out" "$STUB_LOG" >> "$ALL"
 }
 docker_ran() { grep -q 'docker compose' "$STUB_LOG"; }
+# runx HOST ETC ROOT STDIN SWITCH [ARG...]: as run, with stdin from the file STDIN (/dev/null: none).
+runx() {
+  local h="$1" e="$2" r="$3" in="$4"
+  shift 4
+  : > "$STUB_LOG"
+  STUB_HOST="$h" OPENBAO_ETC_DIR="$e" OPENBAO_ROOT_DIR="$r" \
+    bash "$T/scripts/$h/apps/openbao/openbao.sh" "$@" > "$T/out" 2>&1 < "$in"
+  rc=$?
+  cat "$T/out" "$STUB_LOG" >> "$ALL"
+}
+# expect_denied NAME PATTERN: a window step exited 2 with one "refused:" line matching PATTERN and
+# ran no container (no docker run, no compose).
+expect_denied() {
+  if [ "$rc" -eq 2 ] && [ "$(grep -c '^refused: ' "$T/out")" = 1 ] && grep -q "^refused: .*$2" "$T/out" \
+     && ! grep -q 'docker \(compose\|run\)' "$STUB_LOG"; then
+    ok "$1"
+  else
+    bad "$1" "rc=$rc $(tr '\n' ' ' < "$T/out") $(grep 'docker \(compose\|run\)' "$STUB_LOG" | tr '\n' ' ')"
+  fi
+}
 
 # expect_refused NAME PATTERN: up exited 0, printed one "refused:" line matching PATTERN, started nothing.
 expect_refused() {
@@ -181,6 +254,235 @@ run d05 "$E5" "$R5" verify
   && ok "verify on a sealed node: FAIL, ha_role \"-\" (not standby)" || bad "verify on a sealed node" "rc=$rc $(tr '\n' ' ' < "$T/out")"
 unset STUB_HEALTH
 
+# --- the cutover window: fixtures ---------------------------------------------------------------------
+# Phrases, not secret-shaped: what matters is that they never reach an argv or an output.
+KEY_PHRASE="old shamir key phrase for the offline test"
+TOKEN_PHRASE="root token phrase for the offline test"
+printf '%s\n' "$KEY_PHRASE" > "$T/key.in"
+printf '%s\n' "$TOKEN_PHRASE" > "$T/token.in"
+cp "$T/key.in" "$T/key.file"; chmod 600 "$T/key.file"
+cp "$T/token.in" "$T/token.file"; chmod 600 "$T/token.file"
+N=/dev/null
+E4="$T/d04/etc"; R4="$T/d04/root"   # tls-init only: no flag
+E6="$T/d06/etc"; R6="$T/d06/root"
+printf '%s' "$GOOD_KEY" > "$E6/seal.key"
+run d06 "$E6" "$R6" cutover-allow
+
+# --- config shamir and config migrate ------------------------------------------------------------------
+runx d05 "$E5" "$R5" $N config;         cp "$T/out" "$T/normal.hcl"
+runx d05 "$E5" "$R5" $N config shamir;  cp "$T/out" "$T/shamir.hcl"
+runx d05 "$E5" "$R5" $N config migrate; cp "$T/out" "$T/migrate.hcl"
+removed="$(diff "$T/normal.hcl" "$T/shamir.hcl" | grep '^<' | tr '\n' '|')"
+added="$(diff "$T/normal.hcl" "$T/shamir.hcl" | grep -c '^>')"
+[ "$removed" = '< seal "static" {|<   current_key_id = "2026-12"|<   current_key    = "file:///openbao/seal/seal.key"|< }|' ] \
+  && [ "$added" = 0 ] && grep -q '^storage "raft" {' "$T/shamir.hcl" && grep -q 'retry_join' "$T/shamir.hcl" \
+  && ok "config shamir: the normal config less the seal \"static\" block, nothing else" || bad "config shamir" "removed=$removed added=$added"
+want_mig='storage_source "file" {|  path = "/src"|}||storage_destination "raft" {|  path    = "/openbao/data"|  node_id = "d05"|}||cluster_addr = "https://10.0.0.64:8201"|'
+[ "$(grep -v '^#' "$T/migrate.hcl" | tr '\n' '|')" = "$want_mig" ] \
+  && ok "config migrate: storage_source file /src, storage_destination raft /openbao/data node_id d05, cluster_addr" \
+  || bad "config migrate" "$(tr '\n' '|' < "$T/migrate.hcl")"
+runx d05 "$E5" "$R5" $N config bogus
+[ "$rc" -ne 0 ] && ok "config with an unknown mode: usage, non-zero" || bad "config bogus" "rc=$rc"
+
+# --- migrate-in ----------------------------------------------------------------------------------------
+SRC="$T/src"
+mkdir -p "$SRC/core" "$SRC/sys"
+runx d05 "$E5" "$R5" $N migrate-in
+[ "$rc" -eq 1 ] && grep -q usage "$T/out" && ok "migrate-in without SRC_DIR: usage, exit 1" || bad "migrate-in without SRC_DIR" "rc=$rc"
+runx test01 "$T/t1e" "$T/t1r" $N migrate-in "$SRC"
+expect_denied "migrate-in on a host that is no node refuses, exit 2" "not an OpenBao node"
+runx d04 "$E4" "$R4" $N migrate-in "$SRC"
+expect_denied "migrate-in without the flag refuses" "not cut over"
+runx d05 "$E5" "$R5" $N migrate-in src
+expect_denied "migrate-in with a relative SRC_DIR refuses" "not an absolute path"
+runx d05 "$E5" "$R5" $N migrate-in "$SRC/../src"
+expect_denied "migrate-in with a .. in SRC_DIR refuses" "not an absolute path"
+runx d05 "$E5" "$R5" $N migrate-in "$R5/data/old"
+expect_denied "migrate-in with SRC_DIR inside data/ refuses" "inside data/"
+runx d05 "$E5" "$R5" $N migrate-in "$SRC"
+expect_denied "migrate-in with no logical/ in SRC_DIR refuses" "has no logical/"
+mkdir -p "$SRC/logical"
+STUB_RUNNING=1 runx d05 "$E5" "$R5" $N migrate-in "$SRC"
+expect_denied "migrate-in while an openbao container runs refuses" "container runs"
+touch "$R5/data/leftover"
+runx d05 "$E5" "$R5" $N migrate-in "$SRC"
+expect_denied "migrate-in into a raft folder that is not empty refuses" "not empty"
+rm "$R5/data/leftover"
+STUB_MIGRATE_RC=3 runx d05 "$E5" "$R5" $N migrate-in "$SRC"
+[ "$rc" -eq 1 ] && grep -q '^migrate-in: FAIL' "$T/out" && [ ! -e "$R5/migrate-done" ] \
+  && ok "migrate-in: a failed operator migrate is a FAIL, exit 1, no marker" || bad "migrate-in failure" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+IMAGE="$(sed -n 's/^ *image: *//p' "$REPO/docker/openbao/compose.yml")"
+runx d05 "$E5" "$R5" $N migrate-in "$SRC"
+if [ "$rc" -eq 0 ] && grep -qx "migrate-in: ok: 3 keys copied from $SRC into raft (node_id d05); $SRC set mode 000; next: up-shamir" "$T/out" \
+   && grep -qxF "OPENBAO_ADDR= docker run --rm --name openbao-migrate --network none --user 62100:62100 -v $SRC:/src -v $R5/data:/openbao/data -v $R5/config/migrate.hcl:/migrate.hcl:ro --entrypoint bao $IMAGE operator migrate -config=/migrate.hcl" "$STUB_LOG"; then
+  ok "migrate-in: one operator migrate in a throwaway container of the pinned image, 62100, no network; a one-line summary"
+else bad "migrate-in runs operator migrate" "rc=$rc $(tr '\n' ' ' < "$T/out") $(tr '\n' ' ' < "$STUB_LOG")"; fi
+cmp -s "$R5/config/migrate.hcl" "$T/migrate.hcl" && ok "migrate-in: config/migrate.hcl is config migrate's" || bad "migrate-in: config/migrate.hcl"
+[ -s "$R5/migrate-done" ] && [ "$(stat -f %Lp "$SRC" 2>/dev/null || stat -c %a "$SRC")" = 0 ] \
+  && ok "migrate-in: marker migrate-done, SRC_DIR mode 000" || bad "migrate-in: marker and SRC_DIR mode"
+runx d05 "$E5" "$R5" $N migrate-in "$SRC"
+[ "$rc" -eq 0 ] && grep -q '^migrate-in: already done' "$T/out" && ! grep -q 'docker run' "$STUB_LOG" \
+  && ok "migrate-in again: already done, exit 0, nothing run" || bad "migrate-in again" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+
+# --- up refuses the migrated Shamir data; up-shamir ---------------------------------------------------
+run d05 "$E5" "$R5" up
+expect_refused "up after migrate-in, before seal-migrate, refuses (exit 0)" "seal migration is not done"
+runx test01 "$T/t1e" "$T/t1r" $N up-shamir
+expect_denied "up-shamir on a host that is no node refuses" "not an OpenBao node"
+runx d04 "$E4" "$R4" $N up-shamir
+expect_denied "up-shamir without the flag refuses" "not cut over"
+runx d06 "$E6" "$R6" $N up-shamir
+expect_denied "up-shamir on a node migrate-in did not fill refuses" "migrate-done"
+touch "$R6/migrate-done"; mkdir -p "$R6/data"
+runx d06 "$E6" "$R6" $N up-shamir
+expect_denied "up-shamir with an empty raft folder refuses" "data/ is empty"
+rm "$R6/migrate-done"
+runx d05 "$E5" "$R5" $N up-shamir
+if [ "$rc" -eq 0 ] && grep -qx "OPENBAO_ADDR=10.0.0.64 docker compose -f /.*/scripts/docker/openbao/compose.yml up -d --force-recreate" "$STUB_LOG" \
+   && ! grep -q 'seal "static"' "$R5/config/openbao.hcl" && grep -q 'tls_key_file' "$R5/config/openbao.hcl" \
+   && cmp -s "$R5/config/openbao.hcl" "$T/shamir.hcl"; then
+  ok "up-shamir: config/openbao.hcl without the seal block, the container recreated"
+else bad "up-shamir" "rc=$rc $(tr '\n' ' ' < "$T/out") $(tr '\n' ' ' < "$STUB_LOG")"; fi
+
+# --- seal-migrate --------------------------------------------------------------------------------------
+SEQ="$T/seal.seq"; export STUB_SEAL_SEQ="$SEQ"
+unset STUB_SEAL_STATUS
+S_SHAMIR_SEALED='{"type":"shamir","initialized":true,"sealed":true,"migration":false,"recovery_seal":false}'
+S_SHAMIR_OPEN='{"type":"shamir","initialized":true,"sealed":false,"migration":false,"recovery_seal":false}'
+S_PENDING='{"type":"static","initialized":true,"sealed":true,"migration":true,"recovery_seal":true}'
+S_DONE='{"type":"static","initialized":true,"sealed":false,"migration":false,"recovery_seal":true}'
+runx d06 "$E6" "$R6" "$T/key.in" seal-migrate
+expect_denied "seal-migrate on a node migrate-in did not fill refuses" "migrate-done"
+runx d05 "$E5" "$R5" $N seal-migrate
+expect_denied "seal-migrate with nothing on stdin refuses" "empty"
+printf '%s\n%s\n' "$KEY_PHRASE" "$KEY_PHRASE" > "$T/two.in"
+runx d05 "$E5" "$R5" "$T/two.in" seal-migrate
+expect_denied "seal-migrate with two lines on stdin refuses" "more than one line"
+printf 'a "quoted" phrase\n' > "$T/quote.in"
+runx d05 "$E5" "$R5" "$T/quote.in" seal-migrate
+expect_denied "seal-migrate with a quote in the key refuses (it goes into JSON)" "quote"
+cp "$T/key.in" "$T/key.open"; chmod 644 "$T/key.open"
+runx d05 "$E5" "$R5" $N seal-migrate "$T/key.open"
+expect_denied "seal-migrate with a key file of mode 644 refuses" "not 600"
+runx d05 "$E5" "$R5" $N seal-migrate "$T/no-such-key"
+expect_denied "seal-migrate with a missing key file refuses" "no file"
+: > "$SEQ"
+runx d05 "$E5" "$R5" "$T/key.in" seal-migrate
+expect_denied "seal-migrate when the node does not answer refuses" "run up-shamir"
+printf '%s\n' "$S_SHAMIR_SEALED" > "$SEQ"
+: > "$STUB_STDIN"
+STUB_UNSEAL_ERR=1 runx d05 "$E5" "$R5" "$T/key.in" seal-migrate
+expect_denied "seal-migrate with a key the Shamir node refuses: refused, nothing restarted" "refused the key"
+printf '%s\n' "$S_SHAMIR_SEALED" "$S_SHAMIR_SEALED" "$S_SHAMIR_OPEN" "$S_PENDING" "$S_DONE" > "$SEQ"
+: > "$STUB_STDIN"
+runx d05 "$E5" "$R5" "$T/key.in" seal-migrate
+if [ "$rc" -eq 0 ] && grep -q '^seal-migrate: ok: type static, unsealed, recovery_seal true' "$T/out" \
+   && grep -q 'log: .*core: seal migration complete' "$T/out" && [ -e "$R5/seal-migrate-done" ]; then
+  ok "seal-migrate: Shamir unseal, static seal, migrate unseal: type static, recovery_seal true, marker"
+else bad "seal-migrate" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
+want_bodies="{\"key\":\"$KEY_PHRASE\"}|{\"key\":\"$KEY_PHRASE\",\"migrate\":true}|"
+[ "$(tr '\n' '|' < "$STUB_STDIN")" = "$want_bodies" ] \
+  && ok "seal-migrate: the key went only as JSON bodies on curl's stdin, {\"key\"} then {\"key\",\"migrate\":true}" \
+  || bad "seal-migrate bodies on stdin" "$(wc -l < "$STUB_STDIN") lines"
+grep -q -- '-X PUT -H Content-Type: application/json --data-binary @- https://openbao:8200/v1/sys/unseal' "$STUB_LOG" \
+  && grep -q -- "--resolve openbao:8200:10.0.0.64" "$STUB_LOG" \
+  && ok "seal-migrate: PUT sys/unseal at d05 as the name openbao, body from stdin" || bad "seal-migrate: unseal request"
+grep -q 'docker compose .* up -d --force-recreate' "$STUB_LOG" && grep -q 'seal "static"' "$R5/config/openbao.hcl" \
+  && cmp -s "$R5/config/openbao.hcl" "$T/normal.hcl" && ok "seal-migrate: the normal config (seal \"static\") rendered, the container recreated" \
+  || bad "seal-migrate: config and recreate"
+# Resumed: a node already sealed with a pending migration gets only the migrate unseal.
+printf '%s\n' "$S_PENDING" "$S_DONE" > "$SEQ"
+rm "$R5/seal-migrate-done"; : > "$STUB_STDIN"
+runx d05 "$E5" "$R5" "$T/key.file" seal-migrate "$T/key.file"
+[ "$rc" -eq 0 ] && [ "$(tr '\n' '|' < "$STUB_STDIN")" = "{\"key\":\"$KEY_PHRASE\",\"migrate\":true}|" ] && ! grep -q 'docker compose' "$STUB_LOG" \
+  && ok "seal-migrate resumes a pending migration (key from a 600 file): the migrate unseal only, no restart" \
+  || bad "seal-migrate resume" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+printf '%s\n' "$S_PENDING" "$S_PENDING" > "$SEQ"
+STUB_UNSEAL_ERR=1 runx d05 "$E5" "$R5" "$T/key.in" seal-migrate
+[ "$rc" -eq 1 ] && grep -q '^seal-migrate: FAIL: the node refused the migrate unseal' "$T/out" \
+  && ok "seal-migrate: a refused migrate unseal is a FAIL, exit 1" || bad "seal-migrate refused migrate" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+printf '%s\n' "$S_DONE" > "$SEQ"
+: > "$STUB_STDIN"
+runx d05 "$E5" "$R5" "$T/key.in" seal-migrate
+[ "$rc" -eq 0 ] && grep -q '^seal-migrate: already done' "$T/out" && ! [ -s "$STUB_STDIN" ] && [ -e "$R5/seal-migrate-done" ] \
+  && ok "seal-migrate on a migrated node: already done, no key sent" || bad "seal-migrate already done" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+runx d05 "$E5" "$R5" $N up-shamir
+expect_denied "up-shamir after seal-migrate refuses" "seal migration is done"
+run d05 "$E5" "$R5" up
+[ "$rc" -eq 0 ] && grep -qx "OPENBAO_ADDR=10.0.0.64 docker compose -f /.*/scripts/docker/openbao/compose.yml up -d" "$STUB_LOG" \
+  && ok "up after seal-migrate starts the node again" || bad "up after seal-migrate" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+unset STUB_SEAL_SEQ
+
+# --- fingerprint ---------------------------------------------------------------------------------------
+mkdir -p "$STUB_API"
+echo '{"data":{"token/":{"type":"token","accessor":"auth_token_x"},"jwt-gitlab/":{"type":"jwt"}}}' > "$STUB_API/sys_auth"
+echo '{"data":{"secret/":{"type":"kv","options":{"version":"2"}},"sys/":{"type":"system"},"cubbyhole/":{"type":"cubbyhole"},"old/":{"type":"kv","options":null}}}' > "$STUB_API/sys_mounts"
+echo '{"data":{"keys":["default","root","hub"]}}' > "$STUB_API/sys_policies_acl"
+echo '{"data":{"keys":["alpha","beta/","gamma"]}}' > "$STUB_API/secret_metadata_"
+echo '{"data":{"keys":["delta","epsilon/"]}}' > "$STUB_API/secret_metadata_beta_"
+echo '{"data":{"keys":["zeta"]}}' > "$STUB_API/secret_metadata_beta_epsilon_"
+want_fp='auth_methods 2|auth jwt-gitlab/ jwt|auth token/ token|secret_mounts 4|mount cubbyhole/ cubbyhole|mount old/ kv kv1|mount secret/ kv kv2|mount sys/ system|policies 3|kv old/ keys 0|kv secret/ keys 4|'
+: > "$STUB_STDIN"
+STUB_HOST=d05 OPENBAO_ETC_DIR="$E5" OPENBAO_ROOT_DIR="$R5" bash "$T/scripts/d05/apps/openbao/openbao.sh" fingerprint node \
+  > "$T/fp.out" 2> "$T/fp.err" < "$T/token.in"; rc=$?
+cat "$T/fp.out" "$T/fp.err" >> "$ALL"
+[ "$rc" -eq 0 ] && [ "$(tr '\n' '|' < "$T/fp.out")" = "$want_fp" ] \
+  && ok "fingerprint node: counts and mount paths only, one line each, stable order (4 kv keys, recursive)" \
+  || bad "fingerprint node" "rc=$rc $(tr '\n' '|' < "$T/fp.out") $(tr '\n' ' ' < "$T/fp.err")"
+grep -q -- "--cacert .* --resolve openbao:8200:10.0.0.64 -H @- -w" "$STUB_LOG" && grep -q 'https://openbao:8200/v1/secret/metadata/beta/epsilon/?list=true' "$STUB_LOG" \
+  && ok "fingerprint node: the committed CA, the name openbao at d05, the token header from stdin, LIST by ?list=true" \
+  || bad "fingerprint node requests"
+[ "$(sort -u "$STUB_STDIN")" = "X-Vault-Token: $TOKEN_PHRASE" ] && ok "fingerprint: the token only as a header on curl's stdin" \
+  || bad "fingerprint: the token on stdin" "$(sort -u "$STUB_STDIN" | wc -l) distinct lines"
+grep -q -E 'alpha|delta|zeta|hub|auth_token_x' "$T/fp.out" && bad "fingerprint prints no key name, policy name or accessor" \
+  || ok "fingerprint prints no key name, policy name or accessor"
+runx d05 "$E5" "$R5" $N fingerprint https://vault.asyla.org "$T/token.file"
+[ "$rc" -eq 0 ] && [ "$(grep -v '^\[openbao\]' "$T/out" | tr '\n' '|')" = "$want_fp" ] && ! grep -q -- '--cacert' "$STUB_LOG" \
+  && grep -q ' https://vault.asyla.org/v1/sys/auth$' "$STUB_LOG" \
+  && ok "fingerprint https://vault.asyla.org (token from a 600 file): system trust, same lines" \
+  || bad "fingerprint vault.asyla.org" "rc=$rc $(tr '\n' '|' < "$T/out")"
+runx d05 "$E5" "$R5" "$T/token.in" fingerprint http://vault.asyla.org
+expect_denied "fingerprint with a target that is not node or https:// refuses" "TARGET is node"
+runx test01 "$T/t1e" "$T/t1r" "$T/token.in" fingerprint node
+expect_denied "fingerprint node on a host that is no node refuses" "not an OpenBao node"
+mv "$STUB_API/sys_auth" "$STUB_API/sys_auth.away"
+runx d05 "$E5" "$R5" "$T/token.in" fingerprint node
+[ "$rc" -eq 1 ] && grep -q 'fingerprint: HTTP 404 for sys/auth' "$T/out" && ok "fingerprint: a failed read is exit 1, one line" \
+  || bad "fingerprint failed read" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+mv "$STUB_API/sys_auth.away" "$STUB_API/sys_auth"
+runx d05 "$E5" "$R5" $N fingerprint node
+expect_denied "fingerprint with no token on stdin refuses" "empty"
+
+# --- snapshot ------------------------------------------------------------------------------------------
+export STUB_SEAL_STATUS="$S_PENDING"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot "$R5/snapshots"
+expect_denied "snapshot of a sealed node refuses" "not unsealed"
+export STUB_SEAL_STATUS="$S_DONE"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot snapshots
+expect_denied "snapshot with a relative DEST_DIR refuses" "not an absolute path"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot "$R5/data"
+expect_denied "snapshot into data/ refuses" "inside data/"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot "$T/no/such/dir"
+expect_denied "snapshot into a folder that cannot be made refuses" "not a directory"
+runx d04 "$E4" "$R4" "$T/token.in" snapshot "$R4"
+expect_denied "snapshot without the flag refuses" "not cut over"
+: > "$STUB_STDIN"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot "$R5/snapshots"
+snap="$(ls "$R5/snapshots"/openbao-d05-*.snap 2>/dev/null | head -n 1)"
+if [ "$rc" -eq 0 ] && [ -s "$snap" ] && grep -q "^snapshot: ok: $snap (.* bytes, mode 600, sha256 [0-9a-f]\{64\}); restore it only on test01" "$T/out" \
+   && [ "$(stat -f %Lp "$snap" 2>/dev/null || stat -c %a "$snap")" = 600 ] \
+   && [ "$(stat -f %Lp "$R5/snapshots" 2>/dev/null || stat -c %a "$R5/snapshots")" = 700 ] \
+   && grep -q -- "-H @- -o $R5/snapshots/openbao-d05-.*\.snap\.part https://openbao:8200/v1/sys/storage/raft/snapshot" "$STUB_LOG" \
+   && [ "$(cat "$STUB_STDIN")" = "X-Vault-Token: $TOKEN_PHRASE" ]; then
+  ok "snapshot: GET sys/storage/raft/snapshot to DEST_DIR (made 700), file mode 600, token header on stdin"
+else bad "snapshot" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
+unset STUB_SEAL_STATUS
+
+# --- the window's secrets never printed, never in an argv ---------------------------------------------
+# $ALL holds every output and every stub argv ($STUB_LOG); only $STUB_STDIN holds what went on stdin.
+grep -qF "$KEY_PHRASE" "$ALL" && bad "the old Shamir key never in an output or an argv" || ok "the old Shamir key never in an output or an argv"
+grep -qF "$TOKEN_PHRASE" "$ALL" && bad "the token never in an output or an argv" || ok "the token never in an output or an argv"
+
 # --- a host that is no node (a replica such as test01) ----------------------------------------------
 run test01 "$T/t1e" "$T/t1r" up
 expect_refused "up on a host not in nodes.conf refuses" "not an OpenBao node"
@@ -254,8 +556,34 @@ for h, addr in nodes.items():
         bad.append(f"{h}: the openbao [[app]] {apps}")
     elif set(apps[0].get("switch_env", {})) - switches:
         bad.append(f"{h}: switch_env names switches openbao.sh lacks: {set(apps[0]['switch_env']) - switches}")
-    elif any(apps[0]["switch_env"].values()):
-        bad.append(f"{h}: an openbao switch takes a value")
+    else:
+        env, args = apps[0]["switch_env"], apps[0].get("switch_args", {})
+        # The cutover window's switches; only the three that read a secret name a VAR (one stdin line).
+        want_vars = {"seal-migrate": ["OPENBAO_RECOVERY_KEY"], "fingerprint": ["OPENBAO_ROOT_TOKEN"],
+                     "snapshot": ["OPENBAO_ROOT_TOKEN"]}
+        missing = {"migrate-in", "up-shamir", "seal-migrate", "fingerprint", "snapshot"} - set(env)
+        if missing:
+            bad.append(f"{h}: switch_env lacks {sorted(missing)}")
+        for sw, names in env.items():
+            if names != want_vars.get(sw, []):
+                bad.append(f"{h}: switch_env {sw} = {names}, want {want_vars.get(sw, [])}")
+        # switch_args: one anchored pattern each, admitting the window's paths and targets only.
+        cases = {"migrate-in": (["/mnt/docker/openbao/migrate-source"], ["/mnt/docker/openbao/data", "/tmp/x"]),
+                 "fingerprint": (["node", "https://vault.asyla.org"], ["https://vault.asyla.org.evil", "http://vault.asyla.org", "d04"]),
+                 "snapshot": (["/mnt/docker/openbao/snapshots"], ["/mnt/docker/openbao/data", "/mnt/docker/openbao/config"])}
+        if set(args) != set(cases):
+            bad.append(f"{h}: switch_args names {sorted(args)}, want {sorted(cases)}")
+        for sw, (yes, no) in cases.items():
+            pats = args.get(sw, [])
+            if len(pats) != 1 or not (pats[0].startswith("^") and pats[0].endswith("$")):
+                bad.append(f"{h}: switch_args {sw} {pats}")
+                continue
+            if not all(re.fullmatch(pats[0], a) for a in yes) or any(re.fullmatch(pats[0], a) for a in no):
+                bad.append(f"{h}: switch_args {sw} pattern {pats[0]} admits the wrong ARGs")
+specs = [tomllib.load(open(f"{repo}/{h}/host.toml", "rb")) for h in sorted(nodes)]
+blocks = [[a for a in s.get("app", []) if a["name"] == "openbao"] for s in specs]
+if any(b != blocks[0] for b in blocks):
+    bad.append("the openbao [[app]] differs between d04, d05 and d06")
 for b in bad:
     print(b)
 sys.exit(1 if bad else 0)
