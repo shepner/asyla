@@ -248,7 +248,7 @@ services:
   # gateway since asyla #1935 (its comment, below). Not on a replica: it
   # reads production's OpenBao.
   # It signs in by its SPIFFE identity (theOrg compose.loki-gateway-spiffe.yml at 40afd21; asyla
-  # #1835). What emporia-collector's comment (below) says of that holds here too: the socket, the
+  # #1835; the image is at 5d0d4422 since asyla #2395). What emporia-collector's comment (below) says of that holds here too: the socket, the
   # start, the pin, and no OPENBAO_WRAPPED_TOKEN (with both the gateway exits 2). After a start it
   # answers nobody until its login and until it has read the record of every account: one account
   # that its policy does not let it read, or whose record is not stored, keeps it waiting
@@ -256,7 +256,7 @@ services:
   # The other two gateways run the same program at the same pin and sign in the same way (asyla
   # #1848), each with its own role, accounts and prefix.
   loki-gateway:
-    image: gitea.asyla.org/theorg/observability-loki-gateway:40afd21b0975e66b9ed69ca3b35c682a77c776db@sha256:76aa4c92074be819e40760b290cd75729d5c4a365d4b1a9c6dd76e0bbb2ca436
+    image: gitea.asyla.org/theorg/observability-loki-gateway:5d0d44227171672ac838b95876f1c10e37425a76@sha256:09c9ca3a7e95df8a8fcfef2cca8bcdc5174c5637eba0974a25e4458355cd9614
     container_name: loki-gateway-1
     environment:
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
@@ -307,7 +307,7 @@ services:
   # `/loki-gateway healthcheck`, GET /ready, forwarded to prometheus-ingest's /-/ready, and /healthz).
   # It signs in by its SPIFFE identity as loki-gateway does (asyla #1848; the same pin).
   prometheus-write-gateway:
-    image: gitea.asyla.org/theorg/observability-loki-gateway:40afd21b0975e66b9ed69ca3b35c682a77c776db@sha256:76aa4c92074be819e40760b290cd75729d5c4a365d4b1a9c6dd76e0bbb2ca436
+    image: gitea.asyla.org/theorg/observability-loki-gateway:5d0d44227171672ac838b95876f1c10e37425a76@sha256:09c9ca3a7e95df8a8fcfef2cca8bcdc5174c5637eba0974a25e4458355cd9614
     container_name: prometheus-write-gateway-1
     environment:
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
@@ -357,7 +357,7 @@ services:
   # Not on a replica: it reads production's OpenBao.
   # It signs in by its SPIFFE identity as loki-gateway does (asyla #1848; the same pin).
   pushgateway-gateway:
-    image: gitea.asyla.org/theorg/observability-loki-gateway:40afd21b0975e66b9ed69ca3b35c682a77c776db@sha256:76aa4c92074be819e40760b290cd75729d5c4a365d4b1a9c6dd76e0bbb2ca436
+    image: gitea.asyla.org/theorg/observability-loki-gateway:5d0d44227171672ac838b95876f1c10e37425a76@sha256:09c9ca3a7e95df8a8fcfef2cca8bcdc5174c5637eba0974a25e4458355cd9614
     container_name: pushgateway-gateway-1
     environment:
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
@@ -556,7 +556,7 @@ services:
   # commit here (README.md). The same holds for every service here that
   # signs in by its SPIFFE identity.
   emporia-collector:
-    image: gitea.asyla.org/theorg/observability-emporia-collector:19012224e30a1cfa1b53fc42c1d21d95f23e07cf@sha256:b2a8b053facbf210d39405b54febbc0b64528ba9424caac6273fb49aa7e9a741
+    image: gitea.asyla.org/theorg/observability-emporia-collector:5d0d44227171672ac838b95876f1c10e37425a76@sha256:29056b628221e47587ad8264931f72e9937af2dec8f3bc1c7dfc280ae8dcbce0
     container_name: emporia-collector-1
     depends_on:
       prometheus-trends:
@@ -588,11 +588,11 @@ services:
   # HOME_ASSISTANT_TOKEN_KV is a plain path, the field HOME_ASSISTANT_TOKEN_FIELD (default value).
   # Port 9119 is not published: only observability-net reaches it.
   # It signs in by its SPIFFE identity (theOrg compose.scrape-proxy-spiffe.yml at 40afd21; asyla
-  # #1835). What emporia-collector's comment says of that holds here too: the socket, the start, the
+  # #1835; the image is at 5d0d4422 since asyla #2395). What emporia-collector's comment says of that holds here too: the socket, the start, the
   # pin, and no OPENBAO_WRAPPED_TOKEN (with both the proxy exits 2). After a start it answers 503 for
   # Home Assistant until its login; once it has read the token, it needs no login for that.
   scrape-proxy:
-    image: gitea.asyla.org/theorg/observability-scrape-proxy:40afd21b0975e66b9ed69ca3b35c682a77c776db@sha256:519512161804631b916b85b530ad993ce87f7c4c8243d41c158a230a84c309e8
+    image: gitea.asyla.org/theorg/observability-scrape-proxy:5d0d44227171672ac838b95876f1c10e37425a76@sha256:3b2b49141f508ae275e9f9ceae726b521b8c6c2436001193369255e843693b8f
     container_name: scrape-proxy-1
     environment:
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
@@ -692,7 +692,7 @@ services:
   # vector after 10 minutes. depends_on orders a deploy; after a reboot restart policies ignore it,
   # which is why the entrypoint waits.
   vector:
-    image: gitea.asyla.org/theorg/observability-vector-spiffe:14476a2cb0edd22a1dc553fabf4f49d466589b41@sha256:ab58ea8d60eaba8072d81d4b4a7fad0bf58de74f94f290c37657f77258e2b3b9
+    image: gitea.asyla.org/theorg/observability-vector-spiffe:5d0d44227171672ac838b95876f1c10e37425a76@sha256:72c2f3ce34186452f93829f196433648e02ae1f4438290276090ee6c7d8ff3cb
     # SecretSpec starts Vector as its child and forwards signals, but reaps no grandchildren: an init
     # process does (theOrg's compose.vector-spiffe.yml).
     init: true

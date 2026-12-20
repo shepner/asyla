@@ -473,13 +473,13 @@ Open, not decided: the plan recommends the read-only Docker proxy first (asyla #
 
 Why: vector-1 pushed to `loki:3100` with no account. It now pushes through loki-gateway (`https://loki.asyla.org`) as the
 Loki account `vector-observability`, whose password it reads from OpenBao after signing in as `spiffe-observability-vector`
-(secrets-vault 9e401e41, #97). Its image is theOrg observability 14476a2c (PR 407), `observability-vector-spiffe`, pinned
-by digest in `compose.yml` like the other holders. Order, each step done before the next:
+(secrets-vault 9e401e41, #97). Its image was theOrg observability 14476a2c (PR 407), and is 5d0d4422 since asyla #2395
+(the registry lost 14476a2c), `observability-vector-spiffe`, pinned by digest in `compose.yml` like the other holders. Order, each step done before the next:
 
 1. Asyla-hosts MR !28: record the account (`loki_accounts.py --registry loki`), merge, install the scripts on d06
    ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy), step 2) and run `deploy_role.py`.
 2. MR !29 merged, then `build_host.py d05 build --apply --only apps --app workload-identity` (the role and holder on d05).
-3. Nothing to do in Gitea: it keeps 14476a2c ([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4).
+3. Nothing to do in Gitea: it keeps the pinned image ([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4).
 4. Before merging this, never during a deploy, from a checkout of this change (d06 only; nothing of the stack started, nothing minted):
    `cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 projects/asyla-hosts/d06/apps/observability/deploy_role.py --vector-precheck`.
    It must pass all three: (1) a throwaway container with vector's labels signs in as `spiffe-observability-vector` and reads
@@ -1206,7 +1206,7 @@ of them, and a new `latest` moves none of them. `deploy_role.py` takes one pin t
 references (repository, tag and digest), so a service of the same repository at `latest` (after a back-out) is not mixed up with the
 pin: when a heal goes on without the pin, it still checks the image at `latest`.
 
-vector's `PATHS` are what theOrg's `Dockerfile.vector` copies into its `spiffe` target (at 14476a2c): the Vector stage's
+vector's `PATHS` are what theOrg's `Dockerfile.vector` copies into its `spiffe` target (the same at 14476a2c and 5d0d4422): the Vector stage's
 configs and entrypoint, and `vector-secretspec` (SecretSpec's profile and config, `spiffe-entrypoint.sh`).
 alert-relay's `PATHS` are what theOrg's `Dockerfile.alert-relay` copies (at 3572ad8). Its pin was, until 2026-12-15, the merge of observability PR 403;
 that image is an OCI index whose provenance names 3572ad8. Its pin is now the merge of observability PR 419, 3671c67 (asyla #1154: the Vikunja 500 retry); 3572ad8 is the one before it. `deploy_role.py` refuses a pin whose commit or digest is zeros, the
