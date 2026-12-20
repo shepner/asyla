@@ -160,8 +160,12 @@ run d05 "$E5" "$R5" verify
 [ "$rc" -eq 0 ] && [ "$(cat "$T/out")" = "not cut over" ] && ! grep -q curl "$STUB_LOG" \
   && ok "verify without the flag: \"not cut over\", exit 0" || bad "verify without the flag" "rc=$rc $(cat "$T/out")"
 
+# The copy step (B3) makes the folder with sudo, so it is not this user's to write (here: mode 555;
+# the stub sudo cannot chown, the real one makes it this user's): cutover-allow takes it back.
+chmod 555 "$R5"
 run d05 "$E5" "$R5" cutover-allow
-[ "$rc" -eq 0 ] && [ -e "$R5/cutover-ok" ] && ok "cutover-allow sets the flag" || bad "cutover-allow sets the flag" "rc=$rc"
+[ "$rc" -eq 0 ] && [ -e "$R5/cutover-ok" ] && [ -w "$R5" ] && ok "cutover-allow sets the flag, also in a folder sudo made (B3)" \
+  || bad "cutover-allow sets the flag" "rc=$rc $(tr '\n' ' ' < "$T/out")"
 
 run d05 "$E5" "$R5" up
 expect_refused "up with no seal key refuses" "seal key"
@@ -300,8 +304,19 @@ expect_denied "migrate-in with a .. in SRC_DIR refuses" "not an absolute path"
 runx d05 "$E5" "$R5" $N migrate-in "$R5/data/old"
 expect_denied "migrate-in with SRC_DIR inside data/ refuses" "inside data/"
 runx d05 "$E5" "$R5" $N migrate-in "$SRC"
+expect_denied "migrate-in with no auth/ in SRC_DIR refuses" "has no auth/"
+mkdir -p "$SRC/auth"
+runx d05 "$E5" "$R5" $N migrate-in "$SRC"
 expect_denied "migrate-in with no logical/ in SRC_DIR refuses" "has no logical/"
-mkdir -p "$SRC/logical"
+# The runbook's copy (core, sys, logical) lost auth/'s users and roles in the test01 rehearsal.
+mv "$SRC/auth" "$SRC/auth.away"; mkdir -p "$SRC/logical"
+runx d05 "$E5" "$R5" $N migrate-in "$SRC"
+expect_denied "migrate-in with core, sys and logical only (no auth/: its users and roles) refuses" "has no auth/"
+mv "$SRC/auth.away" "$SRC/auth"
+touch "$SRC/.unseal_key"
+runx d05 "$E5" "$R5" $N migrate-in "$SRC"
+expect_denied "migrate-in with a dotfile in SRC_DIR (the old key or token) refuses" "holds a dotfile"
+rm -f "$SRC/.unseal_key"
 STUB_RUNNING=1 runx d05 "$E5" "$R5" $N migrate-in "$SRC"
 expect_denied "migrate-in while an openbao container runs refuses" "container runs"
 touch "$R5/data/leftover"
@@ -421,7 +436,10 @@ echo '{"data":{"keys":["default","root","hub"]}}' > "$STUB_API/sys_policies_acl"
 echo '{"data":{"keys":["alpha","beta/","gamma"]}}' > "$STUB_API/secret_metadata_"
 echo '{"data":{"keys":["delta","epsilon/"]}}' > "$STUB_API/secret_metadata_beta_"
 echo '{"data":{"keys":["zeta"]}}' > "$STUB_API/secret_metadata_beta_epsilon_"
-want_fp='auth_methods 2|auth jwt-gitlab/ jwt|auth token/ token|secret_mounts 4|mount cubbyhole/ cubbyhole|mount old/ kv kv1|mount secret/ kv kv2|mount sys/ system|policies 3|kv old/ keys 0|kv secret/ keys 4|'
+# An auth method's own entries (roles here) are counted: a copy without the storage's auth/ folder
+# keeps the method and loses them (the test01 rehearsal); token/ has no roles (404: 0).
+echo '{"data":{"keys":["rolename_q","rolename_r"]}}' > "$STUB_API/auth_jwt-gitlab_role"
+want_fp='auth_methods 2|auth jwt-gitlab/ jwt role 2|auth token/ token roles 0|secret_mounts 4|mount cubbyhole/ cubbyhole|mount old/ kv kv1|mount secret/ kv kv2|mount sys/ system|policies 3|kv old/ keys 0|kv secret/ keys 4|'
 : > "$STUB_STDIN"
 STUB_HOST=d05 OPENBAO_ETC_DIR="$E5" OPENBAO_ROOT_DIR="$R5" bash "$T/scripts/d05/apps/openbao/openbao.sh" fingerprint node \
   > "$T/fp.out" 2> "$T/fp.err" < "$T/token.in"; rc=$?
@@ -434,7 +452,7 @@ grep -q -- "--cacert .* --resolve openbao:8200:10.0.0.64 -H @- -w" "$STUB_LOG" &
   || bad "fingerprint node requests"
 [ "$(sort -u "$STUB_STDIN")" = "X-Vault-Token: $TOKEN_PHRASE" ] && ok "fingerprint: the token only as a header on curl's stdin" \
   || bad "fingerprint: the token on stdin" "$(sort -u "$STUB_STDIN" | wc -l) distinct lines"
-grep -q -E 'alpha|delta|zeta|hub|auth_token_x' "$T/fp.out" && bad "fingerprint prints no key name, policy name or accessor" \
+grep -q -E 'alpha|delta|zeta|hub|auth_token_x|rolename' "$T/fp.out" && bad "fingerprint prints no key name, policy name or accessor" \
   || ok "fingerprint prints no key name, policy name or accessor"
 runx d05 "$E5" "$R5" $N fingerprint https://vault.asyla.org "$T/token.file"
 [ "$rc" -eq 0 ] && [ "$(grep -v '^\[openbao\]' "$T/out" | tr '\n' '|')" = "$want_fp" ] && ! grep -q -- '--cacert' "$STUB_LOG" \

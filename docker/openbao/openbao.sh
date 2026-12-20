@@ -37,15 +37,19 @@
 # line on stdin when that argument is - or absent (app_switch.sh VAR, or a pipe); never an argument
 # itself. It must be one line without " or \ (it goes into a JSON body); it is never printed.
 #   migrate-in SRC_DIR  SRC_DIR (absolute, outside data/) holds a copy of the old 2.6.2 file
-#                  storage (core, sys, logical; owner 62100). Refuses unless this is a node, the flag
-#                  is set, no openbao container runs and data/ is empty. Renders config/migrate.hcl
+#                  storage: every folder of it, its dotfiles (.unseal_key, .root_token) not (owner
+#                  62100). That is auth, core, logical and sys: auth/ holds the auth methods' own
+#                  entries (userpass users, approle and jwt roles); a copy of core, sys and logical
+#                  only kept the methods and lost those (the test01 rehearsal, 2026-12-20). Refuses
+#                  unless this is a node, the flag is set, SRC_DIR has those four folders and no
+#                  dotfile, no openbao container runs and data/ is empty. Renders config/migrate.hcl
 #                  (storage_source file /src, storage_destination raft /openbao/data with this
 #                  node_id, cluster_addr) and runs `bao operator migrate` once, in a throwaway
 #                  container of compose.yml's pinned image, as 62100, with no network; passes only on
 #                  its "Success!" line. Then sets SRC_DIR mode 000 (nothing reads the old copy again;
-#                  the lock the migration leaves in it stays with it) and writes the marker
-#                  migrate-done. Prints one summary line (the number of keys copied). Run again
-#                  after success: "already done", exit 0.
+#                  the migration's lock, core/migration, is removed by it when done: the rehearsal
+#                  found no file left) and writes the marker migrate-done. Prints one summary line
+#                  (the number of keys copied). Run again after success: "already done", exit 0.
 #   up-shamir      Start the migrated node with the Shamir seal it brought: the config WITHOUT the
 #                  seal "static" block (config shamir), the container recreated. Refuses unless
 #                  migrate-done is there, seal-migrate-done is not, and data/ is not empty, and as
@@ -253,7 +257,10 @@ do_tls_init() {
 
 do_cutover_allow() {
   is_node || die "$NODE is not an OpenBao node ($NODES_CONF)"
-  mkdir -p "$ROOT_DIR"
+  # This user's folder (the flag, config/, the markers are written as this user), also when the
+  # cutover's copy step made it first with sudo (B3's `sudo install -d .../migrate-source`: root's,
+  # so a plain touch failed in the test01 rehearsal). data/ and migrate-source/ stay 62100's.
+  sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 "$ROOT_DIR"
   touch "$FLAG"
   echo "cutover-ok set on $NODE: up starts the node once the seal key and the certificates check out"
 }
@@ -387,9 +394,12 @@ do_migrate_in() {
     echo "migrate-in: already done ($(head -n 1 "$MIGRATED"))"
     return 0
   fi
-  for d in core sys logical; do
-    sudo test -d "$src/$d" 2>/dev/null || deny "SRC_DIR $src has no $d/ (a copy of the old file storage: core, sys, logical)"
+  for d in auth core logical sys; do
+    sudo test -d "$src/$d" 2>/dev/null \
+      || deny "SRC_DIR $src has no $d/ (copy every folder of the old file storage, its dotfiles not: auth, core, logical, sys)"
   done
+  [ -z "$(sudo find "$src" -mindepth 1 -maxdepth 1 -name '.*' 2>/dev/null | head -n 1)" ] \
+    || deny "SRC_DIR $src holds a dotfile (the old .unseal_key or .root_token?): copy the storage folders only"
   container_running && deny "an openbao container runs on $NODE (down first)"
   data_empty || deny "data/ ($DATA_DIR) is not empty; migrate-in writes only into an empty raft"
   image="$(pinned_image)"

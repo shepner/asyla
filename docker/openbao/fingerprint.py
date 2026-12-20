@@ -11,7 +11,8 @@ openbao.sh verify does); without them, system trust (https://vault.asyla.org).
 
 Prints on stdout, one line per item, in a stable order (so a before and an after can be diffed):
     auth_methods N
-    auth PATH TYPE            (one per auth method)
+    auth PATH TYPE [LIST N]   (one per auth method; LIST N: its users, roles or certs by count,
+                              for the types in AUTH_LISTS)
     secret_mounts N
     mount PATH TYPE [kvVERSION]  (one per secret mount)
     policies N               (ACL policies, by count only)
@@ -25,6 +26,12 @@ import subprocess
 import sys
 
 MAX_KEYS = 200000
+# What an auth method holds besides its mount entry, listed under auth/PATH/LIST. Its entries live in
+# their own storage folder (auth/<uuid>/ in the file storage, beside core, sys and logical: the test01
+# rehearsal of 2026-12-20 found a copy without it keeps the method and loses its users and roles), so
+# the before/after diff counts them.
+AUTH_LISTS = {"userpass": "users", "approle": "role", "jwt": "role", "oidc": "role",
+              "kubernetes": "role", "cert": "certs", "token": "roles"}
 
 
 def main():
@@ -65,7 +72,13 @@ def main():
     auth = table(get("sys/auth"))
     lines.append(f"auth_methods {len(auth)}")
     for p in sorted(auth):
-        lines.append(f"auth {p} {auth[p]['type']}")
+        t = auth[p]["type"]
+        what = AUTH_LISTS.get(t)
+        if what:
+            d = get(f"auth/{p}{what}", listing=True) or {}
+            lines.append(f"auth {p} {t} {what} {len((d.get('data') or {}).get('keys') or [])}")
+        else:
+            lines.append(f"auth {p} {t}")
     mounts = table(get("sys/mounts"))
     lines.append(f"secret_mounts {len(mounts)}")
     kv = []
