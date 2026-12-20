@@ -1,0 +1,14 @@
+# Runs dsf-intake-watch.service every 5 minutes, and 2 minutes after a boot. Each run counts the last
+# 60 minutes, so the monitor (every 15 minutes) sees every burst. Installed only by
+# `dsf_intake_watch.py install`, once the operator has approved this schedule for d03.
+[Unit]
+Description=dsf-intake: count the dog-info page's refusals, every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*:0/5
+AccuracySec=5s
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

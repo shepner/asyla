@@ -1,0 +1,15 @@
+# dsf-intake watch (asyla #2380): counts the dog-info page's refusals in Docker's logs (Caddy's dsf_tarpit,
+# the page's intake_limit lines) and writes /mnt/docker/dsf-intake-watch/status.json for host-maintenance's
+# monitor. A template: `dsf_intake_watch.py install` fills in the words between two @. No secret.
+[Unit]
+Description=dsf-intake: count the dog-info page's refusals (dsf_intake_watch.py run)
+After=docker.service
+RequiresMountsFor=/mnt/docker
+
+[Service]
+Type=oneshot
+# A user in the docker group: it reads `docker logs`.
+User=@USER@
+ExecStart=@SCRIPT@ run
+# Two `docker logs` (Caddy, the page) of up to 2 minutes each.
+TimeoutStartSec=300
