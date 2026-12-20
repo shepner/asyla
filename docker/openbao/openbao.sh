@@ -25,7 +25,15 @@
 #                  raft and recovery_seal.
 #   config [shamir|migrate]  Print the openbao.hcl up would write; with shamir, up-shamir's (no seal
 #                  block); with migrate, migrate-in's migrate.hcl (read-only; none holds a secret).
-#   status | logs | down
+#   status | logs
+#   down           Stop and remove this node's container (docker compose down of the project openbao:
+#                  no -v, no image removal; data/, config/, the seal key, the TLS key and the markers
+#                  stay). With no container: "already down", exit 0.
+#   restart        docker compose restart of this node's container, then polls sys/health?standbyok=true
+#                  (committed certificates, name openbao) until it answers and, while sealed, a little
+#                  longer for the static seal's auto-unseal; prints "restart: ok: <node> answers,
+#                  unsealed" or "..., sealed" (exit 0 both: verify judges). Refuses (exit 2) with no
+#                  container (up starts one); no answer at all is a FAIL, exit 1.
 #
 # The cutover window (secrets-vault docs/production-cutover.md B3-B8; the order the test01 drill
 # proved, secrets-vault scripts/static-drill/host.sh): on the one node that takes the old data,
@@ -45,8 +53,8 @@
 #                  dotfile, no openbao container runs and data/ is empty. Renders config/migrate.hcl
 #                  (storage_source file /src, storage_destination raft /openbao/data with this
 #                  node_id, cluster_addr) and runs `bao operator migrate` once, in a throwaway
-#                  container of compose.yml's pinned image, as 62100, with no network; passes only on
-#                  its "Success!" line. Then sets SRC_DIR mode 000 (nothing reads the old copy again;
+#                  container of compose.yml's pinned image, as 62100, with no network (the marker
+#                  migrate-started written first); passes only on its "Success!" line. Then sets SRC_DIR mode 000 (nothing reads the old copy again;
 #                  the migration's lock, core/migration, is removed by it when done: the rehearsal
 #                  found no file left) and writes the marker migrate-done. Prints one summary line
 #                  (the number of keys copied). Run again after success: "already done", exit 0.
@@ -77,6 +85,20 @@
 #                  parent is writable); prints its path, size and sha256.
 #                  Refuses unless the node answers unsealed. A snapshot is restored only on test01
 #                  (the drill's dr-snapshot-restore step), never onto a running node.
+# The rollback (secrets-vault docs/production-cutover.md), per node: down, then
+#   cutover-revoke  Remove the flag cutover-ok, so up refuses again (it starts nothing). Refuses while
+#                  an openbao container exists, running or stopped ("run down first"). No flag:
+#                  "already revoked", exit 0. The markers and data/ stay (reset-failed-migrate empties
+#                  a failed migration's).
+#   reset-failed-migrate  For a failed or abandoned migration only, so migrate-in can run again (from
+#                  a fresh copy in migrate-source/). Refuses outright where seal-migrate-done exists
+#                  (that node holds the live vault), and unless the flag exists, no openbao container
+#                  exists (down first) and migrate-in started here (the marker migrate-started, written
+#                  before its migrate runs, or migrate-done; a node that joined by retry_join has
+#                  neither, and its data/ is a live replica). Then empties data/ (the folder stays),
+#                  removes /mnt/docker/openbao/migrate-source (the copy of the old storage) and the
+#                  markers migrate-done and migrate-started, printing each path and how many entries
+#                  went (never a name inside).
 #
 # Files: the seal key /etc/asyla/openbao/seal.key is the host spec's [[secret]] (GitLab variable
 # OPENBAO_STATIC_SEAL_KEY, owner 62100, mode 600), installed by build_host.py's secrets phase. It and
@@ -107,6 +129,8 @@ CONFIG_DIR="$ROOT_DIR/config"
 DATA_DIR="$ROOT_DIR/data"
 FLAG="$ROOT_DIR/cutover-ok"
 MIGRATED="$ROOT_DIR/migrate-done"
+MIGRATE_STARTED="$ROOT_DIR/migrate-started"
+MIGRATE_SRC="$ROOT_DIR/migrate-source"
 SEAL_MIGRATED="$ROOT_DIR/seal-migrate-done"
 FINGERPRINT="$SCRIPT_DIR/fingerprint.py"
 # Waits: TRIES polls, 2 seconds apart.
@@ -410,6 +434,8 @@ do_migrate_in() {
   mv "$CONFIG_DIR/migrate.hcl.tmp" "$CONFIG_DIR/migrate.hcl"
   sudo install -d -o "$RUN_UID" -g "$RUN_UID" -m 700 "$DATA_DIR"
   info "bao operator migrate: $src (file) -> $DATA_DIR (raft, node_id $NODE), $image"
+  # Before data/ is written: reset-failed-migrate empties data/ only where this is.
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) from $src, node_id $NODE" > "$MIGRATE_STARTED"
   out="$(docker run --rm --name openbao-migrate --network none --user "$RUN_UID:$RUN_UID" \
     -v "$src:/src" -v "$DATA_DIR:/openbao/data" -v "$CONFIG_DIR/migrate.hcl:/migrate.hcl:ro" \
     --entrypoint bao "$image" operator migrate -config=/migrate.hcl 2>&1)" || rc=$?
@@ -563,9 +589,100 @@ print("verify: ok (static seal, raft, %s, %s)" % (shown["version"], role))
 ' "$health" "$seal" "$WANT_VERSION"
 }
 
-USAGE="usage: openbao.sh tls-init|cutover-allow|up|verify|config [shamir|migrate]|status|logs|down
+# ---- restart, down and the rollback ----------------------------------------------------------------
+
+# The project's container, running or stopped.
+container_exists() { docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx openbao; }
+# How many entries lie under $1 (0 when it is not there); read through sudo (62100's folders).
+entries() { { sudo find "$1" -mindepth 1 2>/dev/null || true; } | wc -l | tr -d ' '; }
+
+# This node's sys/health?standbyok=true: "unsealed", "sealed" or "down" (no JSON answer).
+health_state() {
+  local out
+  out="$(node_curl "$(node_url 'sys/health?standbyok=true')" 2>/dev/null)" || { echo down; return 0; }
+  python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+print("sealed" if d.get("sealed", True) else "unsealed")
+' "$out" 2>/dev/null || echo down
+}
+
+do_restart() {
+  local i st=down
+  is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
+  container_exists || deny "no openbao container on $NODE (up starts one)"
+  make_bundle
+  compose restart
+  for ((i = 0; i < TRIES; i++)); do
+    st="$(health_state)"
+    [ "$st" = down ] || break
+    sleep 2
+  done
+  [ "$st" != down ] || { echo "restart: FAIL: $NODE restarted but https://$ADDR:8200 gave no sys/health answer as $TLS_NAME"; exit 1; }
+  # The static seal unseals by itself a moment after the start.
+  i=0
+  while [ "$st" = sealed ] && [ "$i" -lt 15 ]; do
+    sleep 2
+    st="$(health_state)"
+    [ "$st" != down ] || st=sealed
+    i=$((i + 1))
+  done
+  echo "restart: ok: $NODE answers, $st"
+}
+
+do_down() {
+  is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
+  if ! container_exists; then
+    compose down
+    echo "down: already down on $NODE (no openbao container)"
+    return 0
+  fi
+  # Never -v or --rmi: the volumes are bind mounts (data/, config/, /etc/asyla/openbao) and stay.
+  compose down
+  echo "down: the openbao container on $NODE stopped and removed; data/, config/, keys, certificates and markers kept"
+}
+
+do_cutover_revoke() {
+  is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
+  container_exists && deny "an openbao container exists on $NODE (run down first)"
+  if ! [ -e "$FLAG" ]; then
+    echo "cutover-revoke: already revoked on $NODE (no $FLAG)"
+    return 0
+  fi
+  rm -f "$FLAG"
+  echo "cutover-revoke: $FLAG removed on $NODE: up refuses again; data/ and the markers stay"
+}
+
+do_reset_failed_migrate() {
+  local n
+  is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
+  ! [ -e "$SEAL_MIGRATED" ] || deny "$SEAL_MIGRATED is there: this node holds the live vault; never reset it"
+  [ -e "$FLAG" ] || deny "not cut over (no $FLAG): nothing of a migration to reset"
+  [ -e "$MIGRATE_STARTED" ] || [ -e "$MIGRATED" ] \
+    || deny "no $MIGRATE_STARTED or $MIGRATED: migrate-in never ran here (a joined node's data/ is a live replica)"
+  container_exists && deny "an openbao container exists on $NODE (run down first)"
+  n="$(entries "$DATA_DIR")"
+  if [ "$n" -gt 0 ]; then sudo find "$DATA_DIR" -mindepth 1 -delete; fi
+  echo "reset-failed-migrate: emptied $DATA_DIR ($n entries removed; the folder stays)"
+  if sudo test -e "$MIGRATE_SRC"; then
+    # migrate-in left it mode 000.
+    sudo chmod u+rwx "$MIGRATE_SRC"
+    n="$(entries "$MIGRATE_SRC")"
+    sudo rm -rf "$MIGRATE_SRC"
+    echo "reset-failed-migrate: removed $MIGRATE_SRC ($n entries)"
+  else
+    echo "reset-failed-migrate: no $MIGRATE_SRC"
+  fi
+  if [ -e "$MIGRATED" ]; then rm -f "$MIGRATED"; echo "reset-failed-migrate: removed $MIGRATED"; fi
+  rm -f "$MIGRATE_STARTED"
+  echo "reset-failed-migrate: removed $MIGRATE_STARTED"
+  echo "reset-failed-migrate: ok on $NODE; the flag stays; next: a fresh copy into $MIGRATE_SRC, then migrate-in"
+}
+
+USAGE="usage: openbao.sh tls-init|cutover-allow|up|verify|config [shamir|migrate]|status|logs|down|restart
        openbao.sh migrate-in SRC_DIR | up-shamir | seal-migrate [KEY_FILE|-]
-       openbao.sh fingerprint node|https://HOST [TOKEN_FILE|-] | snapshot DEST_DIR [TOKEN_FILE|-]"
+       openbao.sh fingerprint node|https://HOST [TOKEN_FILE|-] | snapshot DEST_DIR [TOKEN_FILE|-]
+       openbao.sh cutover-revoke | reset-failed-migrate"
 [ "$#" -ge 1 ] || die "$USAGE"
 sw="$1"
 shift
@@ -600,8 +717,9 @@ case "$sw" in
   logs)
     is_node || die "$NODE is not an OpenBao node ($NODES_CONF)"
     compose logs --tail 200 ;;
-  down)
-    is_node || die "$NODE is not an OpenBao node ($NODES_CONF)"
-    compose down ;;
+  down)                  do_down ;;
+  restart)               do_restart ;;
+  cutover-revoke)        do_cutover_revoke ;;
+  reset-failed-migrate)  do_reset_failed_migrate ;;
   *) die "unknown switch: $sw" ;;
 esac

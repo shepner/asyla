@@ -85,12 +85,15 @@ switch_env = { "oidc-plan" = ["GITEA_OIDC_CLIENT_SECRET"], "oidc-apply" = ["GITE
 # a token, as one line on stdin: here from the VAR named (app_switch.sh sends it), or piped straight
 # from the old vault's volume to `openbao.sh SWITCH -` over ssh while no vault answers. switch_args
 # pins migrate-in's source and snapshot's folder, and fingerprint's targets (node, the old vault).
+# restart and down act on this node's container only (down keeps data/, keys and certificates); the
+# rollback: down, then cutover-revoke (up refuses again), and reset-failed-migrate on a node whose
+# migration failed (refused where seal-migrate-done marks the live vault). None takes a value.
 [[app]]
 name = "openbao"
 start = ["up"]
 verify = ["verify"]
 restore = false
-switch_env = { "tls-init" = [], "cutover-allow" = [], "verify" = [], "status" = [], "config" = [], "migrate-in" = [], "up-shamir" = [], "seal-migrate" = ["OPENBAO_RECOVERY_KEY"], "fingerprint" = ["OPENBAO_ROOT_TOKEN"], "snapshot" = ["OPENBAO_ROOT_TOKEN"] }
+switch_env = { "tls-init" = [], "cutover-allow" = [], "verify" = [], "status" = [], "config" = [], "migrate-in" = [], "up-shamir" = [], "seal-migrate" = ["OPENBAO_RECOVERY_KEY"], "fingerprint" = ["OPENBAO_ROOT_TOKEN"], "snapshot" = ["OPENBAO_ROOT_TOKEN"], "restart" = [], "down" = [], "cutover-revoke" = [], "reset-failed-migrate" = [] }
 switch_args = { "migrate-in" = ['^/mnt/docker/openbao/migrate-source$'], "fingerprint" = ['^(node|https://vault\.asyla\.org)$'], "snapshot" = ['^/mnt/docker/openbao/snapshots$'] }
 
 [[external]]

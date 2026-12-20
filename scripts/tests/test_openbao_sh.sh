@@ -4,7 +4,9 @@
 # seal key never appears in any output; tls-init makes the key and the self-signed certificate and
 # prints only the certificate; each node's config names the other two in retry_join and not itself;
 # node_ids are unique; the seal key and TLS key are outside /mnt/docker; the ports bind the host's
-# address only; the container runs as 62100; nodes.conf agrees with each host.toml; verify.
+# address only; the container runs as 62100; nodes.conf agrees with each host.toml; verify; the
+# cutover window's steps; restart, down, cutover-revoke and reset-failed-migrate (refused on the
+# node that holds the live vault).
 # Runs from a temp copy of the tree with stub hostname, sudo, docker and curl first on PATH and the
 # real openssl (tls-init). No root, no Docker; nothing here reaches a host.
 #
@@ -33,10 +35,11 @@ done
 
 # Stubs. hostname: $STUB_HOST. sudo: runs the command as this user, without owners (no root here).
 # docker and curl: log their arguments to $STUB_LOG. docker ps names openbao when $STUB_RUNNING is
-# set; docker run (migrate-in's) prints the migration's lines and fills the raft folder, or fails
+# set, and docker ps -a also when $STUB_EXISTS is (a stopped container); docker run (migrate-in's) prints the migration's lines and fills the raft folder, or fails
 # with $STUB_MIGRATE_RC. curl appends what it reads on stdin (-H @-, --data-binary @-) to
 # $STUB_STDIN, never to $STUB_LOG; seal-status answers the next line of the file $STUB_SEAL_SEQ
-# (the last one stays), else $STUB_SEAL_STATUS, else fails as a node that is down; sys/unseal
+# (the last one stays), else $STUB_SEAL_STATUS, else fails as a node that is down; sys/health
+# answers $STUB_HEALTH (else unsealed), or fails as a node that is down with $STUB_HEALTH_DOWN; sys/unseal
 # answers an error when $STUB_UNSEAL_ERR is set; the API reads $STUB_API/<path with / as _> and needs
 # a token header; a snapshot is written to -o. sleep returns at once.
 printf '#!/bin/sh\necho "$STUB_HOST"\n' > "$T/bin/hostname"
@@ -55,7 +58,8 @@ cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 echo "OPENBAO_ADDR=$OPENBAO_ADDR docker $*" >> "$STUB_LOG"
 case "$1" in
-  ps) [ -z "${STUB_RUNNING:-}" ] || echo openbao ;;
+  ps) if [ "${2:-}" = -a ]; then [ -z "${STUB_RUNNING:-}${STUB_EXISTS:-}" ] || echo openbao
+      else [ -z "${STUB_RUNNING:-}" ] || echo openbao; fi ;;
   logs) echo "2026-12-20T00:00:00.000Z [INFO]  core: seal migration complete" ;;
   run)
     data="" prev=""
@@ -86,7 +90,8 @@ for a in "$@"; do
   prev="$a"
 done
 case "$url" in
-  *sys/health*) if [ -n "${STUB_HEALTH:-}" ]; then echo "$STUB_HEALTH"
+  *sys/health*) if [ -n "${STUB_HEALTH_DOWN:-}" ]; then echo "curl: (7) Failed to connect" >&2; exit 7
+                elif [ -n "${STUB_HEALTH:-}" ]; then echo "$STUB_HEALTH"
                 else echo '{"initialized":true,"sealed":false,"standby":true,"version":"2.7.4"}'; fi ;;
   *sys/seal-status*)
     if [ -n "${STUB_SEAL_SEQ:-}" ] && [ -s "$STUB_SEAL_SEQ" ]; then
@@ -324,8 +329,8 @@ runx d05 "$E5" "$R5" $N migrate-in "$SRC"
 expect_denied "migrate-in into a raft folder that is not empty refuses" "not empty"
 rm "$R5/data/leftover"
 STUB_MIGRATE_RC=3 runx d05 "$E5" "$R5" $N migrate-in "$SRC"
-[ "$rc" -eq 1 ] && grep -q '^migrate-in: FAIL' "$T/out" && [ ! -e "$R5/migrate-done" ] \
-  && ok "migrate-in: a failed operator migrate is a FAIL, exit 1, no marker" || bad "migrate-in failure" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+[ "$rc" -eq 1 ] && grep -q '^migrate-in: FAIL' "$T/out" && [ ! -e "$R5/migrate-done" ] && [ -s "$R5/migrate-started" ] \
+  && ok "migrate-in: a failed operator migrate is a FAIL, exit 1, no migrate-done (migrate-started written first)" || bad "migrate-in failure" "rc=$rc $(tr '\n' ' ' < "$T/out")"
 IMAGE="$(sed -n 's/^ *image: *//p' "$REPO/docker/openbao/compose.yml")"
 runx d05 "$E5" "$R5" $N migrate-in "$SRC"
 if [ "$rc" -eq 0 ] && grep -qx "migrate-in: ok: 3 keys copied from $SRC into raft (node_id d05); $SRC set mode 000; next: up-shamir" "$T/out" \
@@ -496,6 +501,94 @@ if [ "$rc" -eq 0 ] && [ -s "$snap" ] && grep -q "^snapshot: ok: $snap (.* bytes,
 else bad "snapshot" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
 unset STUB_SEAL_STATUS
 
+# --- restart -------------------------------------------------------------------------------------------
+runx test01 "$T/t1e" "$T/t1r" $N restart
+expect_denied "restart on a host that is no node refuses" "not an OpenBao node"
+runx d05 "$E5" "$R5" $N restart
+expect_denied "restart with no openbao container refuses" "no openbao container"
+STUB_EXISTS=1 runx d05 "$E5" "$R5" $N restart
+if [ "$rc" -eq 0 ] && [ "$(cat "$T/out")" = "restart: ok: d05 answers, unsealed" ] \
+   && grep -qx "OPENBAO_ADDR=10.0.0.64 docker compose -f /.*/scripts/docker/openbao/compose.yml restart" "$STUB_LOG" \
+   && grep -q -- "--cacert .* --resolve openbao:8200:10.0.0.64 https://openbao:8200/v1/sys/health?standbyok=true" "$STUB_LOG"; then
+  ok "restart: compose restart, then sys/health?standbyok=true as openbao with the committed CA: unsealed"
+else bad "restart" "rc=$rc $(tr '\n' ' ' < "$T/out") $(tr '\n' ' ' < "$STUB_LOG")"; fi
+STUB_EXISTS=1 STUB_HEALTH='{"initialized":true,"sealed":true,"standby":true,"version":"2.7.4"}' runx d05 "$E5" "$R5" $N restart
+[ "$rc" -eq 0 ] && [ "$(cat "$T/out")" = "restart: ok: d05 answers, sealed" ] \
+  && ok "restart on a node that stays sealed: reports sealed, exit 0 (verify judges)" || bad "restart sealed" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+STUB_EXISTS=1 STUB_HEALTH_DOWN=1 runx d05 "$E5" "$R5" $N restart
+[ "$rc" -eq 1 ] && grep -q '^restart: FAIL: d05 restarted but https://10.0.0.64:8200 gave no sys/health answer' "$T/out" \
+  && ok "restart with no answer: FAIL, exit 1" || bad "restart no answer" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+
+# --- down ----------------------------------------------------------------------------------------------
+runx test01 "$T/t1e" "$T/t1r" $N down
+expect_denied "down on a host that is no node refuses" "not an OpenBao node"
+STUB_RUNNING=1 runx d05 "$E5" "$R5" $N down
+if [ "$rc" -eq 0 ] && grep -q '^down: the openbao container on d05 stopped and removed' "$T/out" \
+   && grep -qx "OPENBAO_ADDR=10.0.0.64 docker compose -f /.*/scripts/docker/openbao/compose.yml down" "$STUB_LOG" \
+   && [ -e "$R5/data/vault.db" ] && [ -s "$E5/seal.key" ] && [ -s "$E5/tls/key.pem" ] && [ -s "$E5/tls/cert.pem" ] \
+   && [ -e "$R5/seal-migrate-done" ] && [ -e "$R5/cutover-ok" ] && [ -s "$R5/config/openbao.hcl" ]; then
+  ok "down: compose down only (no -v, no --rmi); data/, config/, seal key, TLS pair, flag and markers kept"
+else bad "down" "rc=$rc $(tr '\n' ' ' < "$T/out") $(tr '\n' ' ' < "$STUB_LOG")"; fi
+runx d05 "$E5" "$R5" $N down
+[ "$rc" -eq 0 ] && grep -q '^down: already down on d05' "$T/out" && ok "down with no container: already down, exit 0" \
+  || bad "down again" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+
+# --- cutover-revoke ------------------------------------------------------------------------------------
+runx test01 "$T/t1e" "$T/t1r" $N cutover-revoke
+expect_denied "cutover-revoke on a host that is no node refuses" "not an OpenBao node"
+STUB_RUNNING=1 runx d06 "$E6" "$R6" $N cutover-revoke
+expect_denied "cutover-revoke while a container runs refuses" "run down first"
+STUB_EXISTS=1 runx d06 "$E6" "$R6" $N cutover-revoke
+expect_denied "cutover-revoke with a stopped container refuses" "run down first"
+[ -e "$R6/cutover-ok" ] && ok "cutover-revoke refused: the flag stays" || bad "cutover-revoke refused: the flag stays"
+runx d06 "$E6" "$R6" $N cutover-revoke
+[ "$rc" -eq 0 ] && [ ! -e "$R6/cutover-ok" ] && grep -q "^cutover-revoke: $R6/cutover-ok removed on d06: up refuses again" "$T/out" \
+  && ok "cutover-revoke removes the flag" || bad "cutover-revoke" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+run d06 "$E6" "$R6" up
+expect_refused "up after cutover-revoke refuses (starts nothing)" "not cut over"
+runx d06 "$E6" "$R6" $N cutover-revoke
+[ "$rc" -eq 0 ] && grep -q '^cutover-revoke: already revoked on d06' "$T/out" && ok "cutover-revoke again: already revoked, exit 0" \
+  || bad "cutover-revoke again" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+
+# --- reset-failed-migrate ------------------------------------------------------------------------------
+# d05 holds the live vault (seal-migrate-done): refused first, before any other check, nothing touched.
+STUB_RUNNING=1 runx d05 "$E5" "$R5" $N reset-failed-migrate
+expect_denied "reset-failed-migrate where seal-migrate-done exists refuses outright (container up)" "holds the live vault"
+runx d05 "$E5" "$R5" $N reset-failed-migrate
+expect_denied "reset-failed-migrate where seal-migrate-done exists refuses outright (container down, flag set)" "holds the live vault"
+[ -e "$R5/data/vault.db" ] && [ -e "$R5/migrate-done" ] && [ -e "$R5/seal-migrate-done" ] \
+  && ok "reset-failed-migrate refused on the live vault: data/ and markers untouched" || bad "reset-failed-migrate on the live vault touched something"
+runx test01 "$T/t1e" "$T/t1r" $N reset-failed-migrate
+expect_denied "reset-failed-migrate on a host that is no node refuses" "not an OpenBao node"
+mkdir -p "$R6/data/raft"; touch "$R6/data/vault.db" "$R6/data/raft/raft.db"
+runx d06 "$E6" "$R6" $N reset-failed-migrate
+expect_denied "reset-failed-migrate without the flag refuses" "not cut over"
+run d06 "$E6" "$R6" cutover-allow
+runx d06 "$E6" "$R6" $N reset-failed-migrate
+expect_denied "reset-failed-migrate where migrate-in never ran (a joined replica) refuses" "migrate-in never ran here"
+[ -e "$R6/data/vault.db" ] && ok "reset-failed-migrate refused on a joined replica: data/ untouched" || bad "reset on a replica touched data/"
+echo "2026-12-20T00:00:00Z from $R6/migrate-source, node_id d06" > "$R6/migrate-started"
+STUB_RUNNING=1 runx d06 "$E6" "$R6" $N reset-failed-migrate
+expect_denied "reset-failed-migrate while a container runs refuses" "run down first"
+STUB_EXISTS=1 runx d06 "$E6" "$R6" $N reset-failed-migrate
+expect_denied "reset-failed-migrate with a stopped container refuses" "run down first"
+mkdir -p "$R6/migrate-source/core" "$R6/migrate-source/logical"
+touch "$R6/migrate-source/core/inner-name-q" "$R6/migrate-source/logical/inner-name-r"
+chmod 000 "$R6/migrate-source"
+echo "2026-12-20T00:00:00Z from $R6/migrate-source, 3 keys copied, node_id d06" > "$R6/migrate-done"
+runx d06 "$E6" "$R6" $N reset-failed-migrate
+if [ "$rc" -eq 0 ] && grep -qx "reset-failed-migrate: emptied $R6/data (3 entries removed; the folder stays)" "$T/out" \
+   && grep -qx "reset-failed-migrate: removed $R6/migrate-source (4 entries)" "$T/out" \
+   && grep -qx "reset-failed-migrate: removed $R6/migrate-done" "$T/out" && grep -qx "reset-failed-migrate: removed $R6/migrate-started" "$T/out" \
+   && [ -d "$R6/data" ] && [ -z "$(ls -A "$R6/data")" ] && [ ! -e "$R6/migrate-source" ] \
+   && [ ! -e "$R6/migrate-done" ] && [ ! -e "$R6/migrate-started" ] && [ -e "$R6/cutover-ok" ] && [ -s "$E6/seal.key" ]; then
+  ok "reset-failed-migrate: data/ emptied (folder kept), migrate-source and both markers removed, the flag and keys kept"
+else bad "reset-failed-migrate" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
+grep -q -E 'inner-name|vault\.db|raft\.db' "$T/out" && bad "reset-failed-migrate prints paths and counts only" \
+  || ok "reset-failed-migrate prints paths and counts only (no name inside)"
+runx d06 "$E6" "$R6" $N reset-failed-migrate
+expect_denied "reset-failed-migrate again (no marker left) refuses" "migrate-in never ran here"
+
 # --- the window's secrets never printed, never in an argv ---------------------------------------------
 # $ALL holds every output and every stub argv ($STUB_LOG); only $STUB_STDIN holds what went on stdin.
 grep -qF "$KEY_PHRASE" "$ALL" && bad "the old Shamir key never in an output or an argv" || ok "the old Shamir key never in an output or an argv"
@@ -579,7 +672,8 @@ for h, addr in nodes.items():
         # The cutover window's switches; only the three that read a secret name a VAR (one stdin line).
         want_vars = {"seal-migrate": ["OPENBAO_RECOVERY_KEY"], "fingerprint": ["OPENBAO_ROOT_TOKEN"],
                      "snapshot": ["OPENBAO_ROOT_TOKEN"]}
-        missing = {"migrate-in", "up-shamir", "seal-migrate", "fingerprint", "snapshot"} - set(env)
+        missing = {"migrate-in", "up-shamir", "seal-migrate", "fingerprint", "snapshot",
+                   "restart", "down", "cutover-revoke", "reset-failed-migrate"} - set(env)
         if missing:
             bad.append(f"{h}: switch_env lacks {sorted(missing)}")
         for sw, names in env.items():
