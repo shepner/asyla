@@ -136,15 +136,16 @@ services:
   # mode and OpenBao's address are set here.
   # Its image line takes a registry digest pin, not BREEDING_RESEARCH_IMAGE, and like intake-page's it moves
   # only through breeding_research_holder.py deploy (d05 must list its image id first).
-  # Pin: breeding-research main 7a189658 (the launch: PRs #75 and #76, CI run 40719; personal #2379),
+  # Pin: breeding-research main 69f998dd (the bot check, Cloudflare Turnstile: PRs #78, #79, #80, CI run 40807;
+  # personal #2379),
   # the OCI index digest read from the registry. Same tag and digest as intake-page's.
-  # Before it: 3d45c732@sha256:4488ac10... (PR #74, test chat #118); 405ec999@sha256:cfece5ca... (PR #69,
+  # Before it: 7a189658@sha256:aa32e9bc... (the launch, PRs #75 and #76); 3d45c732@sha256:4488ac10... (PR #74, test chat #118); 405ec999@sha256:cfece5ca... (PR #69,
   # test-chat fixes); 4317f444@sha256:85d5810b... (the email
   # codes, personal #2290 phase C); ad7ff052@sha256:8b3a751b... (the SPIFFE deploy).
   # A pin moves only through breeding-research's ordered deploy. image-id, images and the holder refuse a zero digest.
   # Rollback to the env-injected image: compose.intake-rollback.yml (breeding-research.sh intake-rollback).
   intake-backend:
-    image: gitea.asyla.org/personal/breeding-research:7a1896583de61c48bdac236c23cd813079082f26@sha256:aa32e9bc75fa11403f3c4e7c70696c5e2297ac5e234d2f5f4e1d52759d84d690
+    image: gitea.asyla.org/personal/breeding-research:69f998dd0576a7e21dcf5b9d9dbdc4f137536125@sha256:a44eb4ca77d763a585446b726f40f5f985529f4b151744cf3ef96a03f3c8b0af
     container_name: breeding-research-intake-backend
     command: ["uvicorn", "app.intake_backend:app", "--host", "0.0.0.0", "--port", "8090"]
     restart: unless-stopped
@@ -245,9 +246,9 @@ services:
   # page").
   # It writes to no database itself, so dbrestore does not stop it.
   intake-page:
-    # Pin: breeding-research 7a189658, the launch, PRs #75 and #76 (as intake-backend's).
+    # Pin: breeding-research 69f998dd, the bot check, PRs #78-#80 (as intake-backend's).
     # A pin moves only through breeding-research's ordered deploy.
-    image: gitea.asyla.org/personal/breeding-research:7a1896583de61c48bdac236c23cd813079082f26@sha256:aa32e9bc75fa11403f3c4e7c70696c5e2297ac5e234d2f5f4e1d52759d84d690
+    image: gitea.asyla.org/personal/breeding-research:69f998dd0576a7e21dcf5b9d9dbdc4f137536125@sha256:a44eb4ca77d763a585446b726f40f5f985529f4b151744cf3ef96a03f3c8b0af
     container_name: breeding-research-intake-page
     command: ["python", "-m", "app.intake_serve", "--host", "0.0.0.0", "--port", "8081"]
     restart: unless-stopped
@@ -279,10 +280,10 @@ services:
       # Caddy's fixed address on dsf-intake-edge: the only proxy whose forwarded client address it trusts.
       - INTAKE_TRUSTED_PROXIES=10.213.3.2
       # The bot check's widget (personal #2379; breeding-research PR #79, docs/intake-d03.md "Bot check"):
-      # the Cloudflare Turnstile widget's sitekey, public (it is in the page's HTML). PENDING until the widget
-      # (Managed, hostname dsf-intake.asyla.org) exists: test_breeding_research_intake_confine_sh.sh fails
-      # on master while it says PENDING, so this line cannot be merged unfilled.
-      - INTAKE_TURNSTILE_SITEKEY=PENDING
+      # the Cloudflare Turnstile widget's sitekey, public (it is in the page's HTML): widget dsf-intake,
+      # Managed, hostname dsf-intake.asyla.org, made 2026-12-20 by tools/store_hub_credential.py
+      # --from-turnstile-widget (asyla hub). test_breeding_research_intake_confine_sh.sh fails on master on PENDING.
+      - INTAKE_TURNSTILE_SITEKEY=0x4AAAAAAG5U-_bNFhpcsaBc
     # Dex and OpenBao through Caddy on dsf-intake-edge, never routed, and no external DNS for them.
     extra_hosts:
       - "dex.asyla.org:10.213.3.2"

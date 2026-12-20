@@ -261,8 +261,8 @@ removes one.
     Caddy site on `dsf-intake-vault`, which takes only `POST /turnstile/v0/siteverify` from 10.213.3.32/29
     and proxies it to `https://challenges.cloudflare.com`. No firewall change: the backend never leaves
     `dsf-intake-vault` for it;
-  - page `INTAKE_TURNSTILE_SITEKEY`: the widget's sitekey, public (it is in the HTML). It reads `PENDING`
-    until the widget exists; the offline test fails on master while it does.
+  - page `INTAKE_TURNSTILE_SITEKEY`: the widget's sitekey, public (it is in the HTML), of widget `dsf-intake`
+    (Managed, dsf-intake.asyla.org, 2026-12-20); the offline test fails on master if it reads `PENDING`.
 
   Fail closed: with `INTAKE_TURNSTILE_SECRET_KV` set, the backend refuses every send until it holds the
   secret and Siteverify answers. So the widget, the secret in OpenBao, its read in the role's policy, Caddy's
