@@ -169,6 +169,8 @@ class ListFixture(unittest.TestCase):
             "a web address in YAML": ("d09/apps/z/z.yml", 'x: "https://gitea.asyla.org/theorg/x"\n'
                                       'y: "https://gitea.asyla.org/theOrg/x/issues/64#issuecomment-1"'),
             "a mount in YAML": ("d09/apps/z/z.yml", "volumes:\n  - ./theorg/probe.py:${TARGET}:ro"),
+            "a mount target in YAML": ("d09/apps/z/z.yml", "volumes:\n  - ./a.crt:/run/theorg/root-ca-v2.pem:ro\n"
+                                       "  - ./b:/run/theorg/b.pem:rw"),
             "YAML comment": ("d09/apps/z/z.yml", f"image: {HOST}ok:{NEW}  # was {one}@{digest}"),
             "python": ("d09/apps/z/z.py", f'x = 1  # was {one}\nprint(f"theorg/x:{{tag}}")'),
         })
@@ -265,8 +267,11 @@ class ThisRepo(unittest.TestCase):
         named = set()
         for line in done.stdout.splitlines():
             if not line.lstrip().startswith("#"):
-                named |= set(re.findall(rf"theorg/(?:[a-z0-9._-]|{variable})+:(?:[0-9a-z._-]|{variable})+"
-                                        r"(?:@sha256:[0-9a-f]{64})?", line, re.I))
+                for found in re.finditer(rf"theorg/(?:[a-z0-9._-]|{variable})+:(?:[0-9a-z._-]|{variable})+"
+                                         r"(?:@sha256:[0-9a-f]{64})?", line, re.I):
+                    # A mount target (x:/run/theorg/f.pem:ro) names a file, not an image: list skips it too.
+                    if not (re.search(r":/[^\s:]*/$", line[:found.start()]) and re.search(r":r[ow]$", found.group())):
+                        named.add(found.group())
         for part in (r":[0-9a-f]{40}$", r":[0-9a-f]{40}@", r":\$\w", r":\$\{"):     # each form is in the repo today,
             self.assertTrue([ref for ref in named if re.search(part, ref)] or part == r":[0-9a-f]{40}$", part)
         have = {ref.split("/", 1)[1] for ref in listed(self.out)}
