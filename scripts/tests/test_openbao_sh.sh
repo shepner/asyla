@@ -49,7 +49,8 @@ cat > "$T/bin/curl" <<'EOF'
 #!/bin/sh
 echo "curl $*" >> "$STUB_LOG"
 case "$*" in
-  *sys/health*) echo '{"initialized":true,"sealed":false,"standby":true,"version":"2.7.4"}' ;;
+  *sys/health*) if [ -n "$STUB_HEALTH" ]; then echo "$STUB_HEALTH"
+                else echo '{"initialized":true,"sealed":false,"standby":true,"version":"2.7.4"}'; fi ;;
   *sys/seal-status*) echo "$STUB_SEAL_STATUS" ;;
 esac
 EOF
@@ -172,6 +173,13 @@ else bad "verify ok" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
 export STUB_SEAL_STATUS='{"type":"shamir","initialized":true,"sealed":false,"version":"2.7.4","storage_type":"raft","recovery_seal":false}'
 run d05 "$E5" "$R5" verify
 [ "$rc" -eq 1 ] && grep -q '^verify: FAIL: type "shamir"' "$T/out" && ok "verify fails on a Shamir seal" || bad "verify fails on a Shamir seal" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+# A sealed node (a wrong key, the test01 rehearsal): sys/health says standby: true; no role is shown.
+export STUB_SEAL_STATUS='{"type":"static","initialized":true,"sealed":true,"version":"2.7.4","storage_type":"raft","recovery_seal":true}'
+export STUB_HEALTH='{"initialized":true,"sealed":true,"standby":true,"version":"2.7.4"}'
+run d05 "$E5" "$R5" verify
+[ "$rc" -eq 1 ] && grep -qx 'ha_role: "-"' "$T/out" && grep -q '^verify: FAIL: sealed true' "$T/out" \
+  && ok "verify on a sealed node: FAIL, ha_role \"-\" (not standby)" || bad "verify on a sealed node" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+unset STUB_HEALTH
 
 # --- a host that is no node (a replica such as test01) ----------------------------------------------
 run test01 "$T/t1e" "$T/t1r" up

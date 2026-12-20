@@ -220,7 +220,8 @@ try:
     health, seal = json.loads(sys.argv[1]), json.loads(sys.argv[2])
 except ValueError:
     print("verify: FAIL: an answer is not JSON"); sys.exit(1)
-role = "standby" if health.get("standby") else "active" if health.get("initialized") and not health.get("sealed") else "-"
+# A sealed node answers standby: true too (the test01 rehearsal): no role unless unsealed.
+role = "-" if health.get("sealed") or not health.get("initialized") else "standby" if health.get("standby") else "active"
 shown = {k: seal.get(k) for k in ("type", "initialized", "sealed", "version", "storage_type", "recovery_seal")}
 shown["ha_role"] = role
 for k, v in shown.items():
