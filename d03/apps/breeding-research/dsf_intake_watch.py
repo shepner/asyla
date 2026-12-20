@@ -66,6 +66,7 @@ DELAY_MAX = 5            # delay-band entries in the window before a warn (norma
 # in an hour is a scripted client, or a cap too low for real visitors, and either wants a look.
 REFUSED_MAX = 20
 LOGS_TIMEOUT = 120       # seconds for one container's `docker logs`
+DOCKER = ["docker"]      # the docker CLI (the tests put a stand-in here)
 CADDY = "caddy-internal-d03"
 INTAKE = ("breeding-research-intake-page",)
 HERE = Path(__file__).resolve().parent
@@ -203,7 +204,7 @@ def write_json(path: Path, data: dict) -> None:
 def run(status: Path, minutes: int = WINDOW_MINUTES, docker: list[str] | None = None,
         delay_max: int = DELAY_MAX, refused_max: int = REFUSED_MAX, timeout: int = LOGS_TIMEOUT) -> dict:
     """Count, judge, write `status` ({"time", "problems", ...}, the form the monitor reads). Returns it."""
-    docker = docker or ["docker"]
+    docker = docker or DOCKER
     counts, failed = Counter(), {}
     for container, kind in [(CADDY, "caddy"), *((c, "intake") for c in INTAKE)]:
         got, why = read_logs(container, kind, minutes, docker, timeout)

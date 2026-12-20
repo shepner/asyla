@@ -246,6 +246,65 @@ removes one.
 
 Offline test: `scripts/tests/test_breeding_research_intake_confine_sh.sh`.
 
+#### The dog-info page's refusals (dsf-intake watch, asyla #2380)
+
+`dsf_intake_watch.py` counts the page's refusals in Docker's logs and writes
+`/mnt/docker/dsf-intake-watch/status.json`. host-maintenance's monitor reads that file (`[[status]]
+dsf-intake-watch` in its `config/maintenance.toml`, stale after 20 minutes) and makes a ticket of each
+problem. Every problem is a `warn`, never mail: a refusal is a work item, not an action needed now.
+
+What it reads, in the last 60 minutes of `docker logs` (stdout and stderr) of:
+
+- `caddy-internal-d03`: the `dsf_tarpit` handler's lines (projects/caddy `dsftarpit/dsftarpit.go`,
+  `logVerdict`): "key entered delay band", "key over hard limit; refusing" and "key table full; refusing
+  new keys". The handler logs one line when a client first enters a band, not one per request.
+- `breeding-research-intake-page`: the page's `intake_limit` lines. These include the backend's database
+  refusals, which the page logs.
+
+| Problem | When | Why that line |
+| --- | --- | --- |
+| `logs:<container>` | its `docker logs` failed: an exit code, no such container, or over 120 s | its refusals are not counted |
+| `tarpit-refusing` | any over-hard-limit line | normal use never reaches hard (480, twice soft) |
+| `tarpit-table-full` | any table-full line | new clients are refused outright |
+| `tarpit-delaying` | more than 5 delay-band lines | normal use stays under soft. A few slow visitors are not worth a ticket |
+| `limit-global-refused` | any `global_*` refusal, `global_tarpit` included | a site-wide limit refuses everyone |
+| `limit-global-delaying` | any `delaying` line | the site-wide tarpit is holding everyone's requests |
+| `limit-refused` | more than 20 per-address, `db_*` or unknown refusals | a person who meets a per-address limit, or clicks "resend code" twice, adds a few lines. More than 20 is a scripted client, or a cap too low for real visitors |
+
+Each run counts the last 60 minutes, which is longer than the monitor's 15 minutes plus the timer's 5,
+so no burst falls between two checks. A problem clears once its lines are older than that.
+
+No log line leaves the script: the tarpit's lines carry the visitor's IP address. The file holds counts,
+and scope names only from the list below. An unknown scope is counted as `global_other` if it starts with
+`global`, else as `other`, so a new scope never goes missing.
+
+- `dsf_intake_watch.py run` counts and writes the file. It is safe to run by hand at any time; `--window
+  MIN` and `--status FILE` change the defaults.
+- `dsf_intake_watch.py status` shows the timer and the last file. It changes nothing.
+- `dsf_intake_watch.py install` installs and starts `dsf-intake-watch.timer` (every 5 minutes, and 2
+  minutes after boot) and its service. The service is a template; install fills in the user and this
+  script's path. Install writes a unit only when it differs, reloads systemd only then, and then runs
+  `enable --now`. Run it once the operator has approved the schedule for d03. Run it as the user docker,
+  from `~/scripts/d03/apps/breeding-research/`. It refuses to run as root, or on any host but d03.
+- `dsf_intake_watch.py remove` stops the timer and removes both units. It has the same refusals.
+
+The `intake_limit` format is the one in breeding-research's launch PR. That PR was not merged when this was
+written, so the format may change. `refused` and `delaying` are matched after the `intake_limit` prefix;
+`scope=` and `limit=` are read loosely, so an added field does not break the count.
+
+```
+intake_limit refused scope=<scope> window=<min|h|day|any> retry_after=<seconds|none>
+intake_limit delaying scope=global limit=<scope> window=<min|h> delay=<s.s>
+```
+
+Scopes: per address `address_message`, `conversation_message`, `address_new_conversation`,
+`address_form`, `address_lookup`, `address_model`; site-wide `global_message`, `global_new_conversation`,
+`global_model`; the page's tarpit refusing over hard, `global_tarpit`; the database caps `db_capture`,
+`db_file`, `db_code_send`, `db_code_resend`. If the merged format differs, change `SCOPES` and `LIMIT` in
+the script and the test.
+
+Offline test: `scripts/tests/test_dsf_intake_watch.py`.
+
 ### Backup, restore, restore test
 
 The server holds two databases: `breeding_research` and `dsf` (Danish-Swedish Farmdog, made and
