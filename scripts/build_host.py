@@ -17,6 +17,7 @@ Usage:
   build_host.py HOST secrets check|push|install [--apply] [VAR ...]
   build_host.py HOST secrets check --keys [VAR ...]          # read-only: per key of a dotenv secret, its state only
   build_host.py HOST secrets copy [--apply] VAR FROM_VAR   # VAR created in GitLab from FROM_VAR's value
+  build_host.py HOST secrets generate [--apply] VAR        # VAR created in GitLab as a new random 32-byte hex key
   build_host.py HOST destroy --apply [--confirm HOST]
 
 Build phases, in order (each is safe to re-run):
@@ -211,6 +212,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -1419,6 +1421,28 @@ def secret_copy(spec: dict, var: str, src: str, apply: bool) -> int:
     return 0
 
 
+def secret_generate(spec: dict, var: str, apply: bool) -> int:
+    """Create the spec's secret VAR in GitLab as a new random key: 32 bytes from the OS's CSPRNG,
+    as 64 hex characters with no newline (the OpenBao static seal key, asyla hub
+    decisions/secrets-in-openbao.md). The value is made in this process, sent only to GitLab, and
+    never printed or written; only its length and digest are shown. Never overwrites: a VAR that
+    exists is refused, so rotation is a new variable, not this."""
+    if var not in {s["var"] for s in spec.get("secret", [])}:
+        raise Fail(f"{spec['host']}: not a [[secret]] of its spec: {var}")
+    if gitlab_secret(var) is not None:
+        raise Fail(f"GitLab variable {var} exists; not overwritten")
+    if not apply:
+        print(f"  {var}: would create a new random key (64 hex characters)")
+        return 0
+    v = secrets.token_hex(32)
+    code, _ = gitlab("POST", var_path("").rstrip("/"), {"key": var, "value": v, "variable_type": "file",
+                                                         "protected": True, "masked": True, "raw": True})
+    if code not in (200, 201):
+        raise Fail(f"GitLab variable {var}: HTTP {code}")
+    print(f"  {var}: created ({len(v)} characters, {digest(v)})")
+    return 0
+
+
 # ---------------------------------------------------------------- apps, external, runner
 
 class NotInstalled(Fail):
@@ -2354,8 +2378,12 @@ def main() -> int:
                 if len(a.args) != 3:
                     raise Fail("secrets copy needs VAR FROM_VAR")
                 return secret_copy(spec, a.args[1], a.args[2], a.apply)
+            if a.args and a.args[0] == "generate":
+                if len(a.args) != 2:
+                    raise Fail("secrets generate needs VAR")
+                return secret_generate(spec, a.args[1], a.apply)
             if not a.args or a.args[0] not in ("check", "push", "install"):
-                raise Fail("secrets needs check|push|install, or copy VAR FROM_VAR")
+                raise Fail("secrets needs check|push|install, copy VAR FROM_VAR, or generate VAR")
             return secrets_cmd(spec, a.args[0], a.apply, a.args[1:], keys=a.keys)
         if a.action == "destroy":
             live = find_vm(spec["vm"]["vmid"])

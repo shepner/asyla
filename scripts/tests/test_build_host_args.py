@@ -14,6 +14,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -647,6 +648,52 @@ def keys_case() -> bool:
                  f"rc {rc}, leaked {leaked}\n{text}")
 
 
+def secret_generate_cases() -> list[bool]:
+    """secrets generate with GitLab replaced by a dict: a new 64-hex value is posted, masked and
+    protected, never printed; an existing VAR or one not in the spec is refused; a dry run posts nothing."""
+    import contextlib
+    import io
+    spec = {"host": "d09", "secret": [{"var": "K", "path": "/etc/x/k"}]}
+    store: dict = {}
+    posts: list = []
+    real = build_host.gitlab_secret, build_host.gitlab
+    build_host.gitlab_secret = store.get
+
+    def fake(method, path, body=None):
+        posts.append(body)
+        store[body["key"]] = body["value"]
+        return 201, {}
+    build_host.gitlab = fake
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            dry = build_host.secret_generate(spec, "K", False)
+            dry_posts = len(posts)
+            rc = build_host.secret_generate(spec, "K", True)
+        refused_exists = refused_other = False
+        try:
+            build_host.secret_generate(spec, "K", True)
+        except build_host.Fail:
+            refused_exists = True
+        try:
+            build_host.secret_generate(spec, "OTHER", True)
+        except build_host.Fail:
+            refused_other = True
+    finally:
+        build_host.gitlab_secret, build_host.gitlab = real
+    v = store.get("K", "")
+    return [
+        check("secrets generate: a dry run posts nothing", dry == 0 and dry_posts == 0),
+        check("secrets generate: posts 64 hex characters, masked, protected, raw",
+              rc == 0 and len(posts) == 1 and re.fullmatch(r"[0-9a-f]{64}", v) is not None
+              and posts[0]["masked"] is True and posts[0]["protected"] is True and posts[0]["raw"] is True),
+        check("secrets generate: the value is never printed", v != "" and v not in out.getvalue()),
+        check("secrets generate: an existing VAR is refused", refused_exists and len(posts) == 1),
+        check("secrets generate: a VAR not in the spec is refused", refused_other),
+        documented("secrets generate", "secrets generate [--apply] VAR"),
+    ]
+
+
 def documented(name: str, text: str) -> bool:
     good = text in build_host.__doc__
     print(f"{'ok  ' if good else 'FAIL'}  {name}: {text!r} in the Usage block")
@@ -1270,6 +1317,7 @@ results = [
     wrapper_case("wrapper: the command runs in the unpacked bundle", 'ls -R "$B"', 0, "x.sh"),
     wrapper_case("wrapper: a failing command's status comes back and the folder is removed", 'bash "$B/build/setup/x.sh"; exit 3', 3, "hi"),
     bundle_case(),
+    *secret_generate_cases(),
 ]
 print("all cases passed" if all(results) else f"{results.count(False)} case(s) failed")
 sys.exit(0 if all(results) else 1)
