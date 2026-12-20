@@ -23,6 +23,11 @@
 # openldap_backup.sh, config/bootstrap.ldif); those images were rebuilt (registry read 2026-12-08).
 # Then da1d0ca0 (PR 120, theOrg #1031) for keycloak-configure alone, its own pin: keycloak_realm.py
 # sets the sign-in length; the other images stay at the pins above.
+# Then e9eb3598 (#124, 2026-12-15) for every theOrg image here (asyla #2395: the cb177851, da1d0ca0
+# and 2c9beed9 builds left the registry): from those pins to e9eb3598 no source input of
+# openldap, keycloak-backup, openldap-backup, keycloak-configure, keycloak-spiffe or the cutover
+# bundle changed, nor anything under deploy/d05/ (git diff, read 2026-12-20); PRs 121-124 changed
+# Dex clients and publish_images.sh, none of it on d05. The images are rebuilds.
 # Keycloak through SecretSpec (theOrg #1716): every compose call names compose.yml, then
 # compose.keycloak-spiffe.yml (COMPOSE_F), so keycloak runs theOrg's keycloak-spiffe image, which
 # reads KC_DB_PASSWORD from OpenBao by its SPIFFE identity (d05/identity-platform/keycloak); no
@@ -319,18 +324,19 @@ IDENTITY_PLATFORM_ROOT="$APP_ROOT"
 # (keycloak-configure has its own pin since theOrg #1031, KEYCLOAK_CONFIGURE_IMAGE below); the two upstream
 # images (keycloak, postgres) are pinned by digest in compose.yml, and keycloak-spiffe, which
 # replaces upstream keycloak, by its own tag and digest in compose.keycloak-spiffe.yml, which this
-# tag does not move (2c9beed9 there since e2f17119 here: equal image content, and its sources are
-# unchanged to cb177851; a new digest would need keycloak_holder.py). A new tag here is
+# tag does not move (2c9beed9 there from e2f17119 to cb177851 here, then e9eb3598 with this tag
+# when the old builds left the registry, asyla #2395; a new digest needs keycloak_holder.py). A new tag here is
 # deploy-<sha>, after a keeper run on d04 (d04/apps/gitea/README.md, How a pinned image is kept). A
 # pin by hand: IDENTITY_PLATFORM_TAG_OVERRIDE=<a theOrg main sha whose images are published>.
-IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-cb177851f7f7fab9957650f732655fa883970b40}"
+IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-e9eb3598889a2cd0393c151762bcb827ef6e95ac}"
 REGISTRY="gitea.asyla.org"
 export IDENTITY_PLATFORM_ROOT IDENTITY_PLATFORM_TAG
-# keycloak-configure's own pin (theOrg #1031: identity-platform PR 120's merge, the sign-in length),
+# keycloak-configure's own pin (theOrg #1031: identity-platform PR 120's merge da1d0ca0, the sign-in
+# length; then e9eb3598, the same sources, when da1d0ca0's build left the registry, asyla #2395),
 # so a realm change recreates no container: the same text as compose.yml's image, which a test
 # compares. IDENTITY_PLATFORM_TAG_OVERRIDE does not move it. Pinned by digest, so d04 keeps it in
 # Gitea (d04/apps/gitea/README.md, How a pinned image is kept).
-KEYCLOAK_CONFIGURE_IMAGE="$REGISTRY/theorg/identity-platform-keycloak-configure:da1d0ca01dd8751f996cdaac9b76de941215da21@sha256:b2a6240f3b939313318c8c8461967d3ed4d20a133f2101bc73b09426501f647a"
+KEYCLOAK_CONFIGURE_IMAGE="$REGISTRY/theorg/identity-platform-keycloak-configure:e9eb3598889a2cd0393c151762bcb827ef6e95ac@sha256:a55d6bd4c878701cc2d002f9da7dbc84e0a570ceb3ec3737550b327f418c2f19"
 
 # theOrg's root, "theOrg-v2 Root CA" (expires 2036-08-29), copied from internal-access
 # hosts/d03/upstream-ca/theorg-v2-root.pem (byte-identical to step-ca's /roots.pem, read
@@ -346,9 +352,10 @@ LEAF_SCRIPT="$SCRIPT_DIR/openldap-leaf.sh"
 # tagging every image with the main sha). cutover_bundle.sh
 # is unchanged from bb456ee, and Dockerfile.cutover-bundle too but for one comment changed from
 # d706369c to 10b25f39; at 2c9beed9 the image is rebuilt from the same inputs (its files equal but
-# for apt logs). It stays at 2c9beed9 when IDENTITY_PLATFORM_TAG moves (e2f17119, cb177851): d05's cutover is
-# done, nothing ties the two, and 2c9beed9 is one of the fixed commits in Gitea's rule.
-CUTOVER_BUNDLE_COMMIT="2c9beed9b87b48d5fd24df784bcac3c18b112afa"
+# for apt logs). It stayed at 2c9beed9 when IDENTITY_PLATFORM_TAG moved (e2f17119, cb177851): d05's cutover is
+# done and nothing ties the two. 2c9beed9's build left the registry (asyla #2395), so it moved to
+# e9eb3598 (cutover_bundle.sh and Dockerfile.cutover-bundle unchanged); a pin, so prune_images.py keeps it.
+CUTOVER_BUNDLE_COMMIT="e9eb3598889a2cd0393c151762bcb827ef6e95ac"
 CUTOVER_IMAGE="$REGISTRY/theorg/identity-platform-cutover-bundle:$CUTOVER_BUNDLE_COMMIT"
 CUTOVER_PKG_URL="https://$REGISTRY/api/packages/theorg/generic/identity-platform-cutover"
 CUTOVER_VERSION_RE='^m5-[0-9a-f]{12}$'

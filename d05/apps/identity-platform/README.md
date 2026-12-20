@@ -64,6 +64,20 @@ no container and the nightly backup needs no new image. From `cb177851` to `da1d
 that differs in the image, compiled bytecode aside, is `keycloak_realm.py` (registry read
 2026-12-13): it sets how long a sign-in lasts ("Deploying the sign-in length" below).
 `IDENTITY_PLATFORM_TAG_OVERRIDE` does not move this pin.
+Then **every** theOrg image here to merged main `e9eb3598`
+(`e9eb3598889a2cd0393c151762bcb827ef6e95ac`, the #124 merge, 2026-12-15; asyla #2395): the builds
+at `cb177851`, `da1d0ca0` and `2c9beed9` left the registry, so `IDENTITY_PLATFORM_TAG` (openldap,
+keycloak-backup, openldap-backup), `KEYCLOAK_CONFIGURE_IMAGE` (with `compose.yml`), keycloak-spiffe
+(`compose.keycloak-spiffe.yml`) and `CUTOVER_BUNDLE_COMMIT` all moved to it. From those pins to
+`e9eb3598` nothing under `deploy/d05/` changed, nor any image's source input (the Dockerfiles,
+`config/bootstrap.ldif`, `keycloak_backup.sh`, `openldap_backup.sh`, `keycloak_realm.py`,
+`catalog.py`, `directory.py`, `keycloak-spiffe/`, `cutover_bundle.sh`; `git diff --stat`, read
+2026-12-20); PRs 121-124 changed Dex clients and `publish_images.sh`, none of it on d05. The images
+are rebuilds, so the realm needs no `configure`; keycloak-spiffe's digest is new, so its deploy is
+`keycloak_holder.py deploy`. The registry's lead-manifest digests at `e9eb3598` (read 2026-12-20):
+keycloak-configure `sha256:a55d6bd4…2f19`, keycloak-spiffe `sha256:481aeb64…6f2`, openldap
+`sha256:c9e668c9…051e`, openldap-backup `sha256:3fb34847…98a`, keycloak-backup
+`sha256:d2f1e00c…0d60e`, cutover-bundle `sha256:44e0bbdb…5696`.
 
 This folder is **M1** (agreed with theOrg): `up` creates the two networks, pulls the six images
 (keycloak-spiffe in place of upstream keycloak, which compose.yml still names),
@@ -87,10 +101,11 @@ one-shots (backups, keycloak-configure) are never started by `up`.
   and keycloak-configure's settings filled in (its header lists each change). After the M5 cutover
   every compose command needs `COMPOSE_PROFILES=restored` (DEPLOY.md); M1 never sets it.
 - `compose.keycloak-spiffe.yml`: asyla's, written from theOrg identity-platform `2c9beed9`
-  `deploy/d05/compose.keycloak-spiffe.yml` with two asyla changes, each said in its header:
+  `deploy/d05/compose.keycloak-spiffe.yml` (unchanged to `e9eb3598` but for `KC_BOOTSTRAP_ADMIN_*`)
+  with two asyla changes, each said in its header:
   `KC_BOOTSTRAP_ADMIN_USERNAME` and `KC_BOOTSTRAP_ADMIN_PASSWORD` left out (as `compose.yml`), and
   the image pinned by digest
-  (`gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:2c9beed9...@sha256:c3a67e46...`, the
+  (`gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:e9eb3598...@sha256:481aeb64...`, the
   index digest), not by `${IDENTITY_PLATFORM_TAG}`. It replaces keycloak's image and environment
   (`environment: !override`: `compose.yml`'s list without `KC_DB_PASSWORD`, plus `OPENBAO_ADDR`,
   `OPENBAO_SPIFFE_ROLE`, `OPENBAO_CACERT` and `KEYCLOAK_SECRETSPEC_PROFILE`), adds `init: true` and
@@ -182,9 +197,9 @@ one-shots (backups, keycloak-configure) are never started by `up`.
   `POSTGRES_PASSWORD` is gone from `compose.yml`, and only `compose.keycloak-db-init.yml`, used by
   `init-db` alone, names it. Every one-shot that takes a value (keycloak-configure) takes it on
   stdin, as theOrg's merged main since `5dd8de6` (PR #88), and the keycloak-backup runs (backup, the restores, the
-  count checks) take none: they use keycloak-db's socket. openldap and the two backup images are pinned to `cb177851`
+  count checks) take none: they use keycloak-db's socket. openldap and the two backup images are pinned to `e9eb3598`
   (`IDENTITY_PLATFORM_TAG` in `identity-platform.sh`); two images have their own pin, tag and
-  digest: keycloak-spiffe stays `2c9beed9`, keycloak-configure is `da1d0ca0`. Images are pulled with the theorg-registry token the
+  digest, keycloak-spiffe and keycloak-configure, both at `e9eb3598` too. Images are pulled with the theorg-registry token the
   workstation hands over at use (`pull_token_env`, as `IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN`)
   through `docker-credential-identity-platform-env`, under a throwaway `DOCKER_CONFIG`.
 - Data: `/mnt/docker/IdentityPlatform/{ca,keycloak-db}` in M1. The system of record stays on the
@@ -738,7 +753,9 @@ runs the cutover image's `unpack` into the two dirs the restores read (`backup/`
   merged as `8ff2201a`, #89 as `bb456ee`, #98 as `d706369c`, #112 in `10b25f39`). From `10b25f39`
   the cutover image's inputs did not change: it was rebuilt, differing only in apt logs (above). It
   stayed at `2c9beed9` when `IDENTITY_PLATFORM_TAG` moved to `e2f17119`: d05's cutover is done,
-  nothing ties the two, and `2c9beed9` is one of the fixed commits in Gitea's rule. The image is
+  nothing ties the two. `2c9beed9`'s build left the registry (asyla #2395), so the pin is now
+  `e9eb3598` (`e9eb3598889a2cd0393c151762bcb827ef6e95ac`; `cutover_bundle.sh` and
+  `Dockerfile.cutover-bundle` unchanged); d04's `prune_images.py` keeps it, a pin. The image is
   `gitea.asyla.org/theorg/identity-platform-cutover-bundle:<that commit>`.
 - The relay: the operator copies pack's output on the Mini into the commands below: its `version`
   line (`m5-<12 hex>`, fetch-bundle's ARG) and its three sha256 lines, `manifests-sha256`,
@@ -1039,7 +1056,7 @@ backup. So it exits 0 only when every step passed, in this order (theOrg `DEPLOY
    password (theOrg #1891): keycloak-backup reaches keycloak-db over its socket (the
    `keycloak-db-socket` volume, `PGHOST=/var/run/postgresql`, `network_mode: none`), and theOrg's
    verify needs no password. The nightly run takes no value, and keycloak-db's environment holds
-   none. On a tag before theOrg's socket change (`cb177851`, the pin here) this step fails closed
+   none. On a tag before theOrg's socket change (`e9eb3598`, the pin here, is after it) this step fails closed
    ("keycloak-db's password (theOrg #1891)", the dependency).
 3. Each copy (`openldap-backup/`, `backup/`) mirrored to
    `/mnt/nas/data1/docker/IdentityPlatform/mirror/{openldap,keycloak}` once

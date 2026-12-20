@@ -34,8 +34,8 @@ START = IDP["start_env"]
 NAMES = [TOKEN_ENV] + START + IDP.get("start_env_optional", [])
 SCRIPT = "~/scripts/d05/apps/identity-platform/identity-platform.sh"
 HOLDER = "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/workload-identity.sh"
-OVERRIDE_PIN = ("gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:2c9beed9b87b48d5fd24df784bcac3c18b112afa"
-                "@sha256:c3a67e46a96608a338c351512a66e30cf3d5fb242514d95493f8dd4a5b16c107")
+OVERRIDE_PIN = ("gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:e9eb3598889a2cd0393c151762bcb827ef6e95ac"
+                "@sha256:481aeb64d430b8cb176ce2bd7460939a46b5efd4f09e200cd8a1c4a334e5d6f2")
 
 
 def _no_contact(*a, **kw):
@@ -150,7 +150,7 @@ class KeycloakHolderTest(unittest.TestCase):
         self.assertEqual(self.pin, OVERRIDE_PIN)
         images = re.findall(r"^    image: (\S+)$", kh.OVERRIDE.read_text(), re.MULTILINE)
         self.assertEqual(images, [self.pin])
-        self.assertEqual(self.id, "sha256:c3a67e46a96608a338c351512a66e30cf3d5fb242514d95493f8dd4a5b16c107")
+        self.assertEqual(self.id, "sha256:481aeb64d430b8cb176ce2bd7460939a46b5efd4f09e200cd8a1c4a334e5d6f2")
 
     def test_unpinned_override_stops(self):
         for image in ("gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:${IDENTITY_PLATFORM_TAG:?}",

@@ -6,12 +6,14 @@
 # 5dd8de6 (the #88 merge), bb456ee (the #89 merge: keycloak-configure's check-reset-off),
 # d706369c (the #98 merge: the mail switch KEYCLOAK_MAIL and keycloak-configure's check-mail-off;
 # read 2026-11-22), 10b25f39 (identity-platform#112: client gitea without PKCE; asyla #645) and
-# 2c9beed9, e2f17119 and cb177851 (theOrg merged main, below). Run it with identity-platform.sh, which sets
+# 2c9beed9, e2f17119, cb177851 and e9eb3598 (theOrg merged main, below). Run it with identity-platform.sh, which sets
 # IDENTITY_PLATFORM_ROOT and IDENTITY_PLATFORM_TAG, names compose.keycloak-spiffe.yml after this
 # file on every compose call (and compose.keycloak-db-init.yml after both for init-db's one start
 # alone), and keeps M1's rule: only keycloak-db starts.
-# Pinned to theOrg's merged main cb177851f7f7fab9957650f732655fa883970b40 (the #119 merge, theOrg
-# #1634: Keycloak client living-ops), whose images are published; from e2f17119 (the #116 merge,
+# Pinned to theOrg's merged main e9eb3598889a2cd0393c151762bcb827ef6e95ac (the #124 merge,
+# 2026-12-15), whose images are published; it replaced cb177851 (the #119 merge, theOrg #1634:
+# Keycloak client living-ops) when cb177851's builds left the registry (asyla #2395), and from
+# cb177851 to e9eb3598 nothing under deploy/d05/ changed; from e2f17119 (the #116 merge,
 # theOrg #1891) to cb177851 nothing under deploy/d05/ changed; from d706369c to 10b25f39 nothing under deploy/d05/ changed,
 # from 10b25f39 to 2c9beed9 (the #115 merge: Keycloak through SecretSpec, theOrg #1716) only
 # deploy/d05/compose.keycloak-spiffe.yml was added (asyla's copy is compose.keycloak-spiffe.yml
@@ -31,7 +33,7 @@
 # keycloak names KC_DB_PASSWORD but is never passed it (below).
 # openldap and the two backup images are pinned by IDENTITY_PLATFORM_TAG (identity-platform.sh);
 # keycloak-configure has its own pin, tag and digest (below; theOrg #1031); keycloak's and
-# keycloak-db's digests are the example's at cb177851, unchanged since 701e893. keycloak's image
+# keycloak-db's digests are the example's at e9eb3598, unchanged since 701e893. keycloak's image
 # here is never run by identity-platform.sh: compose.keycloak-spiffe.yml replaces it with keycloak-spiffe's.
 # As in the example at e2f17119 (theOrg #1891; before it these were asyla's own changes), no
 # service here gets a secret at up: keycloak-db's POSTGRES_PASSWORD is left out (only
@@ -43,7 +45,7 @@
 # KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD are left out, as in the example:
 # asyla has no read of them, and the M5 cutover restores a sealed database that already has its
 # admin. keycloak and openldap are in profile `restored`, as in the example since 47f65add (still
-# at cb177851), so no compose call without it (a bare `docker compose up -d` here included) can
+# at e9eb3598), so no compose call without it (a bare `docker compose up -d` here included) can
 # start them before the M5 cutover. After the cutover every compose command (pull, up, down, a
 # recreate) needs COMPOSE_PROFILES=restored, or compose leaves both out with no error (DEPLOY.md,
 # measured with Compose v5.7.0); identity-platform.sh's M1 commands never set it.
@@ -215,10 +217,11 @@ services:
 
   # keycloak_realm.py in network mode, one-shot, profile ops. On identity-platform-net ONLY.
   # Pinned on its own since theOrg #1031 (identity-platform PR 120's merge, the sign-in length), not
-  # by IDENTITY_PLATFORM_TAG, so a realm change recreates no container. identity-platform.sh's
+  # by IDENTITY_PLATFORM_TAG, so a realm change recreates no container; at e9eb3598 since da1d0ca0's
+  # build left the registry (the same sources; asyla #2395). identity-platform.sh's
   # KEYCLOAK_CONFIGURE_IMAGE is the same text; a test compares them.
   keycloak-configure:
-    image: gitea.asyla.org/theorg/identity-platform-keycloak-configure:da1d0ca01dd8751f996cdaac9b76de941215da21@sha256:b2a6240f3b939313318c8c8461967d3ed4d20a133f2101bc73b09426501f647a
+    image: gitea.asyla.org/theorg/identity-platform-keycloak-configure:e9eb3598889a2cd0393c151762bcb827ef6e95ac@sha256:a55d6bd4c878701cc2d002f9da7dbc84e0a570ceb3ec3737550b327f418c2f19
     profiles: [ops]
     restart: "no"
     environment:
