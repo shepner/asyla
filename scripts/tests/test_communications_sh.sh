@@ -758,17 +758,17 @@ if has "$OUT" "[INFO] mail-relay healthy"; then bad "verify: a failed probe prin
 else ok "verify: a failed probe prints no [INFO] for the relay"; fi
 
 # U2. vector's compose service by its SPIFFE identity (theOrg #1892): pinned by digest at theOrg
-# communications 4e83164e (d04's nightly prune-images keeps every build that master pins, asyla #2395),
+# communications 76fcb224 (d04's nightly prune-images keeps every build that master pins, asyla #2395),
 # init, the gateway and OpenBao settings and no
 # password variable, COMMS_ROOT its only variable, the socket directory read-only; its name, label,
 # networks and health check as before. COMMS_VECTOR_TAG is gone.
 VECTOR_BLOCK="$(awk '/^  vector:$/{f=1;print;next} f && /^  [a-z]|^[a-z]/{f=0} f' "$APP_SRC/compose.yml" | grep -vE '^ *#')"
-VECTOR_PIN="4e83164e8d6a8b875cf524c13c90078ccb5bdbd2"
+VECTOR_PIN="76fcb224b5e7cac332f6fb4ba25a96756f0c3618"
 vimg="$(sed -n 's/^    image: //p' <<< "$VECTOR_BLOCK")"
 venv="$(awk '/^    environment:/{f=1;next} f && /^    [a-z]/{f=0} f' <<< "$VECTOR_BLOCK" | sed 's/^ *//' | sort)"
 vvols="$(awk '/^    volumes:/{f=1;next} f && /^    [a-z]/{f=0} f' <<< "$VECTOR_BLOCK")"
 vvars="$(grep -oE '\$\{[A-Z_]+' <<< "$VECTOR_BLOCK" | sort -u | tr '\n' ' ')"
-if [ "$vimg" = "gitea.asyla.org/theorg/communications-vector-spiffe:$VECTOR_PIN@sha256:822f0cdf2a3236c10436785a445da79584dc7a5181d7440a90e15460e71d2dc9" ] \
+if [ "$vimg" = "gitea.asyla.org/theorg/communications-vector-spiffe:$VECTOR_PIN@sha256:d202dbc3adc1702bde741f9ec44874bf8948930ae69ea928a86bf688c5e30b62" ] \
     && [ "$vimg" = "$VECTOR_IMG" ]; then
   ok "vector: image pinned by digest at theOrg $VECTOR_PIN"
 else bad "vector: image pinned by digest at theOrg $VECTOR_PIN" "$vimg"; fi

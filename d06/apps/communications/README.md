@@ -5,7 +5,7 @@ exporter, chat-api with its PostgreSQL message store, the Vikunja webhook bridge
 and the stack's vector. asyla deploys it here from theOrg communications `docker-compose.yml` and
 `DEPLOY.md` at `beff7c55` (`beff7c55c9880facd23a1c289f667de5c1692795`, the #40 merge, 2026-11-09),
 the commit the asyla hub backlog item "d06: deploy theOrg communications at beff7c55" names. The
-images are pinned to a later commit, `bb6554cd` (below, Images and the tag pin).
+images are pinned to a later commit, `76fcb224` (below, Images and the tag pin).
 theOrg's own deploy does not target d06.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
@@ -65,14 +65,15 @@ theOrg's own deploy does not target d06.
 
 `gitea.asyla.org/theorg/communications-{nats,chat-api,webhook-to-mq,backup}`, all at one tag
 (vector has its own, below):
-`COMMS_TAG` in `communications.sh`, `bb6554cd1d3b9c87300410dc776be7554983a12b`: theOrg
-communications PR 64's merge (theOrg #1031): the Home page's links for Vikunja, Gitea and Grafana
-start the Keycloak sign-in by themselves. The tag is the bare sha, as a push to theOrg's main
-publishes it. The tag before it, `5e3aaea6e456c839a7750bc406398cb27b654591` (PR 63's merge), is the
-back-out. Both are among the fixed commits in Gitea's rule. A new pin is `deploy-<sha>`: merge it, run
-the keeper on d04, which makes that tag
-([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)), and
-deploy it the same day: once d06 has the new
+`COMMS_TAG` in `communications.sh`, `76fcb224b5e7cac332f6fb4ba25a96756f0c3618`: theOrg
+communications' main after PRs 65-68 (asyla #2395: the registry had lost the pin before it,
+`bb6554cd`, PR 64's merge, theOrg #1031, whose Home page links start the Keycloak sign-in by
+themselves). No source of these four images changed from `bb6554cd` to `76fcb224`: they are
+rebuilds. The tag is the bare sha, as a push to theOrg's main publishes it. A new pin is the full
+commit: merge it within 7 days of the image's publish, and d04's nightly pruner keeps it while master
+pins it ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept));
+the build before it stays only while it is pinned somewhere on master or under 7 days old. Deploy it
+the same day: once d06 has the new
 script, `backup` needs the new backup image, and the nightly run has no pull token to get it.
 Unlike ticketing this does not follow `latest`: the hand-off names a commit. Pin another by hand with `COMMS_TAG_OVERRIDE=<a theOrg sha whose images are published>` in the call's
 environment, then `communications.sh backup update up verify`. Third-party images are pinned:
@@ -82,14 +83,14 @@ it, read the index digest the same way and change `compose.yml`).
 
 vector is pinned by digest in `compose.yml`, as the mail relay is, not by a tag in
 `communications.sh` (theOrg #1892; below, Vector by SPIFFE identity):
-`communications-vector-spiffe:4e83164e8d6a8b875cf524c13c90078ccb5bdbd2@sha256:822f0cdf...2d9`
-(theOrg communications PR 61's merge, Vector 0.56), whose vector reads the Docker API through the
-read-only proxy (asyla #1844) and gets its Loki password by its SPIFFE identity. Never one before
-696e155 behind the proxy: Vector 0.40 never reopened its events stream after the proxy restarted.
-`COMMS_VECTOR_TAG` and its override are gone. 4e83164e and 696e155 (the image
-before it, for the back-out) are among the fixed commits in Gitea's rule, so Gitea keeps both; d04
-keeps a later pin by digest by itself
-([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)).
+`communications-vector-spiffe:76fcb224b5e7cac332f6fb4ba25a96756f0c3618@sha256:d202dbc3...b62`
+(theOrg communications' main after PRs 65-68, Vector 0.56; `4e83164e`, PR 61's merge, until asyla
+#2395), whose vector reads the Docker API through the read-only proxy (asyla #1844) and gets its
+Loki password by its SPIFFE identity. Since `4e83164e` its entrypoint requires `LOKI_ADDRESS` and
+refuses a password with `"`, `\` or a control character; asyla sets the first, and its passwords are
+URL-safe. Never one before 696e155 behind the proxy: Vector 0.40 never reopened its events stream
+after the proxy restarted. `COMMS_VECTOR_TAG` and its override are gone. d04 keeps the pin by digest
+by itself ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)).
 
 Pulls never log in and never write a credential: they run under a throwaway `DOCKER_CONFIG` whose
 `config.json` names only the helper beside the script, which hands Docker the `theorg-registry`
@@ -489,7 +490,7 @@ What must exist before the first move:
   (asyla-hosts MR !25, deployed);
 - d05's holder table with `d06/communications/vector` and its role, and SPIRE's entry for it read
   back (asyla-hosts MR !26, deployed);
-- `4e83164e` kept in Gitea, with nothing to do: it is one of the fixed commits in its rule;
+- the pinned image kept in Gitea, with nothing to do: d04 keeps every build that master pins;
 - master's scripts on d05 and d06;
 - from d06, a container on `communications_net` that resolves `loki.asyla.org`, reaches d06's Caddy
   on 443 and reaches `vault.asyla.org`.

@@ -420,10 +420,10 @@ class VectorHolderTest(unittest.TestCase):
         self.assertEqual(len(mine), 1)
         self.assertEqual(rh.SPIFFE_ID, mine[0]["spiffe_id"])
 
-    def test_pin_is_compose_yml_at_4e83164e(self):
+    def test_pin_is_compose_yml_at_76fcb224(self):
         self.assertEqual(self.pin, "gitea.asyla.org/theorg/communications-vector-spiffe:"
-                                   "4e83164e8d6a8b875cf524c13c90078ccb5bdbd2@sha256:"
-                                   "822f0cdf2a3236c10436785a445da79584dc7a5181d7440a90e15460e71d2dc9")
+                                   "76fcb224b5e7cac332f6fb4ba25a96756f0c3618@sha256:"
+                                   "d202dbc3adc1702bde741f9ec44874bf8948930ae69ea928a86bf688c5e30b62")
 
     def test_unpinned_or_mail_relay_image_stops(self):
         with tempfile.TemporaryDirectory() as d:
