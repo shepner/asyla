@@ -459,6 +459,7 @@ user's, 0700), in the nightly mirror.
 | `ofa_reminder` | one Vikunja task from the 1st of a month until OFA's list is uploaded on the app's page `/ofa`; asks only `dsf`, never OFA | every day, 09:10 |
 | `rasdata` | rasdata.nu: looks for new Swedish Kennel Club data, reads what changed into `jobs/rasdata/harvests/` | the 5th, 12:00 |
 | `akc_littermates` | AKC Breeder Toolkit: opens Manage Dogs (keeps the sign-in alive), then that day's share of the littermate recheck (each possible number of a litter under 183 days old, once a week), stored in `dsf` | daily, a different time each day between 07:00 and 22:00 |
+| `intake_purge` | deletes intake conversations older than 348 days (348 + 1 + 16 days of backups = 365) | daily, 06:30 |
 
 - `breeding-research.sh jobs`: each job's state, last and next run. Its output is in `job.log`.
 - A job that meets a block, an error or anything unexpected stops and is **not** started again, on any

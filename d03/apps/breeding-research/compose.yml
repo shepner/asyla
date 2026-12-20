@@ -394,6 +394,37 @@ services:
     networks:
       - breeding_research_net
 
+  # The dog-info page's retention purge (personal #2379): scripts/dsf_intake_purge.py --apply, daily at 06:30
+  # (job_runner.py's schedule), deletes intake conversations older than 348 days (348 + 1 + 16 days of
+  # backups = 365). It reaches postgres on breeding_research_net, as the other jobs do.
+  job-intake_purge:
+    image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
+    container_name: breeding-research-intake_purge
+    command: ["python", "scripts/job_runner.py", "intake_purge"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import os, time; assert time.time() - os.path.getmtime("/data/jobs/intake_purge/status.json") < 600']
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    user: "${DOCKER_UID:-1003}:${DOCKER_GID:-1000}"
+    environment:
+      - TZ=${LOCAL_TZ:-America/Chicago}
+      - JOBS_DIR=/data/jobs
+      # Name only: breeding-research.sh sets it. The job names its database (dsf) itself.
+      - DSF_DATABASE_URL
+    volumes:
+      - ${DOCKER_DL:-/mnt/docker}/breeding-research/jobs:/data/jobs:rw
+    cpus: 1
+    mem_limit: 256m
+    networks:
+      - breeding_research_net
+
   # AKC littermate recheck, daily (the breeding-research repo's scripts/akc_littermates_daily.py and
   # docs/akc-littermates-d03.md): a headed Google Chrome on Xvfb with one persistent AKC profile in
   # jobs/akc_littermates/profile. Its own image, the app's plus Chrome, Xvfb and noVNC

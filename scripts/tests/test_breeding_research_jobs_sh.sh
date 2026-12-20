@@ -125,8 +125,14 @@ for n, s in jobs.items():
 assert browser in jobs
 assert list(jobs[browser]["networks"]) == ["breeding_research_net"]
 assert set(jobs[browser]["environment"]) == {"TZ", "JOBS_DIR", "DSF_DATABASE_URL"}
-'; then ok "compose.yml: each job has its image, its own name, command and health check, no port; the AKC browser job on the app network only"
-  else bad "compose.yml: each job has its image, its own name, command and health check, no port; the AKC browser job on the app network only"; fi
+# The dog-info page retention purge (personal #2379): as rasdata, the app network and the dsf login by name only.
+for n in ("job-rasdata", "job-intake_purge"):
+    assert n in jobs, n
+    assert list(jobs[n]["networks"]) == ["breeding_research_net"], n
+    assert set(jobs[n]["environment"]) == {"TZ", "JOBS_DIR", "DSF_DATABASE_URL"}, n
+assert int(jobs["job-intake_purge"]["mem_limit"]) == 256 * 2**20
+'; then ok "compose.yml: each job has its image, its own name, command and health check, no port; the AKC browser job on the app network only; intake_purge as rasdata, 256m"
+  else bad "compose.yml: each job has its image, its own name, command and health check, no port; the AKC browser job on the app network only; intake_purge as rasdata, 256m"; fi
 else echo "skip compose.yml checks: no docker compose here"; fi
 
 exit "$fail"
