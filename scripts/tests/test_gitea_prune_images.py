@@ -4,8 +4,7 @@ image, for every owner (asyla #2395).
 Run: python3 -m unittest scripts/tests/test_gitea_prune_images.py </dev/null
 
 Nothing here leaves this machine: `docker` is a stub on PATH that runs the script's real SQL on a small
-sqlite file, and the registry is a stand-in on 127.0.0.1 modelled on test_gitea_keep_pins.py's (asyla
-#2224): /v2/ takes only Basic, the API only `Authorization: token`, a manifest DELETE by digest removes
+sqlite file, and the registry is a stand-in on 127.0.0.1 modelled on Gitea 1.27.3's: /v2/ takes only Basic, the API only `Authorization: token`, a manifest DELETE by digest removes
 every version on that digest, and the package API's DELETE removes the one version of that name.
 """
 

@@ -3,8 +3,8 @@
 
 For each image: keep `latest`, every build a host pins and every build under 7 days old (the operator's rule,
 asyla #2395), delete every other tag, then
-delete the untagged pieces (sha256: versions) that no remaining version references. No keep pattern, no
-cleanup rule.
+delete the untagged pieces (sha256: versions) that no remaining version references. Nothing else prunes
+the registry: Gitea has no cleanup rules since 2026-12-20 (asyla #2395).
 
   prune_images.py plan  --pins FILE --repo-pins FILE   print what apply would delete; read-only, mints no token
   prune_images.py apply --pins FILE --repo-pins FILE   delete it, oldest build first, for at most
@@ -30,7 +30,8 @@ The registry is read with read-only SQL. Only when there is something to delete 
 of the site admin (scope write:package); it stays in this process, goes only to Gitea on 127.0.0.1, and
 is deleted before the script ends. One apply runs at a time. Exit 0: done, or stopped by the budget; 1:
 something failed (the last lines say what). Tests set GITEA_LOCAL_URL and put a stand-in docker on PATH.
-The mechanisms are keep_pins.py's (asyla #2224), copied so that this script stands alone once that goes.
+The registry SQL and the token handling were first written for keep_pins.py (asyla #2224), which now only
+lists the pins.
 """
 
 import argparse
@@ -77,7 +78,7 @@ REPO_PINS_HEADER_RE = re.compile(r"# repo image pins: commit=[0-9a-f]{40} time=\
 SCAN_FILES = ("*.yml", "*.yaml", "*.sh", "*.conf", "*.env*")
 SCAN_SKIP = {"tests", "lab", "docs", ".git"}
 
-# All owners' container versions; checked against Gitea 1.27.3 (keep_pins.py, asyla #2224). ref_type 0 is
+# All owners' container versions; checked against Gitea 1.27.3 (asyla #2224). ref_type 0 is
 # a version, 1 a file. Each + keeps sqlite off the weak name and ref_type indexes.
 FROM = """FROM "user" u
 JOIN package p          ON p.owner_id = u.id AND p.type = 'container'
