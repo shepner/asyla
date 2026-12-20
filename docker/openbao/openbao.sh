@@ -32,13 +32,15 @@
 # /mnt/docker/openbao/config/ (an untracked file under ~/scripts/<host>/ is deleted by
 # update_scripts.sh). Raft's data: /mnt/docker/openbao/data (62100, 700).
 #
-# OPENBAO_ETC_DIR and OPENBAO_ROOT_DIR move those two folders for scripts/tests/test_openbao_sh.sh
-# only: compose.yml names the real ones.
+# Test-only overrides (scripts/tests/test_openbao_sh.sh and a test01 rehearsal; never set on d04 to
+# d06): OPENBAO_ETC_DIR and OPENBAO_ROOT_DIR move those two folders (compose.yml names the real
+# ones); OPENBAO_NODES_CONF names another nodes.conf and OPENBAO_NODE another node name than
+# `hostname -s`, so a host that is no node can stand in for one.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-NODES_CONF="$SCRIPT_DIR/nodes.conf"
+NODES_CONF="${OPENBAO_NODES_CONF:-$SCRIPT_DIR/nodes.conf}"
 CERTS_DIR="$SCRIPT_DIR/certs"
 TEMPLATE="$SCRIPT_DIR/openbao.hcl.tmpl"
 COMPOSE="$SCRIPT_DIR/compose.yml"
@@ -61,7 +63,7 @@ WANT_VERSION="2.7.4"
 CERT_DAYS=3650
 TLS_NAME="openbao"
 
-NODE="$(hostname -s)"
+NODE="${OPENBAO_NODE:-$(hostname -s)}"
 
 info() { echo "[openbao] $*" >&2; }
 die() { echo "[openbao] ERROR: $*" >&2; exit 1; }

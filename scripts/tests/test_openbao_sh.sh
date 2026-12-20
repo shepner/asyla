@@ -179,6 +179,18 @@ expect_refused "up on a host not in nodes.conf refuses" "not an OpenBao node"
 run test01 "$T/t1e" "$T/t1r" verify
 [ "$rc" -eq 0 ] && ok "verify on a host not in nodes.conf: exit 0" || bad "verify on a non-node" "rc=$rc"
 
+# --- the test-only overrides: another nodes.conf (OPENBAO_NODES_CONF), another node (OPENBAO_NODE) ---
+printf 'test01 10.0.0.69\nt1b 10.255.0.12\nt1c 10.255.0.13\n' > "$T/rehearsal.conf"
+OPENBAO_NODES_CONF="$T/rehearsal.conf" STUB_HOST=test01 bash "$T/scripts/test01/apps/openbao/openbao.sh" config > "$T/ov1.hcl" 2>&1 </dev/null
+OPENBAO_NODES_CONF="$T/rehearsal.conf" OPENBAO_NODE=t1b STUB_HOST=test01 bash "$T/scripts/test01/apps/openbao/openbao.sh" config > "$T/ov2.hcl" 2>&1 </dev/null
+cat "$T/ov1.hcl" "$T/ov2.hcl" >> "$ALL"
+grep -qx '  node_id = "test01"' "$T/ov1.hcl" && grep -qx 'api_addr     = "https://10.0.0.69:8200"' "$T/ov1.hcl" \
+  && ok "OPENBAO_NODES_CONF: test01 stands in for a node from another nodes.conf" || bad "OPENBAO_NODES_CONF" "$(tr '\n' ' ' < "$T/ov1.hcl")"
+j2="$(sed -n 's/^    leader_api_addr *= "https:\/\/\(.*\):8200"$/\1/p' "$T/ov2.hcl" | sort | tr '\n' ' ')"
+grep -qx '  node_id = "t1b"' "$T/ov2.hcl" && grep -qx 'cluster_addr = "https://10.255.0.12:8201"' "$T/ov2.hcl" \
+  && [ "$j2" = "10.0.0.69 10.255.0.13 " ] && ok "OPENBAO_NODE: renders another node of that file (t1b, joins $j2)" \
+  || bad "OPENBAO_NODE" "joins=$j2 $(tr '\n' ' ' < "$T/ov2.hcl")"
+
 # --- each node's config: retry_join names the other two, never itself; unique node_ids ----------------
 ids=""
 for h in d04 d05 d06; do
