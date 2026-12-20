@@ -360,7 +360,7 @@ class Switch(Case):
     """gitea.sh prune-images-plan and prune-images; getent and hostname say that this host serves Gitea."""
 
     GITEA_SH = ROOT / "d04/apps/gitea/gitea.sh"
-    OFF = "\nGITEA_PRUNE_IMAGES=0\n"
+    OFF, ON = "\nGITEA_PRUNE_IMAGES=0\n", "\nGITEA_PRUNE_IMAGES=1\n"   # live since the operator's yes, 2026-12-20
 
     def gitea_sh(self, switch, on=False):
         home = self.dir / "home"
@@ -370,20 +370,19 @@ class Switch(Case):
             for name, text in (("getent", "echo '127.0.0.9 STREAM gitea.asyla.org'"), ("hostname", "echo '127.0.0.9 '")):
                 (self.dir / "bin" / name).write_text(f"#!/bin/sh\n{text}\n")
                 (self.dir / "bin" / name).chmod(0o755)
-        script = self.GITEA_SH
-        if on:
-            script = self.dir / "app/gitea.sh"
-            script.parent.mkdir()
-            script.write_text(self.GITEA_SH.read_text().replace(self.OFF, "\nGITEA_PRUNE_IMAGES=1\n"))
-            (script.parent / SCRIPT.name).write_text(SCRIPT.read_text())
+        script = self.dir / "app/gitea.sh"                  # a copy with the switch as the case wants it
+        script.parent.mkdir(exist_ok=True)
+        text = self.GITEA_SH.read_text().replace(self.ON, self.OFF)
+        script.write_text(text.replace(self.OFF, self.ON) if on else text)
+        (script.parent / SCRIPT.name).write_text(SCRIPT.read_text())
         env = {"HOME": str(home), "PATH": f"{self.dir / 'bin'}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin",
                "GITEA_LOCAL_URL": f"http://127.0.0.1:{self.server.server_port}", "http_proxy": "http://127.0.0.1:9"}
         done = subprocess.run(["bash", str(script), switch], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               env=env, timeout=LIMIT_S)
         return done.returncode, done.stdout, done.stderr
 
-    def test_gitea_sh_ships_it_off(self):
-        self.assertEqual(self.GITEA_SH.read_text().count(self.OFF), 1)
+    def test_gitea_sh_ships_it_on_and_off_does_nothing(self):
+        self.assertEqual(self.GITEA_SH.read_text().count(self.ON), 1)
         self.builds("theorg", "app", 5)
         code, out, err = self.gitea_sh("prune-images")
         self.assertEqual((code, err), (0, ""))

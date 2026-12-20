@@ -228,8 +228,8 @@ on each theOrg image that a host pins, and the rule keeps every such tag (asyla 
   image. Delete every other tag, and the leftover pieces that no tag uses. No pin list, no keep pattern,
   no Gitea cleanup rule. `prune_images.py` does it. d04's `update_scripts.sh` runs
   `gitea.sh prune-images` after keep-pins, and only when keep-pins succeeded.
-- **Switch:** `GITEA_PRUNE_IMAGES` in `gitea.sh`. It is 0 now, and `prune-images` deletes nothing. The
-  operator's yes sets it to 1.
+- **Switch:** `GITEA_PRUNE_IMAGES` in `gitea.sh`. It is 1 since the operator's "go live tonight" of
+  2026-12-20. Set to 0, `prune-images` deletes nothing.
 - **See what it would delete:** `gitea.sh prune-images-plan`. It only reads.
 - **The three cleanup rules above** (theOrg, asyla, personal) are removed once, at go-live. Otherwise they
   would still delete tags after 7 days.

@@ -274,9 +274,9 @@ check_cleanup_rules() {
 GITEA_PINS_FILE="${GITEA_PINS_FILE:-$SCRIPT_DIR/theorg-pins.txt}"
 
 # Image pruning (README, "Image pruning"): prune_images.py keeps latest and the newest 3 builds of every
-# owner's images and deletes the rest. asyla #2393: the operator's yes sets it to 1; until then the
-# prune-images switch does nothing. prune-images-plan always runs: it only reads.
-GITEA_PRUNE_IMAGES=0
+# owner's images and deletes the rest. asyla #2393: on since the operator's "go live tonight" of
+# 2026-12-20; 0 turns the prune-images switch into a no-op. prune-images-plan always runs: it only reads.
+GITEA_PRUNE_IMAGES=1
 
 # keep_pins <plan|apply|verify>. A pin is safe only if the rule that Gitea runs keeps it, so the
 # keeper gets that rule's pattern from the DB, not the one above: until that one is pasted into
