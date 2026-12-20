@@ -211,14 +211,22 @@ removes one.
     10.213.3.2 and the firewall checks clean.
   - `intake-confinement-check` probes from inside the page: the broker, Caddy and the backend must
     answer; the internet, the mail relay, d03's sshd and published ports, Postgres, the main app and
-    external DNS must fail; Caddy must refuse other names. Then 14 probes from inside the backend: its one OpenBao login
+    external DNS must fail; Caddy must refuse other names. The page must not reach Siteverify: TCP to
+    Caddy on `dsf-intake-vault` (10.213.3.34:443) must fail, and Caddy on `dsf-intake-edge` must refuse
+    its POST for Host `dsf-intake-turnstile.asyla.org` (aborted or 403 without CF-Ray). Then 17 probes from inside the backend: its one OpenBao login
     must be answered; Caddy must refuse vault `/v1/sys/health`, a real KV path off the backend's list
     (`/v1/secret/data/v2/identity-platform/dex-client-svc-breeding-research-chat-a`, the page's Dex
     secret, sent with no token: aborted or 403 passes, any other status fails), and Host dex and Host
     grafana; the relay 10.0.0.65:2587 must connect (TCP only, no SMTP); 1.1.1.1:443, the broker
     10.0.0.150:8790, d06's ports 25 and 587, ws02's sshd, DNS for example.com and smtp.gmail.com and the
-    gateway .33 must be blocked. 27 probes in all (13 page, 14 backend); it prints one PASS or FAIL line
-    per probe.
+    gateway .33 must be blocked. The bot check (personal #2379): Caddy must pass the GET of the Turnstile
+    secret's KV path (`/v1/secret/data/hubs/asyla/own/breeding-research-intake-turnstile-secret`, no
+    token) to OpenBao (any HTTP status passes, OpenBao's own 403 included; an abort is Caddy's off-list
+    refusal and fails); a POST `{}` to `https://dsf-intake-turnstile.asyla.org/turnstile/v0/siteverify`
+    must reach Cloudflare (the answer must carry the CF-Ray header; Cloudflare answers 400
+    missing-input-secret); a GET there must be refused by Caddy itself (aborted, 403 or 405, without
+    CF-Ray). Only the header's name is printed, never its value. 32 probes in all (15 page, 17 backend);
+    it prints one PASS or FAIL line per probe.
 - Both the backend and the page run on compose.yml's digest pins, never on d03's local `:latest` (d03's
   CI tags `:latest` here before its tests, so it can be an untested build). `intake-up` recreates the two
   together, `--no-deps --pull never`, and nothing else.
@@ -243,6 +251,24 @@ removes one.
 - The backend's mail settings (`INTAKE_SMTP_*`, `INTAKE_MAIL_PAGE_URL`; breeding-research PR #67) are set
   in compose.yml, none secret: the relay login is the backend's JWT-SVID, audience `mail-relay`. The page
   has none of them.
+- The bot check on "send code" (Cloudflare Turnstile, Managed, hostname `dsf-intake.asyla.org`; personal
+  #2379; breeding-research PR #79, `docs/intake-d03.md` "Bot check"). Its settings in compose.yml:
+  - backend `INTAKE_TURNSTILE_SECRET_KV=secret/hubs/asyla/own/breeding-research-intake-turnstile-secret#value`:
+    the secret, read from OpenBao by the backend's SPIFFE identity with its other two (role
+    `spiffe-breeding-research-intake-backend`), never in compose or `.env`;
+  - backend `INTAKE_TURNSTILE_VERIFY_URL=https://dsf-intake-turnstile.asyla.org/turnstile/v0/siteverify`
+    and `extra_hosts` `dsf-intake-turnstile.asyla.org:10.213.3.34`: Siteverify through internal-access's
+    Caddy site on `dsf-intake-vault`, which takes only `POST /turnstile/v0/siteverify` from 10.213.3.32/29
+    and proxies it to `https://challenges.cloudflare.com`. No firewall change: the backend never leaves
+    `dsf-intake-vault` for it;
+  - page `INTAKE_TURNSTILE_SITEKEY`: the widget's sitekey, public (it is in the HTML). It reads `PENDING`
+    until the widget exists; the offline test fails on master while it does.
+
+  Fail closed: with `INTAKE_TURNSTILE_SECRET_KV` set, the backend refuses every send until it holds the
+  secret and Siteverify answers. So the widget, the secret in OpenBao, its read in the role's policy, Caddy's
+  vault path and Siteverify site, and the real sitekey all land before anything recreates the two on these
+  lines (breeding-research's holder deploy, `intake-up`, or the Tuesday weekly refresh after d03's 02:30
+  install). Both `/healthz` answers carry `turnstile`; both must say `on`. Then `intake-confinement-check`.
 
 Offline test: `scripts/tests/test_breeding_research_intake_confine_sh.sh`.
 

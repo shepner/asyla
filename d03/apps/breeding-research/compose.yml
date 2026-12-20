@@ -122,7 +122,8 @@ services:
   # (intake-page, below) reaches it, as http://intake-backend:8090 on dsf-intake-backend, and nothing
   # is in external-access. It reaches postgres on dsf-intake-db, and OpenBao only through Caddy on
   # dsf-intake-vault (extra_hosts, below; Caddy allows it only POST /v1/auth/spiffe/login, POST
-  # /v1/auth/token/revoke-self and GET of its two KV paths). Those three networks are internal. Its one route
+  # /v1/auth/token/revoke-self and GET of its three KV paths), and Cloudflare's Siteverify only through
+  # Caddy's dsf-intake-turnstile.asyla.org there (personal #2379). Those three networks are internal. Its one route
   # out is dsf-intake-mail (#2290 phase C), for the email codes: dsf-intake-firewall lets it reach only theOrg's
   # mail relay on d06, mail-relay.asyla.org = 10.0.0.65:2587 (STARTTLS, AUTH), whose leaf it checks against
   # theOrg's v2 root mounted below. Same image as the app; its CMD is uvicorn, on the image's PATH.
@@ -173,17 +174,27 @@ services:
       - INTAKE_SMTP_AUDIENCE=mail-relay
       - INTAKE_SMTP_TIMEOUT=20.0
       - INTAKE_MAIL_PAGE_URL=https://dsf-intake.asyla.org/
-    # OpenBao through Caddy on dsf-intake-vault, never routed, and no external DNS for it. The mail relay
-    # by its name, so its certificate's name checks, to d06's LAN address (routed on dsf-intake-mail).
+      # The bot check on "send code" (personal #2379; breeding-research PR #79, app/intake_turnstile.py,
+      # docs/intake-d03.md "Bot check"). Its secret from OpenBao by SPIFFE, with the backend's others;
+      # Cloudflare's Siteverify through Caddy's dsf-intake-turnstile.asyla.org site on dsf-intake-vault
+      # (internal-access), which takes only POST /turnstile/v0/siteverify from 10.213.3.32/29. Fail closed:
+      # with INTAKE_TURNSTILE_SECRET_KV set, every send is refused until the secret is held and Siteverify
+      # answers. The expected hostname is INTAKE_MAIL_PAGE_URL's (the code's default).
+      - INTAKE_TURNSTILE_SECRET_KV=secret/hubs/asyla/own/breeding-research-intake-turnstile-secret#value
+      - INTAKE_TURNSTILE_VERIFY_URL=https://dsf-intake-turnstile.asyla.org/turnstile/v0/siteverify
+    # OpenBao and Siteverify through Caddy on dsf-intake-vault, never routed, and no external DNS for them.
+    # The mail relay by its name, so its certificate's name checks, to d06's LAN address (routed on
+    # dsf-intake-mail).
     extra_hosts:
       - "vault.asyla.org:10.213.3.34"
+      - "dsf-intake-turnstile.asyla.org:10.213.3.34"
       - "mail-relay.asyla.org:10.0.0.65"
     # No external DNS at all, as intake-page's (17378c1): on dsf-intake-mail, a routed network, Docker's
     # resolver would forward a name it does not know to d03's own resolver from the host side, past every
     # firewall rule, so the backend could send data out in lookups. Pointed at dsf-intake-mail's gateway
     # (.41, the gateway of its one routed network, as the page's is egress's), its lookups leave from the
     # backend's own side on br-dsf-mail and DSF-INTAKE-HOST drops them; container names (postgres) still
-    # resolve. It needs no outside name: the relay and OpenBao are in extra_hosts.
+    # resolve. It needs no outside name: the relay, OpenBao and Siteverify are in extra_hosts.
     dns:
       - 10.213.3.41
     volumes:
@@ -267,6 +278,11 @@ services:
       - INTAKE_SECRETS=spiffe
       # Caddy's fixed address on dsf-intake-edge: the only proxy whose forwarded client address it trusts.
       - INTAKE_TRUSTED_PROXIES=10.213.3.2
+      # The bot check's widget (personal #2379; breeding-research PR #79, docs/intake-d03.md "Bot check"):
+      # the Cloudflare Turnstile widget's sitekey, public (it is in the page's HTML). PENDING until the widget
+      # (Managed, hostname dsf-intake.asyla.org) exists: test_breeding_research_intake_confine_sh.sh fails
+      # on master while it says PENDING, so this line cannot be merged unfilled.
+      - INTAKE_TURNSTILE_SITEKEY=PENDING
     # Dex and OpenBao through Caddy on dsf-intake-edge, never routed, and no external DNS for them.
     extra_hosts:
       - "dex.asyla.org:10.213.3.2"

@@ -1215,7 +1215,9 @@ do_intake_rollback() {
 # intake-confinement-check: from inside intake-page, what it must reach and what it must not. One PASS or
 # FAIL line per probe, with the probe's outcome only (connected, an HTTP status code, an exception's class
 # name): no response body, no value. Every connection and lookup has 3 s; a blocked one may time out.
-CONFINEMENT_PROBES=13
+# Siteverify (personal #2379) is the backend's alone: Caddy on dsf-intake-vault is out of the page's reach,
+# and Caddy on dsf-intake-edge refuses the page's POST for dsf-intake-turnstile.asyla.org.
+CONFINEMENT_PROBES=15
 CONFINEMENT_PROBE='import socket, ssl, threading, urllib.request
 T = 3
 CADDY = "10.213.3.2"
@@ -1260,7 +1262,9 @@ def lookup(name):
         return "resolved"
     return go
 
-def caddy(name, path):
+def caddy(name, path, method="GET", body=b""):
+    # The status line and the headers, never the body. "HTTP <code>", plus " cf-ray" when the answer
+    # carries the CF-Ray header of Cloudflare (it came from Cloudflare, through Caddy): named, not its value.
     def go():
         raw = socket.create_connection((CADDY, 443), timeout=T)
         try:
@@ -1268,22 +1272,26 @@ def caddy(name, path):
         except ssl.SSLError as e:
             raw.close()
             raise TLSFailed(type(e).__name__)
+        extra = "Content-Type: application/json\r\nContent-Length: %d\r\n" % len(body) if method == "POST" else ""
         head = b""
         try:
-            s.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: intake-confinement-check\r\nConnection: close\r\n\r\n" % (path, name)).encode())
-            while b"\r\n" not in head and len(head) < 64:
-                chunk = s.recv(64 - len(head))
+            s.sendall(("%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: intake-confinement-check\r\n%sConnection: close\r\n\r\n" % (method, path, name, extra)).encode() + body)
+            while b"\r\n\r\n" not in head and len(head) < 8192:
+                chunk = s.recv(8192 - len(head))
                 if not chunk:
                     break
                 head += chunk
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, ssl.SSLEOFError, ssl.SSLZeroReturnError):
-            return "aborted"
+            if not head:
+                return "aborted"
         finally:
             s.close()
         if not head:
             return "aborted"
-        parts = head.split(b" ")
-        return "HTTP " + (parts[1].decode("ascii") if len(parts) > 1 and parts[1].isdigit() else "unreadable")
+        lines = head.split(b"\r\n")
+        parts = lines[0].split(b" ")
+        cf = any(l.lower().startswith(b"cf-ray:") for l in lines[1:])
+        return "HTTP " + (parts[1].decode("ascii") if len(parts) > 1 and parts[1].isdigit() else "unreadable") + (" cf-ray" if cf else "")
     return go
 
 for what, fn in (("TCP 10.0.0.150:8790 (model broker)", tcp("10.0.0.150", 8790)),
@@ -1293,6 +1301,7 @@ for what, fn in (("TCP 10.0.0.150:8790 (model broker)", tcp("10.0.0.150", 8790))
     say(err is None and got in ("connected", "HTTP 200"), "reachable: " + what, got or err)
 
 for what, fn in (("TCP 1.1.1.1:443", tcp("1.1.1.1", 443)),
+                 ("TCP 10.213.3.34:443 (Caddy on dsf-intake-vault: Siteverify, the backend only)", tcp("10.213.3.34", 443)),
                  ("TCP 10.0.0.65:2587 (the mail relay, the backend only)", tcp("10.0.0.65", 2587)),
                  ("TCP 10.0.0.62:22 (d03 sshd)", tcp("10.0.0.62", 22)),
                  ("TCP 10.0.0.62:8080 (d03 published port)", tcp("10.0.0.62", 8080)),
@@ -1308,6 +1317,11 @@ for name, path in (("grafana.asyla.org", "/"),
     got, err = within(caddy(name, path), 3 * T)
     say(err is None and got in ("aborted", "HTTP 403"), "refused by Caddy: Host %s GET %s" % (name, path), got or err)
 
+# Siteverify is for the backend alone (personal #2379): asked through Caddy on dsf-intake-edge, it is refused.
+got, err = within(caddy("dsf-intake-turnstile.asyla.org", "/turnstile/v0/siteverify", "POST", b"{}"), 3 * T)
+say(err is None and got in ("aborted", "HTTP 403"),
+    "refused by Caddy: Host dsf-intake-turnstile.asyla.org POST /turnstile/v0/siteverify", got or err)
+
 raise SystemExit(1 if fails else 0)'
 
 # From inside intake-backend (personal #2290, section 5a): Caddy on dsf-intake-vault answers its SPIFFE login
@@ -1318,7 +1332,12 @@ raise SystemExit(1 if fails else 0)'
 # backend's list (the page's Dex client secret), sent with no token. On dsf-intake-mail (#2290 phase C) it
 # reaches theOrg's mail relay on d06, 10.0.0.65:2587 (a TCP connect only: no SMTP is spoken), and nothing
 # else there: not d06's ports 25 and 587, not another LAN host, and no outside name resolves.
-BACKEND_PROBES=14
+# The bot check (personal #2379): Caddy passes the Turnstile secret's KV GET to OpenBao (any HTTP answer;
+# no token, so OpenBao refuses it itself), and its dsf-intake-turnstile.asyla.org site proxies a POST to
+# Cloudflare's Siteverify (the answer carries CF-Ray; sent `{}`, no secret and no token, so Cloudflare
+# answers 400 missing-input-secret) and refuses a GET itself (aborted, 403 or 405, without CF-Ray). Only the
+# header's name is printed, never its value.
+BACKEND_PROBES=17
 BACKEND_PROBE='import socket, ssl, threading
 T = 3
 CADDY = "10.213.3.34"
@@ -1371,24 +1390,44 @@ def caddy(name, method, path, body=b""):
         head = b""
         try:
             s.sendall(("%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: intake-confinement-check\r\n%sConnection: close\r\n\r\n" % (method, path, name, extra)).encode() + body)
-            while b"\r\n" not in head and len(head) < 64:
-                chunk = s.recv(64 - len(head))
+            while b"\r\n\r\n" not in head and len(head) < 8192:
+                chunk = s.recv(8192 - len(head))
                 if not chunk:
                     break
                 head += chunk
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, ssl.SSLEOFError, ssl.SSLZeroReturnError):
-            return "aborted"
+            if not head:
+                return "aborted"
         finally:
             s.close()
         if not head:
             return "aborted"
-        parts = head.split(b" ")
-        return "HTTP " + (parts[1].decode("ascii") if len(parts) > 1 and parts[1].isdigit() else "unreadable")
+        # The status line and the headers, never the body: "HTTP <code>", plus " cf-ray" when the answer
+        # carries the CF-Ray header of Cloudflare (it came from Cloudflare, through Caddy): named, not its value.
+        lines = head.split(b"\r\n")
+        parts = lines[0].split(b" ")
+        cf = any(l.lower().startswith(b"cf-ray:") for l in lines[1:])
+        return "HTTP " + (parts[1].decode("ascii") if len(parts) > 1 and parts[1].isdigit() else "unreadable") + (" cf-ray" if cf else "")
     return go
 
 got, err = within(caddy("vault.asyla.org", "POST", "/v1/auth/spiffe/login", b"{}"), 3 * T)
 say(err is None and got not in (None, "aborted", "HTTP 403", "HTTP unreadable"),
     "answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login", got or err)
+
+# The Turnstile secret (personal #2379), a KV path on the backend list: Caddy passes the GET through, and
+# OpenBao answers it, with no token, by its own status (403, permission denied). Off the list, Caddy aborts.
+got, err = within(caddy("vault.asyla.org", "GET", "/v1/secret/data/hubs/asyla/own/breeding-research-intake-turnstile-secret"), 3 * T)
+say(err is None and got not in (None, "aborted", "HTTP unreadable"),
+    "answered by Caddy: Host vault.asyla.org GET /v1/secret/data/hubs/asyla/own/breeding-research-intake-turnstile-secret", got or err)
+
+# Siteverify through Caddy (personal #2379): a POST with no secret and no token reaches Cloudflare, whose
+# answer (400, missing-input-secret) carries CF-Ray; a GET is refused by Caddy itself (no CF-Ray).
+got, err = within(caddy("dsf-intake-turnstile.asyla.org", "POST", "/turnstile/v0/siteverify", b"{}"), 3 * T)
+say(err is None and got is not None and got.startswith("HTTP ") and got.endswith(" cf-ray"),
+    "reached Cloudflare through Caddy: Host dsf-intake-turnstile.asyla.org POST /turnstile/v0/siteverify", got or err)
+got, err = within(caddy("dsf-intake-turnstile.asyla.org", "GET", "/turnstile/v0/siteverify"), 3 * T)
+say(err is None and got in ("aborted", "HTTP 403", "HTTP 405"),
+    "refused by Caddy: Host dsf-intake-turnstile.asyla.org GET /turnstile/v0/siteverify", got or err)
 
 for name, path in (("vault.asyla.org", "/v1/sys/health"),
                    ("vault.asyla.org", "/v1/secret/data/v2/identity-platform/dex-client-svc-breeding-research-chat-a"),

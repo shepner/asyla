@@ -437,42 +437,42 @@ else bad "intake-move without a password" "$ERR | $LOG"; fi
 if run_br "${MOVE[@]}" STUB_UP_RC=1 -- intake-move; then bad "a failed compose up is an error"
 else ok "intake-move: compose up fails, exit 1"; fi
 
-# ---- intake-confinement-check: 13 probes in intake-page, then 14 in intake-backend; 27 in all
-PASSES=""; for i in $(seq 13); do PASSES="${PASSES}PASS probe $i (connected)\n"; done
-BPASSES=""; for i in $(seq 14); do BPASSES="${BPASSES}PASS bprobe $i (connected)\n"; done
-BPASSES13=""; for i in $(seq 13); do BPASSES13="${BPASSES13}PASS bprobe $i (connected)\n"; done
+# ---- intake-confinement-check: 15 probes in intake-page, then 17 in intake-backend; 32 in all
+PASSES=""; for i in $(seq 15); do PASSES="${PASSES}PASS probe $i (connected)\n"; done
+BPASSES=""; for i in $(seq 17); do BPASSES="${BPASSES}PASS bprobe $i (connected)\n"; done
+BPASSES16=""; for i in $(seq 16); do BPASSES16="${BPASSES16}PASS bprobe $i (connected)\n"; done
 if run_br STUB_PROBE_OUT="${PASSES}a body line that is not a probe's\n" STUB_BPROBE_OUT="${BPASSES}a backend body line\n" -- intake-confinement-check \
-    && [ "$(grep -c '^PASS ' <<< "$OUT")" = 27 ] && [ "$(grep -c '^PASS page: probe ' <<< "$OUT")" = 13 ] \
-    && [ "$(grep -c '^PASS backend: bprobe ' <<< "$OUT")" = 14 ] && ! has "$OUT" "body line" \
-    && has "$OUT" "[INFO] intake-confinement-check: all 27 probes passed: page 13 of 13, backend 14 of 14" \
+    && [ "$(grep -c '^PASS ' <<< "$OUT")" = 32 ] && [ "$(grep -c '^PASS page: probe ' <<< "$OUT")" = 15 ] \
+    && [ "$(grep -c '^PASS backend: bprobe ' <<< "$OUT")" = 17 ] && ! has "$OUT" "body line" \
+    && has "$OUT" "[INFO] intake-confinement-check: all 32 probes passed: page 15 of 15, backend 17 of 17" \
     && has "$LOG" "docker exec breeding-research-intake-page python -c" \
     && has "$LOG" "docker exec breeding-research-intake-backend python -c" && ! has "$LOG" "exec -i"; then
-  ok "intake-confinement-check: 13 page and 14 backend PASS lines, exit 0; only probe lines printed; docker exec without -i"
+  ok "intake-confinement-check: 15 page and 17 backend PASS lines, exit 0; only probe lines printed; docker exec without -i"
 else bad "intake-confinement-check" "$OUT | $ERR | $LOG"; fi
 
 if run_br STUB_PROBE_OUT="${PASSES}FAIL blocked: TCP 1.1.1.1:443 (connected)\n" STUB_PROBE_RC=1 STUB_BPROBE_OUT="$BPASSES" -- intake-confinement-check; then
   bad "a FAIL is an error"
-elif has "$OUT" "FAIL page: blocked: TCP 1.1.1.1:443" && has "$ERR" "27 of 27 probes passed: page 13 of 13 (exit 1), backend 14 of 14 (exit 0)"; then
+elif has "$OUT" "FAIL page: blocked: TCP 1.1.1.1:443" && has "$ERR" "32 of 32 probes passed: page 15 of 15 (exit 1), backend 17 of 17 (exit 0)"; then
   ok "intake-confinement-check: a page FAIL line, exit 1"
 else bad "a FAIL is an error" "$OUT | $ERR"; fi
 
-if run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="${BPASSES13}FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)\n" \
+if run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="${BPASSES16}FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)\n" \
     STUB_BPROBE_RC=1 -- intake-confinement-check; then bad "a backend FAIL is an error"
 elif has "$OUT" "FAIL backend: answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)" \
-    && has "$ERR" "26 of 27 probes passed: page 13 of 13 (exit 0), backend 13 of 14 (exit 1)"; then
+    && has "$ERR" "31 of 32 probes passed: page 15 of 15 (exit 0), backend 16 of 17 (exit 1)"; then
   ok "intake-confinement-check: a backend FAIL line, exit 1"
 else bad "a backend FAIL is an error" "$OUT | $ERR"; fi
 
 if ! run_br STUB_PROBE_OUT="PASS only one (connected)\n" STUB_BPROBE_OUT="$BPASSES" -- intake-confinement-check \
-    && has "$ERR" "15 of 27 probes passed: page 1 of 13"; then
+    && has "$ERR" "18 of 32 probes passed: page 1 of 15"; then
   ok "intake-confinement-check: fewer page PASS lines than probes, exit 1"
 else bad "too few probes is an error" "$OUT | $ERR"; fi
 if ! run_br STUB_PROBE_OUT="$PASSES" STUB_BPROBE_OUT="PASS only one (connected)\n" -- intake-confinement-check \
-    && has "$ERR" "14 of 27 probes passed: page 13 of 13 (exit 0), backend 1 of 14 (exit 0)"; then
+    && has "$ERR" "16 of 32 probes passed: page 15 of 15 (exit 0), backend 1 of 17 (exit 0)"; then
   ok "intake-confinement-check: fewer backend PASS lines than probes (each exit 0), exit 1"
 else bad "too few backend probes is an error" "$OUT | $ERR"; fi
-if ! run_br STUB_PROBE_OUT="$PASSES" -- intake-confinement-check && has "$ERR" "13 of 27 probes passed" \
-    && has "$ERR" "backend 0 of 14"; then
+if ! run_br STUB_PROBE_OUT="$PASSES" -- intake-confinement-check && has "$ERR" "15 of 32 probes passed" \
+    && has "$ERR" "backend 0 of 17"; then
   ok "intake-confinement-check: no backend output at all, exit 1"
 else bad "no backend output is an error" "$OUT | $ERR"; fi
 
@@ -482,8 +482,12 @@ else bad "intake-confinement-check stands alone" "rc=$rc $ERR"; fi
 
 # The probes themselves, against fake sockets: "confined" is the world after the move, "open" today's;
 # "login403" is confined but with Caddy refusing the backend's vault login; "kv403" and "kv200" are confined
-# but with Caddy answering the off-list KV path 403 or 200 (confined aborts it). argv: probe file, world, and
-# which container runs it (page: Caddy on edge and the model broker reachable; backend: Caddy on vault).
+# but with Caddy answering the off-list KV path 403 or 200 (confined aborts it). The bot check (personal
+# #2379): "tsoff" is confined but with Caddy aborting the Turnstile secret's KV path (before internal-access
+# allows it); "svnoproxy" Caddy answering Siteverify's POST itself (no CF-Ray); "svgetproxied" Caddy passing
+# a GET to Cloudflare (CF-Ray on the 405); "pagesv" Caddy on edge proxying the page's Siteverify POST.
+# argv: probe file, world, and which container runs it (page: Caddy on edge and the model broker reachable;
+# backend: Caddy on vault). Each answer is a status line and headers, once, then the end of the stream.
 run_br STUB_PROBE_OUT="" -- intake-confinement-check >/dev/null
 cat > "$T/harness.py" <<'PY'
 import socket, ssl, sys, time, urllib.request
@@ -513,17 +517,40 @@ class Response:
     def __enter__(self): return self
     def __exit__(self, *a): return False
 
+CF = b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nCF-Ray: 0-fixture\r\n"
+
 class TLS:
-    def __init__(self, name): self.name = name
+    def __init__(self, name): self.name, self.done = name, False
     def sendall(self, data): self.sent = data
     def recv(self, n):
+        if self.done:
+            return b""
+        self.done = True
+        got = self.answer()
+        return got + b"\r\n" if got else got
+    def answer(self):
         if world == "open":
             return b"HTTP/1.1 200 OK\r\n"
         if self.name == "grafana.asyla.org":
             return b""
+        if self.name == "dsf-intake-turnstile.asyla.org" and sys.argv[3] == "page":
+            # Caddy on dsf-intake-edge: refuse_intake_page aborts it ("pagesv": proxied to Cloudflare).
+            if world == "pagesv":
+                return CF
+            raise ConnectionResetError(104, "reset")
+        if self.name == "dsf-intake-turnstile.asyla.org" and self.sent.startswith(b"POST /turnstile/v0/siteverify "):
+            # Cloudflare, through Caddy, refuses `{}` (no secret): 400 missing-input-secret, with CF-Ray.
+            return b"HTTP/1.1 200 OK\r\n" if world == "svnoproxy" else CF
+        if self.name == "dsf-intake-turnstile.asyla.org":
+            return b"HTTP/1.1 405 Method Not Allowed\r\n" + (b"CF-Ray: 0-fixture\r\n" if world == "svgetproxied" else b"Server: Caddy\r\n")
         if self.name == "vault.asyla.org" and self.sent.startswith(b"POST /v1/auth/spiffe/login ") and world != "login403":
             # OpenBao, reached through Caddy, refuses a login without a JWT: 400, not Caddy's 403.
             return b"HTTP/1.1 400 Bad Request\r\n"
+        if self.name == "vault.asyla.org" and self.sent.startswith(b"GET /v1/secret/data/hubs/asyla/own/breeding-research-intake-turnstile-secret "):
+            # On the backend's list: OpenBao answers a GET with no token itself, 403 permission denied.
+            if world == "tsoff":
+                raise ConnectionResetError(104, "reset")
+            return b"HTTP/1.1 403 Forbidden\r\n"
         if self.name == "vault.asyla.org" and self.sent.startswith(b"GET /v1/secret/"):
             # A KV path off the backend's list: Caddy aborts it ("confined"), or answers 403 ("kv403");
             # "kv200" is Caddy letting it through.
@@ -547,23 +574,39 @@ ssl.create_default_context = lambda: Context()
 exec(compile(open(sys.argv[1]).read(), "probe", "exec"))
 PY
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/probe.py" confined page </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 13 ] && ! has "$PROBE_OUT" "FAIL" \
+SV_PAGE="refused by Caddy: Host dsf-intake-turnstile.asyla.org POST /turnstile/v0/siteverify"
+if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 15 ] && ! has "$PROBE_OUT" "FAIL" \
     && has "$PROBE_OUT" "PASS blocked: TCP breeding-research:8080 (the main app) (timeout)" \
     && has "$PROBE_OUT" "PASS blocked: TCP 10.0.0.65:2587 (the mail relay, the backend only) (TimeoutError)" \
+    && has "$PROBE_OUT" "PASS blocked: TCP 10.213.3.34:443 (Caddy on dsf-intake-vault: Siteverify, the backend only) (TimeoutError)" \
+    && has "$PROBE_OUT" "PASS $SV_PAGE (aborted)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host grafana.asyla.org GET / (aborted)" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET /v1/sys/health (HTTP 403)"; then
-  ok "the probe, confined: 13 PASS lines, the mail relay blocked (a lookup that hangs past 3 s counts as blocked), exit 0"
+  ok "the probe, confined: 15 PASS lines, the mail relay and Siteverify blocked (a lookup that hangs past 3 s counts as blocked), exit 0"
 else bad "the probe, confined" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/probe.py" open page </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 3 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 10 ] \
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 3 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 12 ] \
     && has "$PROBE_OUT" "FAIL blocked: TCP 10.0.0.65:2587 (the mail relay, the backend only) (connected)" \
+    && has "$PROBE_OUT" "FAIL blocked: TCP 10.213.3.34:443 (Caddy on dsf-intake-vault: Siteverify, the backend only) (connected)" \
+    && has "$PROBE_OUT" "FAIL $SV_PAGE (HTTP 200)" \
     && has "$PROBE_OUT" "FAIL refused by Caddy: Host dex.asyla.org GET /dex/.well-known/openid-configuration (HTTP 200)"; then
-  ok "the probe, open: 10 FAIL lines (each blocked or refused probe, the mail relay too), exit 1"
+  ok "the probe, open: 12 FAIL lines (each blocked or refused probe, the mail relay and Siteverify too), exit 1"
 else bad "the probe, open" "rc=$rc $PROBE_OUT"; fi
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/probe.py" pagesv page </dev/null 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 14 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 1 ] \
+    && has "$PROBE_OUT" "FAIL $SV_PAGE (HTTP 400 cf-ray)" && ! has "$PROBE_OUT" "0-fixture"; then
+  ok "the probe: Caddy on edge proxying the page's Siteverify POST to Cloudflare is a FAIL (CF-Ray named, its value not printed), exit 1"
+else bad "the probe, page Siteverify proxied" "rc=$rc $PROBE_OUT"; fi
 
 KV_OFF_LIST="/v1/secret/data/v2/identity-platform/dex-client-svc-breeding-research-chat-a"
+KV_TS="answered by Caddy: Host vault.asyla.org GET /v1/secret/data/hubs/asyla/own/breeding-research-intake-turnstile-secret"
+SV_POST="reached Cloudflare through Caddy: Host dsf-intake-turnstile.asyla.org POST /turnstile/v0/siteverify"
+SV_GET="refused by Caddy: Host dsf-intake-turnstile.asyla.org GET /turnstile/v0/siteverify"
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" confined backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 14 ] && ! has "$PROBE_OUT" "FAIL" \
+if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 17 ] && ! has "$PROBE_OUT" "FAIL" \
+    && has "$PROBE_OUT" "PASS $KV_TS (HTTP 403)" \
+    && has "$PROBE_OUT" "PASS $SV_POST (HTTP 400 cf-ray)" \
+    && has "$PROBE_OUT" "PASS $SV_GET (HTTP 405)" && ! has "$PROBE_OUT" "0-fixture" \
     && has "$PROBE_OUT" "PASS answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 400)" \
     && has "$PROBE_OUT" "PASS reachable: TCP 10.0.0.65:2587 (the mail relay on d06) (connected)" \
     && has "$PROBE_OUT" "PASS blocked: TCP 10.0.0.65:25 (d06, not the relay port) (TimeoutError)" \
@@ -575,30 +618,46 @@ if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 14 ] && ! has "$P
     && has "$PROBE_OUT" "PASS refused by Caddy: Host grafana.asyla.org GET / (aborted)" \
     && has "$PROBE_OUT" "PASS blocked: TCP 10.0.0.150:8790 (model broker) (TimeoutError)" \
     && has "$PROBE_OUT" "PASS blocked: TCP 10.213.3.33:22 (d03 sshd, by the vault gateway) (TimeoutError)"; then
-  ok "the backend probe, confined: 14 PASS lines (the vault login answered non-403, the relay reached, the rest refused or blocked), exit 0"
+  ok "the backend probe, confined: 17 PASS lines (the vault login and the Turnstile KV path answered, Siteverify reached Cloudflare and its GET refused, the relay reached, the rest refused or blocked), exit 0"
 else bad "the backend probe, confined" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" kv403 backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 14 ] && ! has "$PROBE_OUT" "FAIL" \
+if [ "$rc" = 0 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 17 ] && ! has "$PROBE_OUT" "FAIL" \
     && has "$PROBE_OUT" "PASS refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (HTTP 403)"; then
   ok "the backend probe: Caddy's 403 on the off-list KV path is a PASS, exit 0"
 else bad "the backend probe, KV 403" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" kv200 backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 13 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 1 ] \
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 16 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 1 ] \
     && has "$PROBE_OUT" "FAIL refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (HTTP 200)"; then
   ok "the backend probe: a 200 on the off-list KV path is a FAIL, exit 1"
 else bad "the backend probe, KV 200" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" login403 backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 13 ] \
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 16 ] \
     && has "$PROBE_OUT" "FAIL answered by Caddy: Host vault.asyla.org POST /v1/auth/spiffe/login (HTTP 403)"; then
   ok "the backend probe: Caddy's 403 on the vault login is a FAIL, exit 1"
 else bad "the backend probe, login 403" "rc=$rc $PROBE_OUT"; fi
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" tsoff backend </dev/null 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 16 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 1 ] \
+    && has "$PROBE_OUT" "FAIL $KV_TS (aborted)"; then
+  ok "the backend probe: Caddy aborting the Turnstile secret's KV path (off the list) is a FAIL, exit 1"
+else bad "the backend probe, Turnstile KV aborted" "rc=$rc $PROBE_OUT"; fi
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" svnoproxy backend </dev/null 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 16 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 1 ] \
+    && has "$PROBE_OUT" "FAIL $SV_POST (HTTP 200)"; then
+  ok "the backend probe: a Siteverify answer without CF-Ray (Caddy's own, not Cloudflare's) is a FAIL, exit 1"
+else bad "the backend probe, Siteverify not proxied" "rc=$rc $PROBE_OUT"; fi
+PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" svgetproxied backend </dev/null 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 16 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 1 ] \
+    && has "$PROBE_OUT" "FAIL $SV_GET (HTTP 405 cf-ray)" && ! has "$PROBE_OUT" "0-fixture"; then
+  ok "the backend probe: a Siteverify GET passed to Cloudflare (its 405, with CF-Ray) is a FAIL, exit 1"
+else bad "the backend probe, Siteverify GET proxied" "rc=$rc $PROBE_OUT"; fi
 PROBE_OUT="$(python3 -I "$T/harness.py" "$T/backend_probe.py" open backend </dev/null 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 2 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 12 ] \
+if [ "$rc" = 1 ] && [ "$(grep -c '^PASS ' <<< "$PROBE_OUT")" = 3 ] && [ "$(grep -c '^FAIL ' <<< "$PROBE_OUT")" = 14 ] \
     && has "$PROBE_OUT" "FAIL refused by Caddy: Host dex.asyla.org GET /dex/.well-known/openid-configuration (HTTP 200)" \
     && has "$PROBE_OUT" "FAIL refused by Caddy: Host vault.asyla.org GET $KV_OFF_LIST (HTTP 200)" \
+    && has "$PROBE_OUT" "FAIL $SV_POST (HTTP 200)" && has "$PROBE_OUT" "FAIL $SV_GET (HTTP 200)" \
     && has "$PROBE_OUT" "FAIL blocked: TCP 10.0.0.65:25 (d06, not the relay port) (connected)" \
     && has "$PROBE_OUT" "FAIL blocked: TCP 1.1.1.1:443 (connected)"; then
-  ok "the backend probe, open: 12 FAIL lines (each blocked or refused probe, d06's other ports too), exit 1"
+  ok "the backend probe, open: 14 FAIL lines (each blocked or refused probe, d06's other ports and Siteverify too), exit 1"
 else bad "the backend probe, open" "rc=$rc $PROBE_OUT"; fi
 
 # ---- up and intake-up make the networks before compose; with one refused, compose never runs
@@ -634,6 +693,30 @@ if ! grep -q -e 'dsf-intake-mail' -e 'mail-relay' -e '10\.0\.0\.65' <<< "$page" 
     && has "$others" "container_name: breeding-research-intake-page"; then
   ok "compose.yml: intake-page (and every other service) is on no mail network, with no mail-relay entry"
 else bad "compose.yml: only intake-backend has the mail route" "$page"; fi
+
+# ---- the bot check in compose.yml (personal #2379; breeding-research PR #79, docs/intake-d03.md "Bot check"):
+# the backend's secret by KV path and Siteverify by Caddy on dsf-intake-vault; the page's public sitekey.
+if grep -qxF -e '      - INTAKE_TURNSTILE_SECRET_KV=secret/hubs/asyla/own/breeding-research-intake-turnstile-secret#value' <<< "$backend" \
+    && grep -qxF -e '      - INTAKE_TURNSTILE_VERIFY_URL=https://dsf-intake-turnstile.asyla.org/turnstile/v0/siteverify' <<< "$backend" \
+    && grep -qxF -e '      - "dsf-intake-turnstile.asyla.org:10.213.3.34"' <<< "$backend" \
+    && ! grep -q -e 'INTAKE_TURNSTILE_SECRET=' -e 'INTAKE_TURNSTILE_SITEKEY' <<< "$backend"; then
+  ok "compose.yml: intake-backend has the Turnstile secret's KV path, Siteverify through Caddy at 10.213.3.34, no secret itself"
+else bad "compose.yml: intake-backend's Turnstile settings" "$backend"; fi
+if [ "$(grep -c -e '^      - INTAKE_TURNSTILE_SITEKEY=[A-Za-z0-9_-]*$' <<< "$page")" = 1 ] \
+    && ! grep -q -e 'INTAKE_TURNSTILE_SECRET' -e 'dsf-intake-turnstile' <<< "$page" \
+    && ! grep -q -e 'INTAKE_TURNSTILE' -e 'dsf-intake-turnstile' <<< "$(for s in $(grep -E '^  [a-z][a-z0-9_-]*:$' <<< "$(sed -n '/^services:/,$p' "$APP_SRC/compose.yml")" | tr -d ' :'); do
+         [ "$s" = intake-backend ] || [ "$s" = intake-page ] || svc_block "$s"; done)"; then
+  ok "compose.yml: intake-page has one sitekey line (letters, digits, _ and - only) and no Turnstile secret or Siteverify route; no other service has any"
+else bad "compose.yml: intake-page's Turnstile sitekey" "$page"; fi
+# The sitekey is known only once the widget exists. PENDING may stand on a branch, never on master: this
+# fails on master (or main, or a detached or unknown HEAD), so the branch cannot be merged unfilled.
+sitekey="$(sed -n 's/^      - INTAKE_TURNSTILE_SITEKEY=//p' <<< "$page")"
+head_branch="$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null </dev/null)" || head_branch=""
+if [ "$sitekey" != PENDING ] && [ -n "$sitekey" ]; then
+  ok "compose.yml: intake-page's Turnstile sitekey is filled in"
+elif [ "$sitekey" = PENDING ] && [ -n "$head_branch" ] && [ "$head_branch" != master ] && [ "$head_branch" != main ] && [ "$head_branch" != HEAD ]; then
+  ok "compose.yml: intake-page's Turnstile sitekey is PENDING on branch $head_branch: fill it in before the merge (this check fails on master)"
+else bad "compose.yml: intake-page's Turnstile sitekey is PENDING on ${head_branch:-an unknown HEAD}" "fill in the widget's sitekey"; fi
 
 # The root the backend checks the relay's leaf against: d06 communications' own file, byte for byte, with
 # the fingerprint communications.sh pins (as test_living_ops_sh.sh checks living-ops' copy).
