@@ -153,16 +153,16 @@ require_serving_host() {
 require_gitea_running() {
   local out
   if ! command -v docker >/dev/null; then
-    echo "[ERROR] No docker here; not changing image tags" >&2
+    echo "[ERROR] No docker here; not deleting images" >&2
     exit 3
   fi
   if out="$(docker container inspect -f '{{.State.Running}}' gitea 2>&1)"; then
     [ "$out" = true ] && return 0
-    echo "[ERROR] The gitea container is not running; not changing image tags" >&2
+    echo "[ERROR] The gitea container is not running; not deleting images" >&2
     exit 3
   fi
   out="${out##*$'\n'}"
-  echo "[ERROR] No running gitea container: ${out:-docker gave no reason}; not changing image tags" >&2
+  echo "[ERROR] No running gitea container: ${out:-docker gave no reason}; not deleting images" >&2
   case "$out" in
     *"ermission denied"*) exit 1 ;;
     *"No such container"*|*"Cannot connect to the Docker daemon"*|*"failed to connect to the docker API"*) exit 3 ;;
