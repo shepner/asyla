@@ -224,17 +224,24 @@ on each theOrg image that a host pins, and the rule keeps every such tag (asyla 
 
 ### Image pruning (asyla #2393)
 
-- **Policy:** for every owner that has container images, keep `latest` and the newest 3 builds of each
-  image. Delete every other tag, and the leftover pieces that no tag uses. No pin list, no keep pattern,
-  no Gitea cleanup rule. `prune_images.py` does it. d04's `update_scripts.sh` runs
-  `gitea.sh prune-images` after keep-pins, and only when keep-pins succeeded.
-- **Switch:** `GITEA_PRUNE_IMAGES` in `gitea.sh`. It is 1 since the operator's "go live tonight" of
-  2026-12-20. Set to 0, `prune-images` deletes nothing.
+- **Policy (asyla #2395):** for every owner that has container images, keep `latest`, every pinned build
+  and every build under 7 days old. A build is one manifest digest. Its time is its oldest tag's
+  `created_unix`. Delete every other tag. Then delete the leftover pieces that no tag uses and that are
+  over 1 day old. A run deletes for at most 40 s; the next night goes on. No keep pattern, no Gitea
+  cleanup rule. `prune_images.py` does it. d04's `update_scripts.sh` runs `gitea.sh prune-images` after
+  keep-pins, also when keep-pins failed, since the pruner keeps the pins itself.
+- **Pin sources:** two lists beside `gitea.sh`. `theorg-pins.txt` is theOrg's pins, with their variables
+  resolved (`keep_pins.py list`). `repo-pins.txt` is every owner's literal pins in the whole repo. The
+  nightly updater writes it with `prune_images.py scan`. A missing or damaged list prunes nothing.
+- **Switch:** `GITEA_PRUNE_IMAGES` in `gitea.sh`. It is 1, live since 2026-12-20. Set to 0,
+  `prune-images` deletes nothing.
 - **See what it would delete:** `gitea.sh prune-images-plan`. It only reads.
+- **Renovate:** it is expected to keep the pins current (theorg #2404, #2405). It proposes a build once it
+  is 3 days old, well inside the 7 days.
 - **The three cleanup rules above** (theOrg, asyla, personal) are removed once, at go-live. Otherwise they
   would still delete tags after 7 days.
-- **Pinned images:** a pinned image older than the newest 3 builds is deleted from the registry. The host
-  keeps its local copy and goes on running it. A rebuild of that host then needs a new pin.
+- **History:** on 2026-12-20 the first run, under the old "newest 3 builds" rule and before pins were
+  kept, deleted 18 pinned images (asyla #2395).
 
 ## Break-glass admin access (no identity provider)
 
