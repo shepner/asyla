@@ -222,6 +222,20 @@ on each theOrg image that a host pins, and the rule keeps every such tag (asyla 
   rule and the `deploy-` tags alone: hosts may pin them, and the rule goes on keeping them. A new
   pin then needs its tag in the rule again, by hand.
 
+### Image pruning (asyla #2393)
+
+- **Policy:** for every owner that has container images, keep `latest` and the newest 3 builds of each
+  image. Delete every other tag, and the leftover pieces that no tag uses. No pin list, no keep pattern,
+  no Gitea cleanup rule. `prune_images.py` does it. d04's `update_scripts.sh` runs
+  `gitea.sh prune-images` after keep-pins, and only when keep-pins succeeded.
+- **Switch:** `GITEA_PRUNE_IMAGES` in `gitea.sh`. It is 0 now, and `prune-images` deletes nothing. The
+  operator's yes sets it to 1.
+- **See what it would delete:** `gitea.sh prune-images-plan`. It only reads.
+- **The three cleanup rules above** (theOrg, asyla, personal) are removed once, at go-live. Otherwise they
+  would still delete tags after 7 days.
+- **Pinned images:** a pinned image older than the newest 3 builds is deleted from the registry. The host
+  keeps its local copy and goes on running it. A rebuild of that host then needs a new pin.
+
 ## Break-glass admin access (no identity provider)
 
 The way back in as a site admin when sign-in through the identity provider (or any password) does
