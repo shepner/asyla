@@ -76,8 +76,15 @@ done
 run_br STUB_JOB_RC=1 -- jobs run one; rc=$?
 if [ "$rc" = 1 ]; then ok "a refusal of job_runner.py is the exit code"; else bad "a refusal of job_runner.py is the exit code" "rc=$rc"; fi
 
+PW0="abcdefghijklmnopqrstuvwxyz0123"
+if run_br BREEDING_RESEARCH_PG_PASSWORD="$PW0" -- jobs up one && has "$LOG" "$PFX pull job-one" \
+    && has "$LOG" "$PFX up -d --no-deps job-one" && ! has "$LOG" "job-two" && ! has "$LOG" "up -d --no-deps job-one job" \
+    && ! has "$OUT$LOG" "$PW0"; then
+  ok "jobs up one: pulls and starts that job's container alone (--no-deps), the password unprinted"
+else bad "jobs up one" "$OUT $LOG"; fi
+
 refused=0
-for args in "run" "run three" "run on" "resume postgres" "stop one" "restart"; do
+for args in "run" "run three" "run on" "resume postgres" "stop one" "restart" "up" "up three"; do
   # shellcheck disable=SC2086
   run_br -- jobs $args; rc=$?
   if [ "$rc" != 2 ] || has "$LOG" " exec "; then refused=1; echo "  not refused: jobs $args (rc=$rc)"; fi

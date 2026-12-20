@@ -1,5 +1,5 @@
 #!/bin/bash
-# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME]|image-id SERVICE|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check|intake-rollback]
+# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME|up NAME]|image-id SERVICE|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check|intake-rollback]
 # Image: gitea.asyla.org/personal/breeding-research:latest (its CI publishes it from main and
 # rebuilds it weekly). up and restart pull it only when it is not on this host, so a running app
 # never moves to a new image by itself (host-maintenance's rollback re-tags the old image, then runs
@@ -694,7 +694,10 @@ do_dbreadonly() {
 
 # jobs: each scheduled job's state, last and next run. `jobs run NAME` starts one now, once; `jobs
 # resume NAME` lets one that stopped go on, after somebody has looked at why (README.md, Scheduled
-# jobs). Both are refused by job_runner.py when the job is not in that state.
+# jobs). Both are refused by job_runner.py when the job is not in that state. `jobs up NAME` starts that one
+# job's container alone: it pulls the job's image (`:latest`, moving the local tag; nothing running is
+# recreated by that) and runs `up -d --no-deps job-NAME`, so a new job starts without `up`, which would
+# also recreate the intake containers that only breeding_research_holder.py deploy moves (personal #2379).
 do_jobs() {
   local action="${1:-status}" name="${2:-}" names rc=0
   names="$(run_compose config --services 2>/dev/null </dev/null | sed -n 's/^job-//p' | LC_ALL=C sort)"
@@ -704,10 +707,16 @@ do_jobs() {
     done
     return "$rc"
   fi
-  case "$action" in run|resume) ;; *) usage; return 2 ;; esac
+  case "$action" in run|resume|up) ;; *) usage; return 2 ;; esac
   if [ -z "$name" ] || ! grep -qxF -- "$name" <<<"$names"; then
     echo "[ERROR] jobs: no job '$name'; there is: ${names//$'\n'/ }" >&2
     return 2
+  fi
+  if [ "$action" = up ]; then
+    pg_password || return
+    mkdir -p "$APP_ROOT" && (umask 077 && mkdir -p "$JOBS_DIR") || return   # as do_up
+    run_compose pull "job-$name" </dev/null && run_compose up -d --no-deps "job-$name" </dev/null
+    return
   fi
   run_compose exec -T "job-$name" python scripts/job_runner.py "$name" "$action" </dev/null
 }
@@ -1510,7 +1519,7 @@ usage() {
   echo "       $0 dbmigrate | dbstatus   (apply | list the app image's schema migrations)" >&2
   echo "       $0 dbload < EXPORT.tar    (load a tar of an export directory; dbload_from_workstation.sh EXPORT_DIR sends one)" >&2
   echo "       $0 dbreadonly   (create or update $PG_RO_USER, password on stdin; dbclient_from_workstation.sh setup sends it)" >&2
-  echo "       $0 jobs | jobs run NAME | jobs resume NAME   (the scheduled jobs: show, start one now, let a stopped one go on)" >&2
+  echo "       $0 jobs | jobs run NAME | jobs resume NAME | jobs up NAME   (the scheduled jobs: show, start one now, let a stopped one go on, start one job's container alone)" >&2
   echo "       $0 images   (pull compose.yml's images that are not here and the intake-page and intake-backend digest pins always, then list them; breeding_research_holder.py)" >&2
   echo "       $0 image-id SERVICE   (alone: the id here of the image compose.yml pins for it by digest)" >&2
   echo "       $0 intake-up   (alone: recreate intake-backend and intake-page together, --no-deps, on their digest pins; no pull)" >&2
