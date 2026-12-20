@@ -135,14 +135,15 @@ services:
   # mode and OpenBao's address are set here.
   # Its image line takes a registry digest pin, not BREEDING_RESEARCH_IMAGE, and like intake-page's it moves
   # only through breeding_research_holder.py deploy (d05 must list its image id first).
-  # Pin: breeding-research main 3d45c732 (the merge of its PR #74, fixes from test chat #118, CI run 40526),
+  # Pin: breeding-research main 7a189658 (the launch: PRs #75 and #76, CI run 40719; personal #2379),
   # the OCI index digest read from the registry. Same tag and digest as intake-page's.
-  # Before it: 405ec999@sha256:cfece5ca... (PR #69, test-chat fixes); 4317f444@sha256:85d5810b... (the email
+  # Before it: 3d45c732@sha256:4488ac10... (PR #74, test chat #118); 405ec999@sha256:cfece5ca... (PR #69,
+  # test-chat fixes); 4317f444@sha256:85d5810b... (the email
   # codes, personal #2290 phase C); ad7ff052@sha256:8b3a751b... (the SPIFFE deploy).
   # A pin moves only through breeding-research's ordered deploy. image-id, images and the holder refuse a zero digest.
   # Rollback to the env-injected image: compose.intake-rollback.yml (breeding-research.sh intake-rollback).
   intake-backend:
-    image: gitea.asyla.org/personal/breeding-research:3d45c73289df69f7706293ee4f42836ea9255b7f@sha256:4488ac1010b429e32320718cf9248bea24be22cda5e435fe2b9ed0a253cc7345
+    image: gitea.asyla.org/personal/breeding-research:7a1896583de61c48bdac236c23cd813079082f26@sha256:aa32e9bc75fa11403f3c4e7c70696c5e2297ac5e234d2f5f4e1d52759d84d690
     container_name: breeding-research-intake-backend
     command: ["uvicorn", "app.intake_backend:app", "--host", "0.0.0.0", "--port", "8090"]
     restart: unless-stopped
@@ -233,9 +234,9 @@ services:
   # page").
   # It writes to no database itself, so dbrestore does not stop it.
   intake-page:
-    # Pin: breeding-research 3d45c732, PR #74's fixes from test chat #118 (as intake-backend's).
+    # Pin: breeding-research 7a189658, the launch, PRs #75 and #76 (as intake-backend's).
     # A pin moves only through breeding-research's ordered deploy.
-    image: gitea.asyla.org/personal/breeding-research:3d45c73289df69f7706293ee4f42836ea9255b7f@sha256:4488ac1010b429e32320718cf9248bea24be22cda5e435fe2b9ed0a253cc7345
+    image: gitea.asyla.org/personal/breeding-research:7a1896583de61c48bdac236c23cd813079082f26@sha256:aa32e9bc75fa11403f3c4e7c70696c5e2297ac5e234d2f5f4e1d52759d84d690
     container_name: breeding-research-intake-page
     command: ["python", "-m", "app.intake_serve", "--host", "0.0.0.0", "--port", "8081"]
     restart: unless-stopped
