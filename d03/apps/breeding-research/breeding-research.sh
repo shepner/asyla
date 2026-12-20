@@ -1012,14 +1012,17 @@ intake_network() {
 
 # The plan's table (personal #2290): Caddy .2 and the page .3 on edge; page .10 and backend .11 on
 # backend; backend .18 and postgres .19 on db; the page .26 alone on egress (not internal); Caddy .34 and
-# the backend .35 on vault; the backend .42 alone on mail (not internal; #2290 phase C).
+# the backend .35 on vault; the backend .42 alone on mail (not internal; #2290 phase C). tunnel (personal
+# #2379, asyla #2380) has Caddy .50 and cloudflared-d03 .51 only, both set by internal-access and
+# external-access: the one path on which Caddy trusts Cf-Connecting-IP, from .51 alone.
 ensure_intake_networks() {
   intake_network dsf-intake-edge br-dsf-edge true 10.213.3.0/29 10.213.3.1 10.213.3.4/30 &&
     intake_network dsf-intake-backend br-dsf-back true 10.213.3.8/29 10.213.3.9 10.213.3.12/30 &&
     intake_network dsf-intake-db br-dsf-db true 10.213.3.16/29 10.213.3.17 10.213.3.20/30 &&
     intake_network dsf-intake-egress br-dsf-egress false 10.213.3.24/29 10.213.3.25 10.213.3.28/30 &&
     intake_network dsf-intake-vault br-dsf-vault true 10.213.3.32/29 10.213.3.33 10.213.3.36/30 &&
-    intake_network dsf-intake-mail br-dsf-mail false 10.213.3.40/29 10.213.3.41 10.213.3.44/30
+    intake_network dsf-intake-mail br-dsf-mail false 10.213.3.40/29 10.213.3.41 10.213.3.44/30 &&
+    intake_network dsf-intake-tunnel br-dsf-tunnel true 10.213.3.48/29 10.213.3.49 10.213.3.52/30
 }
 
 do_intake_networks() {
@@ -1512,7 +1515,7 @@ usage() {
   echo "       $0 image-id SERVICE   (alone: the id here of the image compose.yml pins for it by digest)" >&2
   echo "       $0 intake-up   (alone: recreate intake-backend and intake-page together, --no-deps, on their digest pins; no pull)" >&2
   echo "       $0 intake-verify   (alone: intake-page and intake-backend healthy on their pinned images, each holding its secrets by its SPIFFE identity)" >&2
-  echo "       $0 intake-networks   (alone: make the six dsf-intake networks if missing; refuse one that differs)" >&2
+  echo "       $0 intake-networks   (alone: make the seven dsf-intake networks if missing; refuse one that differs)" >&2
   echo "       $0 intake-firewall   (alone: install or refresh $DSF_FW_NAME and its unit, start it, check it)" >&2
   echo "       $0 intake-move   (alone: postgres, intake-backend and intake-page onto their networks, the two on their digest pins; --no-deps, no pull)" >&2
   echo "       $0 intake-confinement-check   (alone: from inside intake-page and intake-backend, what each must and must not reach; PASS/FAIL per probe)" >&2

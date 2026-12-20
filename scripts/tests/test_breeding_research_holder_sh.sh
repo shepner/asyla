@@ -42,6 +42,7 @@ case "$*" in
     dsf-intake-egress) echo "bridge false br-dsf-egress 10.213.3.24/29 10.213.3.25 10.213.3.28/30" ;;
     dsf-intake-vault) echo "bridge true br-dsf-vault 10.213.3.32/29 10.213.3.33 10.213.3.36/30" ;;
     dsf-intake-mail) echo "bridge false br-dsf-mail 10.213.3.40/29 10.213.3.41 10.213.3.44/30" ;;
+    dsf-intake-tunnel) echo "bridge true br-dsf-tunnel 10.213.3.48/29 10.213.3.49 10.213.3.52/30" ;;
     *) exit 1 ;;
   esac ;;
   *" config --images") printf '%b' "${STUB_IMAGES:-}" ;;
@@ -197,7 +198,7 @@ if run_br STUB_CONF="$GOOD_CONF" STUB_ID="$DIGEST" -- intake-up \
 else bad "intake-up" "$OUT | $ERR | $LOG"; fi
 
 # No start value and no other service: no BREEDING_RESEARCH_PG_PASSWORD here (env -i), and nothing but the
-# two pins' checks, the five dsf-intake network checks (personal #2290; their -f format is net_state's,
+# two pins' checks, the seven dsf-intake network checks (personal #2290, #2379; their -f format is net_state's,
 # shown here as FMT) and that one up reaches docker (no ps for a password, no pull, no other service).
 if run_br STUB_CONF="$GOOD_CONF" STUB_ID="$DIGEST" -- intake-up \
     && [ "$(sed -E 's/^docker network inspect -f .* (dsf-intake-[a-z]+)$/docker network inspect -f FMT \1/' <<< "$LOG")" \
@@ -208,6 +209,7 @@ if run_br STUB_CONF="$GOOD_CONF" STUB_ID="$DIGEST" -- intake-up \
                 "docker network inspect -f FMT dsf-intake-edge" "docker network inspect -f FMT dsf-intake-backend" \
                 "docker network inspect -f FMT dsf-intake-db" "docker network inspect -f FMT dsf-intake-egress" \
                 "docker network inspect -f FMT dsf-intake-vault" "docker network inspect -f FMT dsf-intake-mail" \
+                "docker network inspect -f FMT dsf-intake-tunnel" \
                 "$UP_LINE")" ] \
     && ! has "$ERR" "BREEDING_RESEARCH_PG_PASSWORD"; then
   ok "intake-up needs no start value: no pg_password, no pull, nothing else run"

@@ -274,7 +274,7 @@ rm -f "$T/systemctl-fails"; run_br -- intake-firewall >/dev/null
 
 # ---- intake-networks
 net_line() { cat "$T/nets/$1"; }
-if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")" = 6 ] \
+if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")" = 7 ] \
     && [ "$(net_line dsf-intake-edge)" = "bridge true br-dsf-edge 10.213.3.0/29 10.213.3.1 10.213.3.4/30" ] \
     && [ "$(net_line dsf-intake-backend)" = "bridge true br-dsf-back 10.213.3.8/29 10.213.3.9 10.213.3.12/30" ] \
     && [ "$(net_line dsf-intake-db)" = "bridge true br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" ] \
@@ -284,13 +284,15 @@ if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")
     && has "$LOG" "docker network create --driver bridge --subnet 10.213.3.24/29 --gateway 10.213.3.25 --ip-range 10.213.3.28/30 -o com.docker.network.bridge.name=br-dsf-egress dsf-intake-egress" \
     && has "$LOG" "docker network create --driver bridge --internal --subnet 10.213.3.32/29 --gateway 10.213.3.33 --ip-range 10.213.3.36/30 -o com.docker.network.bridge.name=br-dsf-vault dsf-intake-vault" \
     && [ "$(net_line dsf-intake-mail)" = "bridge false br-dsf-mail 10.213.3.40/29 10.213.3.41 10.213.3.44/30" ] \
-    && has "$LOG" "docker network create --driver bridge --subnet 10.213.3.40/29 --gateway 10.213.3.41 --ip-range 10.213.3.44/30 -o com.docker.network.bridge.name=br-dsf-mail dsf-intake-mail"; then
-  ok "intake-networks: makes the six networks, as the plan's table; only egress and mail are not internal"
+    && has "$LOG" "docker network create --driver bridge --subnet 10.213.3.40/29 --gateway 10.213.3.41 --ip-range 10.213.3.44/30 -o com.docker.network.bridge.name=br-dsf-mail dsf-intake-mail" \
+    && [ "$(net_line dsf-intake-tunnel)" = "bridge true br-dsf-tunnel 10.213.3.48/29 10.213.3.49 10.213.3.52/30" ] \
+    && has "$LOG" "docker network create --driver bridge --internal --subnet 10.213.3.48/29 --gateway 10.213.3.49 --ip-range 10.213.3.52/30 -o com.docker.network.bridge.name=br-dsf-tunnel dsf-intake-tunnel"; then
+  ok "intake-networks: makes the seven networks, as the plan's table; only egress and mail are not internal"
 else bad "intake-networks makes them" "$OUT | $ERR | $LOG"; fi
 NETS_OK="$(cd "$T/nets" && cat ./*)"
 
-if run_br -- intake-networks && ! has "$LOG" "network create" && [ "$(grep -c '\[INFO\] network dsf-intake-' <<< "$OUT")" = 6 ]; then
-  ok "intake-networks again: six equal networks accepted, nothing made"
+if run_br -- intake-networks && ! has "$LOG" "network create" && [ "$(grep -c '\[INFO\] network dsf-intake-' <<< "$OUT")" = 7 ]; then
+  ok "intake-networks again: seven equal networks accepted, nothing made"
 else bad "intake-networks again" "$OUT | $ERR | $LOG"; fi
 
 echo "bridge false br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" > "$T/nets/dsf-intake-db"
@@ -309,6 +311,18 @@ if ! run_br -- intake-networks && has "$ERR" "network dsf-intake-mail is \"bridg
   ok "intake-networks refuses an internal dsf-intake-mail (it must route to the relay), changes nothing"
 else bad "an internal mail network is refused" "$ERR | $LOG"; fi
 echo "bridge false br-dsf-mail 10.213.3.40/29 10.213.3.41 10.213.3.44/30" > "$T/nets/dsf-intake-mail"
+# The tunnel network (personal #2379, asyla #2380) holds only Caddy and cloudflared-d03: routed, it would be
+# a way out for the one container trusted for Cf-Connecting-IP, and another bridge name would leave INPUT's
+# br-dsf-+ guard.
+echo "bridge false br-dsf-tunnel 10.213.3.48/29 10.213.3.49 10.213.3.52/30" > "$T/nets/dsf-intake-tunnel"
+if ! run_br -- intake-networks && has "$ERR" "network dsf-intake-tunnel is \"bridge false br-dsf-tunnel" && ! has "$LOG" "network create"; then
+  ok "intake-networks refuses a routed dsf-intake-tunnel (it must be internal), changes nothing"
+else bad "a routed tunnel network is refused" "$ERR | $LOG"; fi
+echo "bridge true br-other 10.213.3.48/29 10.213.3.49 10.213.3.52/30" > "$T/nets/dsf-intake-tunnel"
+if ! run_br -- intake-networks && has "$ERR" "network dsf-intake-tunnel is \"bridge true br-other"; then
+  ok "intake-networks refuses a dsf-intake-tunnel off the br-dsf- bridge names"
+else bad "a tunnel network on another bridge is refused" "$ERR"; fi
+echo "bridge true br-dsf-tunnel 10.213.3.48/29 10.213.3.49 10.213.3.52/30" > "$T/nets/dsf-intake-tunnel"
 
 run_br -- intake-networks extra; rc=$?
 if [ "$rc" = 2 ] && [ -z "$LOG" ] && has "$ERR" "intake-networks stands alone"; then ok "intake-networks stands alone (exit 2, nothing run)"

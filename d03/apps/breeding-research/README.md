@@ -162,7 +162,8 @@ Check from d03's Caddy container: `GET http://breeding-research-intake-page:8081
 #### The dog-info page's confinement (personal #2290)
 
 The page and its backend leave `breeding_research_net` for six networks of their own, each with a fixed
-bridge name so the firewall can name it. `breeding-research.sh` makes them when missing (`up`, `intake-up`,
+bridge name so the firewall can name it. A seventh, `dsf-intake-tunnel`, carries the public page's
+traffic from the tunnel to Caddy. `breeding-research.sh` makes all seven when missing (`up`, `intake-up`,
 `rebuild` and `intake-networks`) and refuses one that exists with other settings; it never changes or
 removes one.
 
@@ -174,6 +175,7 @@ removes one.
 | `dsf-intake-egress` | `br-dsf-egress` | no | 10.213.3.24/29 | page .26 alone |
 | `dsf-intake-vault` | `br-dsf-vault` | yes | 10.213.3.32/29 | Caddy .34, backend .35 |
 | `dsf-intake-mail` | `br-dsf-mail` | no | 10.213.3.40/29 | backend .42 alone |
+| `dsf-intake-tunnel` | `br-dsf-tunnel` | yes | 10.213.3.48/29 | Caddy .50, cloudflared-d03 .51 |
 
 - The backend's one route out is `dsf-intake-mail` (#2290 phase C), for its email codes: the firewall lets
   `br-dsf-mail` reach only theOrg's mail relay on d06, 10.0.0.65:2587, which the backend names as
@@ -186,6 +188,14 @@ removes one.
 - `dsf-intake-vault` is the backend's only way to OpenBao, through Caddy, for its SPIFFE login and its
   two secrets. It is internal, so it has no route out, and it needs no new firewall rule:
   `dsf-intake-firewall.sh`'s `INPUT -i br-dsf-+` guard already covers `br-dsf-vault`.
+- `dsf-intake-tunnel` (personal #2379, asyla #2380) is the only path on which Caddy trusts
+  `Cf-Connecting-IP`: Caddy's `:80` trusts that header from cloudflared-d03's fixed .51 alone, and the
+  tunnel's `dsf-intake.asyla.org` rule points at Caddy's .50. Through the published `:80`, cloudflared
+  would arrive from `breeding_research_net`'s gateway, the same address as every container on that
+  network and as any LAN client on IPv6 (docker-proxy), so trusting it would let those clients forge the
+  header and pick their own tarpit key. Caddy and cloudflared-d03 are set in internal-access and
+  external-access, not here. The network is internal and needs no firewall rule: `INPUT -i br-dsf-+`
+  covers `br-dsf-tunnel`.
 - The firewall is `dsf-intake-firewall.sh` (`apply`, `check`, `remove`), installed as
   `/usr/local/sbin/dsf-intake-firewall` and run by `dsf-intake-firewall.service` before each start of
   Docker. From `br-dsf-egress` it lets through only new TCP to theOrg's model broker (10.0.0.150:8790),
@@ -193,7 +203,7 @@ removes one.
   internet, the LAN, d06's other ports, d03's published ports and DNS. Each rule names its bridge, so
   neither reaches the other's destination. Nothing on any `br-dsf-*` bridge reaches d03 itself.
 - Subcommands:
-  - `intake-networks` makes or checks the six networks.
+  - `intake-networks` makes or checks the seven networks.
   - `intake-firewall` installs or refreshes the script and its unit, enables and starts the unit, then
     checks the rules.
   - `intake-move` recreates postgres, intake-backend and intake-page on compose.yml's networks
