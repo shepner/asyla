@@ -30,6 +30,8 @@ theOrg's own deploy does not target d06.
 - `relay_holder.py`: runs on the workstation; puts the image id of the mail relay, or with
   `--service vector` of vector, on d05's list for its SPIFFE identity (below, Mail relay, and Vector
   by SPIFFE identity).
+- `intake_mail_watch.py`, `intake-mail-watch.service` (a template), `intake-mail-watch.timer`: asyla's
+  watch on the relay's rate limits for the dog-info page's code emails (below, Intake mail watch).
 - `theorg-v2-root.crt`: step-ca's public root, which `up` places for the mail relay.
 - `compose.no-ticketing.yml`: added by `up` only when ticketing's network is missing (below).
 - `import_from_host.sh`: runs on the workstation; the Mini's final backup into d06's mirror (Import).
@@ -381,6 +383,51 @@ identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay
 - **The Mini**: theOrg's Mini relay keeps running until theOrg retires it, after d05's Keycloak
   sends through d06 (#1097 step 7). The `mail-relay.asyla.org` CNAME to d06 is set through the
   Pi-hole pipeline.
+
+### Intake mail watch (asyla #2380)
+
+The dog-info page (d03 breeding-research, caller `breeding-research-intake`) sends its sign-in codes
+through this relay. When the relay refuses one for a rate limit, that person gets no code.
+`intake_mail_watch.py` watches for that from the relay's own metrics and writes
+`/mnt/docker/IntakeMailWatch/status.json`. host-maintenance's monitor reads that file (`[[status]]
+intake-mail-watch` in its `config/maintenance.toml`, stale after 20 minutes) and makes a ticket of each
+problem. Every problem is a `warn`, never mail: a refusal is a work item, not an action needed now. The
+page's own refusals are d03's dsf-intake watch (d03 breeding-research README).
+
+Each run GETs `http://127.0.0.1:9116/metrics` (loopback only, 5 s timeout). It keeps only this caller's
+`mail_relay_messages_total` and `mail_relay_messages_created` series, per `result`, as a reading in
+`/mnt/docker/IntakeMailWatch/state.json`. It keeps 60 minutes of readings, and writes both files
+atomically. The counts in the status file are each result's growth over those readings.
+
+- The relay's metrics are in its own registry (theOrg communications `mail-relay/relay.py`, `Metrics`),
+  so there is no `process_start_time`. The `_created` series marks a restart.
+- A counter reset is a value that went down, or a changed `_created`. It never counts as a negative
+  increase. Every series starts again at 0, so the new value is what the relay counted since its
+  restart. From then on, that reading is the baseline.
+- The first reading, or the first after a gap longer than the window, is a baseline only.
+
+| Problem | When | Why |
+| --- | --- | --- |
+| `rate-limited` | `result="rate_limited"` grew in the window | a code email was not sent. The relay counts both of its limits under this result: the caller's (20 an hour, 100 a day) and one recipient's (3 an hour, 5 a day), theOrg `mail-relay-clients.toml` |
+| `metrics-unreadable` | the GET failed: refused, timed out, not 200, or over 4 MiB | nothing is counted for that run. The kept readings still count |
+| `no-series` | the metrics were read, but this caller has no `_total` series | the relay creates every caller it knows at start, at 0, before any message (`Metrics.__init__`; theOrg's `tests/test_mail_relay.py` asserts it). So a missing series is never normal: the running relay does not know the caller, or the metric was renamed |
+
+No address and no message content leave the script: the relay's metrics carry neither, and the script
+keeps only this caller's counts per result. A result label is kept only when it is a plain lower-case word.
+
+- `intake_mail_watch.py run` reads and writes the files. It is safe to run by hand at any time.
+  `--window MIN`, `--status FILE`, `--state FILE` and `--url URL` change the defaults.
+- `intake_mail_watch.py status` shows the timer and the last file. It changes nothing.
+- `intake_mail_watch.py install` installs and starts `intake-mail-watch.timer` (every 5 minutes, and 2
+  minutes after boot) and its service. The service is a template; install fills in the user and this
+  script's path. Install writes a unit only when it differs, reloads systemd only then, and then runs
+  `enable --now`. Run it as the user docker, from `~/scripts/d06/apps/communications/`, once the
+  operator has approved the schedule for d06. It refuses to run as root, or on any host but d06. The
+  02:30 scripts update copies the script and the unit templates; it installs nothing. A changed script
+  takes effect at the next run; a changed unit needs `install` again.
+- `intake_mail_watch.py remove` stops the timer and removes both units. It has the same refusals.
+
+Offline test: `scripts/tests/test_intake_mail_watch.py`.
 
 ## Docker API through the read-only proxy (asyla #1844)
 

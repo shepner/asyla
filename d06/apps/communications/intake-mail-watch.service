@@ -1,0 +1,16 @@
+# intake-mail watch (asyla #2380): reads the mail relay's metrics on 127.0.0.1:9116 for the dog-info page's
+# code emails (caller breeding-research-intake) and writes /mnt/docker/IntakeMailWatch/status.json for
+# host-maintenance's monitor. A template: `intake_mail_watch.py install` fills in the words between two @.
+# No secret.
+[Unit]
+Description=intake-mail: the mail relay's limits on the dog-info page's code emails (intake_mail_watch.py run)
+After=docker.service
+RequiresMountsFor=/mnt/docker
+
+[Service]
+Type=oneshot
+# The user docker; it needs no group: one GET on loopback, and its own folder under /mnt/docker.
+User=@USER@
+ExecStart=@SCRIPT@ run
+# One GET of 5 seconds at most.
+TimeoutStartSec=60

@@ -1,0 +1,14 @@
+# Runs intake-mail-watch.service every 5 minutes, and 2 minutes after a boot. Each run counts the last
+# 60 minutes of its readings, so the monitor (every 15 minutes) sees every refusal. Installed only by
+# `intake_mail_watch.py install`, once the operator has approved this schedule for d06.
+[Unit]
+Description=intake-mail: the mail relay's limits on the dog-info page's code emails, every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*:0/5
+AccuracySec=5s
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target
