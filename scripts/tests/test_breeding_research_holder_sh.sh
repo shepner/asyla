@@ -7,7 +7,9 @@
 # intake-page alone (--no-deps, --pull never), with no start value, and refuses a non-digest or zero pin of
 # either; intake-verify prints the page's OK line and then the backend's, each only for a healthy container
 # on its pinned image, read by SPIFFE (INTAKE_SECRETS / INTAKE_BACKEND_SECRETS=spiffe) and "ready" on
-# /healthz; and neither verify nor refresh runs it.
+# /healthz, then, for each bot check key compose sets (asyla #2410), the backend's (read from inside the
+# page) and the page's public /healthz saying turnstile "on", waiting while "waiting ..." and printing no
+# value; and neither verify nor refresh runs it.
 # Run: bash scripts/tests/test_breeding_research_holder_sh.sh
 set -uo pipefail
 
@@ -56,14 +58,40 @@ case "$*" in
   "inspect -f {{.Image}} $B") echo "${STUB_BRUN_ID-$BD}" ;;
   "inspect -f {{.Image}} "*) echo "${STUB_RUN_ID:-}" ;;
   "exec $B python -c "*) echo "${STUB_SECRETS-ready}" ;;
+  # The bot check (asyla #2410): the backend's /healthz "turnstile", read from inside the page. STUB_BTS is
+  # its answers in turn, "|" between them, the last one repeated; "" for none (the probe failed).
+  "exec breeding-research-intake-page python -c "*"http://intake-backend:8090/healthz"*)
+    n="$(cat "$STUB_LOG.bts" 2>/dev/null || echo 0)"; echo $((n + 1)) > "$STUB_LOG.bts"
+    IFS='|' read -ra seq <<< "${STUB_BTS-on}"
+    [ "${#seq[@]}" -gt 0 ] || exit 1
+    [ "$n" -lt "${#seq[@]}" ] || n=$(( ${#seq[@]} - 1 ))
+    [ -n "${seq[$n]}" ] || exit 1
+    echo "${seq[$n]}" ;;
   "exec breeding-research-intake-page python -c "*) echo "${STUB_SAVING:-}" ;;
   *" up -d --no-deps --pull never intake-backend intake-page") exit "${STUB_UP_RC:-0}" ;;
   # refresh's other calls (ps, pull, up -d, ...): answered with nothing when the test allows them.
   *) [ -n "${STUB_ANY:-}" ] && exit 0; echo "stub: unexpected docker $*" >&2; exit 99 ;;
 esac
 EOF
-printf '#!/bin/sh\necho "curl $*" >> "$STUB_LOG"\n' > "$T/bin/curl"
-chmod +x "$T/bin/docker" "$T/bin/curl"
+# curl: logged; the page's public /healthz answers STUB_PTS as "turnstile" in turn (as STUB_BTS; "" for an
+# answer that is not JSON), with HTTP STUB_PCODE (200), and a field that must never be printed.
+cat > "$T/bin/curl" <<'EOF'
+#!/bin/bash
+echo "curl $*" >> "$STUB_LOG"
+case "$*" in
+  *"https://dsf-intake.asyla.org/healthz"*)
+    n="$(cat "$STUB_LOG.pts" 2>/dev/null || echo 0)"; echo $((n + 1)) > "$STUB_LOG.pts"
+    IFS='|' read -ra seq <<< "${STUB_PTS-on}"
+    [ "$n" -lt "${#seq[@]}" ] || n=$(( ${#seq[@]} - 1 ))
+    if [ "${#seq[@]}" -gt 0 ] && [ -n "${seq[$n]}" ]; then
+      printf '{"status":"ok","saving":"ready","model":"never-printed-marker","turnstile":"%s"}' "${seq[$n]}"
+    else printf '<html>Bad gateway</html>'; fi
+    printf '\n%s' "${STUB_PCODE:-200}" ;;
+esac
+EOF
+# sleep returns at once: a wait loop's turns cost nothing.
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/sleep"
+chmod +x "$T/bin/docker" "$T/bin/curl" "$T/bin/sleep"
 
 DIGEST="sha256:$(printf 'a%.0s' $(seq 64))"
 BDIGEST="sha256:$(printf 'd%.0s' $(seq 64))"
@@ -73,12 +101,20 @@ PIN="gitea.asyla.org/personal/breeding-research:$(printf 'c%.0s' $(seq 40))@$DIG
 BPIN="gitea.asyla.org/personal/breeding-research@$BDIGEST"
 ZPIN="gitea.asyla.org/personal/breeding-research:$(printf '0%.0s' $(seq 40))@$ZERO"   # compose.yml's placeholders
 ZBPIN="gitea.asyla.org/personal/breeding-research@$ZERO"
-# conf PAGE_IMAGE PAGE_MODE [BACKEND_IMAGE [BACKEND_MODE]]: compose's config of both intake services.
+# conf PAGE_IMAGE PAGE_MODE [BACKEND_IMAGE [BACKEND_MODE [SITEKEY [SECRET_KV]]]]: compose's config of both
+# intake services; the bot check keys only when given.
 conf() {
-  printf '{"services":{"intake-page":{"image":"%s","environment":{"INTAKE_SECRETS":"%s"}},"intake-backend":{"image":"%s","environment":{"INTAKE_BACKEND_SECRETS":"%s"}}}}' \
-    "$1" "$2" "${3:-$BPIN}" "${4:-spiffe}"
+  local pts="" bts=""
+  [ -z "${5:-}" ] || pts=",\"INTAKE_TURNSTILE_SITEKEY\":\"$5\""
+  [ -z "${6:-}" ] || bts=",\"INTAKE_TURNSTILE_SECRET_KV\":\"$6\""
+  printf '{"services":{"intake-page":{"image":"%s","environment":{"INTAKE_SECRETS":"%s"%s}},"intake-backend":{"image":"%s","environment":{"INTAKE_BACKEND_SECRETS":"%s"%s}}}}' \
+    "$1" "$2" "$pts" "${3:-$BPIN}" "${4:-spiffe}" "$bts"
 }
 GOOD_CONF="$(conf "$PIN" spiffe)"
+TS_KV="secret/hubs/asyla/own/breeding-research-intake-turnstile-secret#value"
+TS_CONF="$(conf "$PIN" spiffe "$BPIN" spiffe 0x4AAAAAAAstub "$TS_KV")"
+TS_BOK_LINE="[INFO] intake-backend's bot check (Cloudflare Turnstile) is on (http://intake-backend:8090/healthz from inside intake-page: turnstile 'on')"
+TS_OK_LINE="[INFO] intake-page's bot check (Cloudflare Turnstile) is on (https://dsf-intake.asyla.org/healthz: HTTP 200, turnstile 'on')"
 OK_LINE="[INFO] intake-page read its backend key from OpenBao by its SPIFFE identity"
 BOK_LINE="[INFO] intake-backend read its secrets from OpenBao by its SPIFFE identity"
 
@@ -88,8 +124,9 @@ run_br() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
   shift
   : > "$T/log"
+  rm -f "$T/log.bts" "$T/log.pts"
   OUT="$(env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" \
-    BREEDING_RESEARCH_INTAKE_WAIT_S=0 ${envs[@]+"${envs[@]}"} bash "$T/app/breeding-research.sh" "$@" \
+    BREEDING_RESEARCH_INTAKE_WAIT_S=0 BREEDING_RESEARCH_TURNSTILE_WAIT_S=0 ${envs[@]+"${envs[@]}"} bash "$T/app/breeding-research.sh" "$@" \
     </dev/null 2>"$T/err")"
   rc=$?
   ERR="$(cat "$T/err")"
@@ -336,6 +373,81 @@ if run_br "${GOOD_PAGE[@]}" STUB_BRUN_ID="$OTHER" -- intake-verify; then bad "a 
 elif has "$ERR" "intake-backend runs the image $OTHER, not compose.yml's $BDIGEST" && ! has "$OUT" "$BOK_LINE"; then
   ok "intake-verify: a backend container on another image, exit 1"
 else bad "a backend on another image fails" "$OUT | $ERR"; fi
+
+# ---- intake-verify: the bot check (Cloudflare Turnstile, asyla #2410)
+# not_printed: neither the compose key's value nor any other /healthz field reaches the output.
+not_printed() { ! has "$OUT$ERR" "$TS_KV" && ! has "$OUT$ERR" "0x4AAAAAAAstub" && ! has "$OUT$ERR" "never-printed-marker"; }
+TS_PAGE=(STUB_CONF="$TS_CONF" STUB_ID="$DIGEST" STUB_STATE="$HEALTHY" STUB_RUN_ID="$DIGEST" STUB_SAVING=ready)
+
+if run_br "${GOOD_PAGE[@]}" -- intake-verify && ! has "$LOG" "intake-backend:8090" && ! has "$LOG" "dsf-intake.asyla.org" \
+    && has "$OUT" "compose gives intake-backend no INTAKE_TURNSTILE_SECRET_KV: its bot check is off, not read" \
+    && has "$OUT" "compose gives intake-page no INTAKE_TURNSTILE_SITEKEY: its bot check is off, not read"; then
+  ok "intake-verify: no bot check key in compose: neither /healthz is read for it"
+else bad "intake-verify without the bot check keys" "$OUT | $ERR | $LOG"; fi
+
+if run_br "${TS_PAGE[@]}" -- intake-verify && has "$OUT" "$TS_BOK_LINE" && has "$OUT" "$TS_OK_LINE" \
+    && has "$OUT" "$BOK_LINE" \
+    && [ "$(grep -nF "$BOK_LINE" <<< "$OUT" | cut -d: -f1)" -lt "$(grep -nF "$TS_BOK_LINE" <<< "$OUT" | cut -d: -f1)" ] \
+    && [ "$(grep -nF "$TS_BOK_LINE" <<< "$OUT" | cut -d: -f1)" -lt "$(grep -nF "$TS_OK_LINE" <<< "$OUT" | cut -d: -f1)" ] \
+    && has "$LOG" "docker exec breeding-research-intake-page python -c" \
+    && has "$LOG" "curl -s --max-time 10 -w" && has "$LOG" "https://dsf-intake.asyla.org/healthz" && not_printed; then
+  ok "intake-verify: both bot checks on: the backend's line (from inside the page), then the page's public one; no value"
+else bad "intake-verify: both bot checks on" "$OUT | $ERR | $LOG"; fi
+
+if run_br "${TS_PAGE[@]}" BREEDING_RESEARCH_TURNSTILE_WAIT_S=60 STUB_BTS="|waiting for the Turnstile secret in OpenBao|on" \
+    STUB_PTS="|on" -- intake-verify \
+    && has "$OUT" "$TS_BOK_LINE" && has "$OUT" "$TS_OK_LINE" && [ "$(cat "$T/log.bts")" = 3 ] && [ "$(cat "$T/log.pts")" = 2 ]; then
+  ok "intake-verify: no answer and 'waiting ...' are read again within the wait, then on"
+else bad "intake-verify waits for the bot check" "$OUT | $ERR | $LOG"; fi
+
+if run_br "${TS_PAGE[@]}" STUB_BTS="waiting for the Turnstile secret in OpenBao" -- intake-verify; then
+  bad "a backend still waiting fails"
+elif has "$ERR" "intake-backend's /healthz (from inside intake-page) says turnstile 'waiting for the Turnstile secret in OpenBao', not 'on'" \
+    && has "$ERR" "every \"send code\" is refused" && has "$OUT" "$BOK_LINE" && ! has "$OUT" "$TS_BOK_LINE" \
+    && ! has "$LOG" "dsf-intake.asyla.org" && not_printed; then
+  ok "intake-verify: the backend still 'waiting ...' after the wait: exit 1, the page's not read"
+else bad "a backend still waiting fails" "$OUT | $ERR"; fi
+
+for w in off "misconfigured: no hostname to check tokens against (INTAKE_TURNSTILE_HOSTNAME or INTAKE_MAIL_PAGE_URL is not a hostname or https:// address)"; do
+  if run_br "${TS_PAGE[@]}" BREEDING_RESEARCH_TURNSTILE_WAIT_S=60 STUB_BTS="$w|on" -- intake-verify; then
+    bad "a backend saying $w fails at once"
+  elif has "$ERR" "says turnstile '$w', not 'on'" && [ "$(cat "$T/log.bts")" = 1 ] && ! has "$OUT" "$TS_BOK_LINE"; then
+    ok "intake-verify: the backend says '${w:0:20}...': exit 1 at once, no waiting"
+  else bad "a backend saying $w fails at once" "$OUT | $ERR"; fi
+done
+
+if run_br "${TS_PAGE[@]}" STUB_BTS="" -- intake-verify; then bad "no answer from the backend fails"
+elif has "$ERR" "says turnstile 'no answer', not 'on'"; then ok "intake-verify: no answer from the backend's /healthz, exit 1"
+else bad "no answer from the backend fails" "$OUT | $ERR"; fi
+
+if run_br "${TS_PAGE[@]}" BREEDING_RESEARCH_TURNSTILE_WAIT_S=60 STUB_PTS='on <b>x</b>|on' -- intake-verify; then
+  bad "words outside the field's alphabet fail"
+elif has "$ERR" "turnstile 'unexpected', not 'on'" && ! has "$ERR" "<b>" && [ "$(cat "$T/log.pts")" = 1 ]; then
+  ok "intake-verify: the page's turnstile outside its alphabet reads 'unexpected': exit 1 at once, not shown"
+else bad "words outside the field's alphabet fail" "$OUT | $ERR"; fi
+
+if run_br "${TS_PAGE[@]}" STUB_PTS=off -- intake-verify; then bad "a page saying off fails"
+elif has "$ERR" "intake-page's https://dsf-intake.asyla.org/healthz answers HTTP 200, turnstile 'off', not 'on'" \
+    && has "$OUT" "$TS_BOK_LINE" && ! has "$OUT" "$TS_OK_LINE" && not_printed; then
+  ok "intake-verify: the page's public /healthz says off: exit 1, after the backend's line"
+else bad "a page saying off fails" "$OUT | $ERR"; fi
+
+if run_br "${TS_PAGE[@]}" STUB_PTS="" STUB_PCODE=502 -- intake-verify; then bad "a page answering 502 fails"
+elif has "$ERR" "answers HTTP 502, turnstile 'no answer', not 'on'" && ! has "$ERR" "Bad gateway"; then
+  ok "intake-verify: the page's public /healthz answers 502: exit 1, its body not shown"
+else bad "a page answering 502 fails" "$OUT | $ERR"; fi
+
+if run_br "${TS_PAGE[@]}" STUB_PTS="" -- intake-verify; then bad "a page answering what is not JSON fails"
+elif has "$ERR" "answers HTTP 200, turnstile 'no answer', not 'on'" && ! has "$ERR" "Bad gateway"; then
+  ok "intake-verify: the page's public /healthz is not its JSON: exit 1"
+else bad "a page answering what is not JSON fails" "$OUT | $ERR"; fi
+
+if run_br STUB_CONF="$(conf "$PIN" spiffe "$BPIN" spiffe 0x4AAAAAAAstub)" STUB_ID="$DIGEST" STUB_STATE="$HEALTHY" \
+    STUB_RUN_ID="$DIGEST" STUB_SAVING=ready -- intake-verify \
+    && has "$OUT" "compose gives intake-backend no INTAKE_TURNSTILE_SECRET_KV" && ! has "$LOG" "intake-backend:8090" \
+    && has "$OUT" "$TS_OK_LINE"; then
+  ok "intake-verify: only the page's key set: only the page's bot check read"
+else bad "intake-verify with the page's key only" "$OUT | $ERR | $LOG"; fi
 
 run_br -- intake-verify extra; rc=$?
 if [ "$rc" = 2 ] && [ -z "$LOG" ] && has "$ERR" "intake-verify stands alone"; then ok "intake-verify stands alone (exit 2, nothing run)"

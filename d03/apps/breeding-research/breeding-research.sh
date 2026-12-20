@@ -774,6 +774,28 @@ print(s if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9 _.-]{1,80}", s) else
 SECRETS_PROBE='import json, re, urllib.request
 s = json.load(urllib.request.urlopen("http://127.0.0.1:8090/healthz", timeout=4)).get("secrets", "")
 print(s if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9 _.-]{1,80}", s) else "unexpected")'
+# The bot check on "send code" (Cloudflare Turnstile, personal #2379; asyla #2410): both /healthz answers carry
+# "turnstile", fixed words (the repo's app/intake_turnstile.py: "on", "off", "waiting for the Turnstile secret
+# in OpenBao", "misconfigured: ..."), never a value. intake-verify reads them only when compose sets the key
+# that turns each on (the backend's INTAKE_TURNSTILE_SECRET_KV, the page's INTAKE_TURNSTILE_SITEKEY), and then
+# both must say "on": the backend fails closed, so with any other word every "send code" is refused.
+VERIFY_BACKEND_TURNSTILE_OK="[INFO] intake-backend's bot check (Cloudflare Turnstile) is on"
+VERIFY_PAGE_TURNSTILE_OK="[INFO] intake-page's bot check (Cloudflare Turnstile) is on"
+# The words, cut to a fixed alphabet so nothing else is ever printed.
+TURNSTILE_WORDS_RE='[A-Za-z0-9 _.,:/()-]{1,200}'
+# The backend's, read from inside the page container: the page's own path to it (the confinement check's
+# page probe GETs the same URL).
+BACKEND_TURNSTILE_PROBE='import json, re, urllib.request
+s = json.load(urllib.request.urlopen("http://intake-backend:8090/healthz", timeout=4)).get("turnstile", "")
+print(s if isinstance(s, str) and re.fullmatch(r"'"$TURNSTILE_WORDS_RE"'", s) else "unexpected")'
+# The page's, at its public address (the one people reach); the body goes to this filter only.
+PAGE_PUBLIC_HEALTHZ="https://dsf-intake.asyla.org/healthz"
+TURNSTILE_FIELD='import json, re, sys
+s = json.load(sys.stdin).get("turnstile", "")
+print(s if isinstance(s, str) and re.fullmatch(r"'"$TURNSTILE_WORDS_RE"'", s) else "unexpected")'
+# s: at least this long for each "on", from when its read starts (the backend says "waiting ..." until
+# OpenBao answers), even when INTAKE_WAIT_S is spent.
+TURNSTILE_WAIT_S="${BREEDING_RESEARCH_TURNSTILE_WAIT_S:-60}"
 # A digest pin of all zeros is compose.yml's placeholder (personal #2290): never pulled, listed or started.
 ZERO_DIGEST="sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
@@ -931,15 +953,51 @@ intake_word_ready() {
   done
 }
 
+# backend_turnstile: the backend's /healthz "turnstile" words, read from inside the page container, in the
+# caller's `word` ("" for no answer).
+backend_turnstile() {
+  word="$(docker exec "$INTAKE_CONTAINER" python -c "$BACKEND_TURNSTILE_PROBE" </dev/null 2>/dev/null)" || word=""
+}
+
+# page_turnstile: the page's public /healthz: its HTTP status in the caller's `code` (000 for none) and its
+# "turnstile" words in `word` ("" for an answer that is not its JSON). Nothing else of the answer is kept.
+page_turnstile() {
+  local out
+  out="$(curl -s --max-time 10 -w '\n%{http_code}' "$PAGE_PUBLIC_HEALTHZ" </dev/null 2>/dev/null)" || true
+  code="${out##*$'\n'}"
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+  word=""
+  if [ "$code" = 200 ]; then
+    word="$(printf '%s' "${out%$'\n'*}" | python3 -c "$TURNSTILE_FIELD" 2>/dev/null)" || word=""
+  fi
+}
+
+# turnstile_on READER DEADLINE: READER (backend_turnstile or page_turnstile) says "on" by DEADLINE, or by
+# TURNSTILE_WAIT_S from now when that is later. No answer, or "waiting ...", is read again every 5 s; any
+# other word ("off", "misconfigured: ...") fails at once: waiting does not change it.
+turnstile_on() {
+  local until=$(( $(date +%s) + TURNSTILE_WAIT_S ))
+  [ "$2" -le "$until" ] || until="$2"
+  while :; do
+    "$1"
+    [ "$word" != on ] || return 0
+    case "$word" in "" | waiting*) ;; *) return 1 ;; esac
+    [ "$(date +%s)" -lt "$until" ] || return 1
+    sleep 5
+  done
+}
+
 # intake-verify, each step fatal, for intake-page and then intake-backend: compose gives intake-page
 # INTAKE_SECRETS=spiffe and intake-backend INTAKE_BACKEND_SECRETS=spiffe (one key each, read from compose's
 # config, never the container's environment; then neither takes a secret from its environment: the page
 # refuses a key, the backend exits on one); each runs and is healthy within INTAKE_WAIT_S on compose.yml's
 # pinned image id; and within the same time the page's /healthz says saving "ready" (it read the backend key
 # from OpenBao by its SPIFFE identity) and the backend's says secrets "ready" (it read its database password
-# and key the same way). One OK line for each.
+# and key the same way). One OK line for each. Then the bot check (asyla #2410), when compose turns it on:
+# the backend's /healthz, read from inside the page container, and the page's public one each say turnstile
+# "on" (turnstile_on: a "waiting ..." is waited for), one OK line for each.
 do_intake_verify() {
-  local want bwant mode deadline started="" word=""
+  local want bwant mode key deadline started="" word="" code=""
   want="$(pinned_image_id "$INTAKE_SERVICE")" || return 1
   bwant="$(pinned_image_id "$INTAKE_BACKEND_SERVICE")" || return 1
   mode="$(compose_field "$INTAKE_SERVICE" INTAKE_SECRETS)" || return 1
@@ -965,6 +1023,26 @@ do_intake_verify() {
     return 1
   fi
   echo "$VERIFY_BACKEND_OK (secrets ready; started $started; image $bwant)"
+  # The bot check: the backend's first (it decides; a page without its sitekey only sends nothing), then
+  # the page's public /healthz. Read only when compose turns it on; then "on" or exit 1.
+  key="$(compose_field "$INTAKE_BACKEND_SERVICE" INTAKE_TURNSTILE_SECRET_KV)" || return 1
+  if [ -z "$key" ]; then
+    echo "[INFO] compose gives $INTAKE_BACKEND_SERVICE no INTAKE_TURNSTILE_SECRET_KV: its bot check is off, not read"
+  elif turnstile_on backend_turnstile "$deadline"; then
+    echo "$VERIFY_BACKEND_TURNSTILE_OK (http://intake-backend:8090/healthz from inside $INTAKE_SERVICE: turnstile 'on')"
+  else
+    echo "[ERROR] $INTAKE_BACKEND_SERVICE's /healthz (from inside $INTAKE_SERVICE) says turnstile '${word:-no answer}', not 'on': it fails closed, so every \"send code\" is refused. compose gives it INTAKE_TURNSTILE_SECRET_KV: the secret must be at that path in OpenBao, its role's policy must read it, and Caddy on dsf-intake-vault must pass that read and answer dsf-intake-turnstile.asyla.org (personal #2379; README.md, \"The dog-info page\"); docker logs $INTAKE_BACKEND_CONTAINER names the stage" >&2
+    return 1
+  fi
+  key="$(compose_field "$INTAKE_SERVICE" INTAKE_TURNSTILE_SITEKEY)" || return 1
+  if [ -z "$key" ]; then
+    echo "[INFO] compose gives $INTAKE_SERVICE no INTAKE_TURNSTILE_SITEKEY: its bot check is off, not read"
+  elif turnstile_on page_turnstile "$deadline"; then
+    echo "$VERIFY_PAGE_TURNSTILE_OK ($PAGE_PUBLIC_HEALTHZ: HTTP $code, turnstile 'on')"
+  else
+    echo "[ERROR] $INTAKE_SERVICE's $PAGE_PUBLIC_HEALTHZ answers HTTP $code, turnstile '${word:-no answer}', not 'on': compose gives it INTAKE_TURNSTILE_SITEKEY, so the page there is not this one, or its sitekey did not reach it (docker logs $INTAKE_CONTAINER)" >&2
+    return 1
+  fi
 }
 
 # --- The dog-info page's confinement (personal #2290; README.md) ------------------------------------------
@@ -1562,7 +1640,7 @@ usage() {
   echo "       $0 images   (pull compose.yml's images that are not here and the intake-page and intake-backend digest pins always, then list them; breeding_research_holder.py)" >&2
   echo "       $0 image-id SERVICE   (alone: the id here of the image compose.yml pins for it by digest)" >&2
   echo "       $0 intake-up   (alone: recreate intake-backend and intake-page together, --no-deps, on their digest pins; no pull)" >&2
-  echo "       $0 intake-verify   (alone: intake-page and intake-backend healthy on their pinned images, each holding its secrets by its SPIFFE identity)" >&2
+  echo "       $0 intake-verify   (alone: intake-page and intake-backend healthy on their pinned images, each holding its secrets by its SPIFFE identity, and their bot check on when compose turns it on)" >&2
   echo "       $0 intake-networks   (alone: make the seven dsf-intake networks if missing; refuse one that differs)" >&2
   echo "       $0 intake-firewall   (alone: install or refresh $DSF_FW_NAME and its unit, start it, check it)" >&2
   echo "       $0 intake-move   (alone: postgres, intake-backend and intake-page onto their networks, the two on their digest pins; --no-deps, no pull)" >&2

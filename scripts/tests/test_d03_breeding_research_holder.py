@@ -2,7 +2,8 @@
 """Offline test of d03/apps/breeding-research/breeding_research_holder.py (asyla #2272, personal #2290):
 two holders (intake-page, then intake-backend); it refuses an unpinned image, the zero placeholder pin and
 an image id that is not its pin's digest; the plan for add, only and deploy, what each step sends where and
-in which order, and each Stop. No SSH and no network: build_host.ssh is replaced by a stand-in that answers
+in which order, and each Stop; only's verify needs each bot check's OK line (asyla #2410) whenever compose.yml
+sets that service's Turnstile key. No SSH and no network: build_host.ssh is replaced by a stand-in that answers
 per command and records each call; deploy's start is `breeding-research.sh intake-up` over that same
 stand-in (no build_host.py, no value); any subprocess.run fails the test. compose.yml is a temporary one
 with fixture pins (COMPOSE patched). The harness is test_d06_living_ops_holder.py's.
@@ -52,15 +53,28 @@ START_NAMES = ("BREEDING_RESEARCH_PG_PASSWORD", "BREEDING_RESEARCH_OFA_PASSWORD"
 PG_VALUE = "stub"
 
 
-def compose_text(image: str | None, backend: str | None = BWANT) -> str:
+# The bot check (asyla #2410): intake-verify's line for each service whose key compose.yml sets.
+TS_OK = bh_.TURNSTILE_OKS["intake-page"]
+TS_BOK = bh_.TURNSTILE_OKS["intake-backend"]
+TS_BOK_LINE = f"{TS_BOK} (http://intake-backend:8090/healthz from inside intake-page: turnstile 'on')"
+TS_OK_LINE = f"{TS_OK} (https://dsf-intake.asyla.org/healthz: HTTP 200, turnstile 'on')"
+TS_VERIFY_OUT = VERIFY_OUT + f"{TS_BOK_LINE}\n{TS_OK_LINE}\n"
+
+
+def compose_text(image: str | None, backend: str | None = BWANT, turnstile: tuple[str, ...] = ()) -> str:
+    """TURNSTILE: the services whose bot check key is set (the backend's as a list entry, the page's as a
+    mapping one, so both forms are read)."""
     def line(i):
         return f"    image: {i}\n" if i is not None else "    container_name: x\n"
+    bkey = ("      - INTAKE_TURNSTILE_SECRET_KV=secret/hubs/asyla/own/x#value\n"
+            if "intake-backend" in turnstile else "")
+    pkey = "      INTAKE_TURNSTILE_SITEKEY: 0x4AAAAAAAstub\n" if "intake-page" in turnstile else ""
     return ("services:\n  postgres:\n    image: postgres:17\n"
             "  breeding-research:\n    image: gitea.asyla.org/personal/breeding-research:latest\n"
             f"  intake-backend:\n    # the page's backend\n{line(backend)}    environment:\n"
-            "      - INTAKE_BACKEND_SECRETS=spiffe\n"
-            f"  intake-page:\n    # the dog-info page\n{line(image)}    environment:\n      INTAKE_SECRETS: spiffe\n"
-            "volumes:\n  x:\n")
+            "      - INTAKE_BACKEND_SECRETS=spiffe\n" + bkey
+            + f"  intake-page:\n    # the dog-info page\n{line(image)}    environment:\n      INTAKE_SECRETS: spiffe\n"
+            f"{pkey}volumes:\n  x:\n")
 
 
 def _no_contact(*a, **kw):
@@ -141,7 +155,7 @@ class BreedingResearchHolderTest(unittest.TestCase):
         self.assertEqual(bh_.HOLDER_LOCK_WAIT, 60)
         self.assertEqual(bh_.HOLDER_TIMEOUT, {"add": 285, "only": 90})
         self.assertEqual((bh_.IMAGES_TIMEOUT, bh_.IMAGE_ID_TIMEOUT, bh_.INTAKE_UP_TIMEOUT, bh_.VERIFY_TIMEOUT),
-                         (900, 60, 300, 420))
+                         (900, 60, 300, 480))
         self.assertEqual(bh_.COMPOSE, self.compose)
         self.assertEqual(self.real_compose, REPO / "d03/apps/breeding-research/compose.yml")
 
@@ -263,6 +277,12 @@ class BreedingResearchHolderTest(unittest.TestCase):
         self.assertIn(f"d05: {D05} holder-image only {SID} <intake-page id>", steps[3])
         self.assertIn(f"d05: {D05} holder-image only {BSID} <intake-backend id>", steps[4])
         self.assertNotIn(" images", out)
+
+    def test_dry_run_only_names_the_bot_check_lines(self):
+        self.compose.write_text(compose_text(WANT, turnstile=("intake-backend", "intake-page")))
+        rc, out, err, calls = self.run_main(["only", "--dry-run"], {}, env={})
+        self.assertEqual((rc, calls), (0, []))
+        self.assertIn(f"print {OK!r} and {BOK!r} and {TS_BOK!r} and {TS_OK!r}", self.steps(out)[0])
 
     def test_dry_run_deploy(self):
         rc, out, err, calls = self.run_main(["deploy", "--dry-run"], {}, env={})
@@ -412,7 +432,7 @@ class BreedingResearchHolderTest(unittest.TestCase):
         rc, out, err, calls = self.run_main(["only"], self.ok_answers("only"), env={})
         self.assertEqual(rc, 0, err)
         self.assertEqual(calls, [
-            ("d03", f"{SCRIPT} intake-verify", None, False, 420),
+            ("d03", f"{SCRIPT} intake-verify", None, False, 480),
             ("d03", f"{SCRIPT} image-id intake-page", None, False, 60),
             ("d03", f"{SCRIPT} image-id intake-backend", None, False, 60),
             ("d05", f"{D05} holder-image only {SID} {IID}", None, True, 90),
@@ -470,12 +490,126 @@ class BreedingResearchHolderTest(unittest.TestCase):
         line = self.one_error(err, "verify")
         self.assertIn(f"{OK!r} or {BOK!r}", line)
 
+    # ---- the bot check (asyla #2410)
+    def test_bot_check_lines_are_breeding_research_shs(self):
+        text = (REPO / "d03/apps/breeding-research/breeding-research.sh").read_text()
+        self.assertIn(f'VERIFY_BACKEND_TURNSTILE_OK="{TS_BOK}"', text)
+        self.assertIn(f'VERIFY_PAGE_TURNSTILE_OK="{TS_OK}"', text)
+        self.assertIn('echo "$VERIFY_BACKEND_TURNSTILE_OK (', text)
+        self.assertIn('echo "$VERIFY_PAGE_TURNSTILE_OK (', text)
+        for key in bh_.TURNSTILE_KEYS.values():
+            self.assertIn(f" {key})\" || return 1", text)   # intake-verify reads the same compose key
+        ts = int(re.search(r'TURNSTILE_WAIT_S="\$\{BREEDING_RESEARCH_TURNSTILE_WAIT_S:-(\d+)\}"', text).group(1))
+        wait = int(re.search(r'INTAKE_WAIT_S="\$\{BREEDING_RESEARCH_INTAKE_WAIT_S:-(\d+)\}"', text).group(1))
+        self.assertGreater(bh_.VERIFY_TIMEOUT, wait + 2 * (ts + 15) + 60)
+
+    def test_turnstile_set_reads_compose(self):
+        self.assertEqual([bh_.turnstile_set(s, self.real_compose) for s in bh_.SERVICES], [True, True],
+                         "the real compose.yml turns the bot check on for both")
+        for turnstile in ((), ("intake-backend",), ("intake-page",), ("intake-backend", "intake-page")):
+            with self.subTest(turnstile=turnstile):
+                self.compose.write_text(compose_text(WANT, turnstile=turnstile))
+                self.assertEqual({s: bh_.turnstile_set(s) for s in bh_.SERVICES},
+                                 {s: s in turnstile for s in bh_.SERVICES})
+                self.assertEqual([(s, w) for s, w, _ in bh_.verify_oks()],
+                                 [("intake-page", "identity"), ("intake-backend", "identity")]
+                                 + [(s, "bot check") for s in ("intake-backend", "intake-page") if s in turnstile])
+        for text in ("      - INTAKE_TURNSTILE_SITEKEY=\n", "      INTAKE_TURNSTILE_SITEKEY: ''\n",
+                     "      # - INTAKE_TURNSTILE_SITEKEY=x\n", "      - INTAKE_TURNSTILE_SITEKEYX=x\n"):
+            with self.subTest(text=text):   # empty, commented out, another name: not set
+                page_mode = "      INTAKE_SECRETS: spiffe\n"
+                self.compose.write_text(compose_text(WANT).replace(page_mode, page_mode + text))
+                self.assertFalse(bh_.turnstile_set("intake-page"))
+        # Another service's key is not this one's.
+        self.compose.write_text(compose_text(WANT).replace(
+            "      - INTAKE_BACKEND_SECRETS=spiffe\n",
+            "      - INTAKE_BACKEND_SECRETS=spiffe\n      - INTAKE_TURNSTILE_SITEKEY=x\n"))
+        self.assertFalse(bh_.turnstile_set("intake-page"))
+
+    def test_only_with_the_bot_check_on(self):
+        self.compose.write_text(compose_text(WANT, turnstile=("intake-backend", "intake-page")))
+        answers = self.ok_answers("only")
+        answers[" intake-verify"] = (0, TS_VERIFY_OUT, "")
+        rc, out, err, calls = self.run_main(["only"], answers, env={})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(calls), 5)
+        self.assertIn(TS_VERIFY_OUT, out)   # its lines are shown: the field and the status, nothing else
+
+    def test_only_bot_check_line_missing_stops(self):
+        for turnstile, out_text, missing in (
+                (("intake-backend", "intake-page"), VERIFY_OUT, (TS_BOK, TS_OK)),            # an older tree
+                (("intake-backend", "intake-page"), VERIFY_OUT + f"{TS_BOK_LINE}\n", (TS_OK,)),
+                (("intake-backend", "intake-page"), VERIFY_OUT + f"{TS_OK_LINE}\n", (TS_BOK,)),
+                (("intake-backend", "intake-page"), VERIFY_OUT + f"  {TS_BOK_LINE}\n{TS_OK_LINE}\n", (TS_BOK,)),
+                (("intake-page",), VERIFY_OUT + f"{TS_BOK_LINE}\n", (TS_OK,)),
+                (("intake-backend",), VERIFY_OUT + f"{TS_OK_LINE}\n", (TS_BOK,))):
+            with self.subTest(turnstile=turnstile, out=out_text[-80:]):
+                self.compose.write_text(compose_text(WANT, turnstile=turnstile))
+                answers = self.ok_answers("only")
+                answers[" intake-verify"] = (0, out_text, "")
+                rc, out, err, calls = self.run_main(["only"], answers, env={})
+                self.assertEqual(rc, 1)
+                self.assertEqual([c[0] for c in calls], ["d03"])   # no image-id, nothing to d05
+                line = self.one_error(err, "verify")
+                self.assertIn(" or ".join(repr(m) for m in missing), line)
+                for ok in {TS_OK, TS_BOK} - set(missing):
+                    self.assertNotIn(repr(ok), line)
+                self.assertIn("not read as on", line)
+                self.assertIn("older than this change", line)
+                self.assertIn("build_host.py d03 build --only bootstrap --apply", line)
+                self.assertNotIn("SPIFFE identity", line)
+                self.assertIn("nothing went to d05", line)
+
+    def test_only_bot_check_lines_not_needed_when_off(self):
+        rc, out, err, calls = self.run_main(["only"], self.ok_answers("only"), env={})   # no key in compose.yml
+        self.assertEqual((rc, len(calls)), (0, 5), err)
+
+    def test_only_identity_and_bot_check_both_missing(self):
+        self.compose.write_text(compose_text(WANT, turnstile=("intake-backend",)))
+        answers = self.ok_answers("only")
+        answers[" intake-verify"] = (0, f"{OK_LINE}\n", "")
+        rc, out, err, calls = self.run_main(["only"], answers, env={})
+        self.assertEqual((rc, len(calls)), (1, 1))
+        line = self.one_error(err, "verify")
+        self.assertIn(f"{BOK!r} or {TS_BOK!r}", line)
+        self.assertIn("intake-backend not proven on its SPIFFE identity; the bot check of intake-backend", line)
+
+    def test_only_bot_check_not_on_fails(self):
+        self.compose.write_text(compose_text(WANT, turnstile=("intake-backend", "intake-page")))
+        answers = self.ok_answers("only")
+        answers[" intake-verify"] = (1, VERIFY_OUT, "[ERROR] intake-backend's /healthz (from inside intake-page) says "
+                                                    "turnstile 'waiting for the Turnstile secret in OpenBao', not 'on'\n")
+        rc, out, err, calls = self.run_main(["only"], answers, env={})
+        self.assertEqual((rc, len(calls)), (1, 1))
+        self.assertIn("turnstile 'waiting for the Turnstile secret in OpenBao'", err)   # its lines are shown
+        line = self.one_error(err.replace("[ERROR] intake-backend's", "intake-backend's"), "verify")
+        self.assertIn("exit 1", line)
+        self.assertIn("nothing went to d05", line)
+
+    def test_deploy_bot_check_not_on_stops_before_only(self):
+        self.compose.write_text(compose_text(WANT, turnstile=("intake-backend", "intake-page")))
+        for verify in ((1, VERIFY_OUT, "[ERROR] intake-page's https://dsf-intake.asyla.org/healthz answers HTTP 200, "
+                                       "turnstile 'off', not 'on'\n"),
+                       (0, VERIFY_OUT + f"{TS_BOK_LINE}\n", "")):
+            with self.subTest(verify=verify):
+                answers = self.ok_answers("deploy")
+                answers[" intake-verify"] = verify
+                rc, out, err, calls = self.run_main(["deploy"], answers)
+                self.assertEqual((rc, len(calls)), (1, 7))
+                self.assertEqual(calls[-1][1], f"{SCRIPT} intake-verify")
+                self.assertNotIn(" holder-image only ", " ".join(c[1] for c in calls))
+                self.assertIn("nothing went to d05", self.one_error(err.replace("[ERROR] intake-page's", ""), "verify"))
+        answers = self.ok_answers("deploy")
+        answers[" intake-verify"] = (0, TS_VERIFY_OUT, "")
+        rc, out, err, calls = self.run_main(["deploy"], answers)
+        self.assertEqual((rc, len(calls)), (0, 11), err)
+
     def test_only_verify_timeout(self):
         answers = self.ok_answers("only")
         answers[" intake-verify"] = (subprocess.TimeoutExpired, "", "")
         rc, out, err, calls = self.run_main(["only"], answers)
         self.assertEqual((rc, len(calls)), (1, 1))
-        self.assertIn("no end on d03 in 420 s", self.one_error(err, "verify"))
+        self.assertIn("no end on d03 in 480 s", self.one_error(err, "verify"))
 
     def test_only_id_not_the_pins_digest_stops(self):
         answers = self.ok_answers("only")

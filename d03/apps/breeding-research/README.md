@@ -136,7 +136,8 @@ and its name is a Pi-hole CNAME only. Nothing about it is in external-access.
   when CI built the same image there), recreates intake-backend and intake-page together and alone
   (`breeding-research.sh intake-up`: `compose up -d --no-deps --pull never intake-backend intake-page`,
   refused unless both lines are real digest pins), waits for `breeding-research.sh intake-verify` (the
-  page's saving and the backend's secrets `ready`, each by its SPIFFE identity), then leaves only the new
+  page's saving and the backend's secrets `ready`, each by its SPIFFE identity, and, when compose turns
+  it on, each service's bot check `on`: see "The dog-info page" below), then leaves only the new
   ids on d05's list (`only`). The deploy moves no other service: not `up` (build_host.py's `--only apps`),
   whose whole-project `compose up -d` would recreate breeding-research and the jobs on any untested
   `latest` d03's CI left there. It needs no value (neither service's entries hold one). Run it on the
@@ -268,9 +269,18 @@ removes one.
   secret and Siteverify answers. So the widget, the secret in OpenBao, its read in the role's policy, Caddy's
   vault path and Siteverify site, and the real sitekey all land before anything recreates the two on these
   lines (breeding-research's holder deploy, `intake-up`, or the Tuesday weekly refresh after d03's 02:30
-  install). Both `/healthz` answers carry `turnstile`; both must say `on`. Then `intake-confinement-check`.
+  install). Both `/healthz` answers carry `turnstile`; both must say `on`. `intake-verify` reads them
+  (asyla #2410), each only when compose sets its key: the backend's `http://intake-backend:8090/healthz` from
+  inside the page container (`docker exec breeding-research-intake-page python`, the page's own path), then
+  the page's public `https://dsf-intake.asyla.org/healthz`. It prints the `turnstile` words and the HTTP
+  status only, never the environment or the rest of the answer. No answer or `waiting ...` is read again
+  every 5 s, for at least `BREEDING_RESEARCH_TURNSTILE_WAIT_S` (60 s); any other word (`off`,
+  `misconfigured: ...`) fails at once. The holder's `only` (so `deploy`) needs both OK lines whenever this
+  repo's compose.yml sets the keys, and names a d03 scripts tree older than this change when they are
+  missing. Then `intake-confinement-check`.
 
-Offline test: `scripts/tests/test_breeding_research_intake_confine_sh.sh`.
+Offline test: `scripts/tests/test_breeding_research_intake_confine_sh.sh`; the bot check's reads in
+`scripts/tests/test_breeding_research_holder_sh.sh` and `scripts/tests/test_d03_breeding_research_holder.py`.
 
 #### The dog-info page's refusals (dsf-intake watch, asyla #2380)
 

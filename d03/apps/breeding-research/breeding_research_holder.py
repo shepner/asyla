@@ -42,7 +42,12 @@ only:
    print both OK lines (VERIFY_OKS): intake-page and intake-backend each run compose.yml's pinned image, are
    healthy, read their secrets by SPIFFE (compose gives the page INTAKE_SECRETS=spiffe, the backend
    INTAKE_BACKEND_SECRETS=spiffe), and their /healthz says the page's saving and the backend's secrets
-   "ready". Else nothing goes to d05.
+   "ready". And when compose.yml turns on the bot check (Cloudflare Turnstile, asyla #2410: the backend's
+   INTAKE_TURNSTILE_SECRET_KV, the page's INTAKE_TURNSTILE_SITEKEY), its OK line for each (TURNSTILE_OKS):
+   the backend's /healthz, read from inside the page container, and the page's public
+   https://dsf-intake.asyla.org/healthz say turnstile "on" (intake-verify waits while the backend says
+   "waiting ..."; it prints that field and the HTTP status only). The backend fails closed: with any other
+   word every "send code" is refused, so the deploy fails. Else nothing goes to d05.
 2. image-id: as in add, for both.
 3. holder-image only, for intake-page and then intake-backend: `workload-identity.sh holder-image only
    SPIFFE_ID ID` on d05: from then on that service may have no other image.
@@ -88,6 +93,16 @@ VERIFY_OKS = {
     "intake-page": "[INFO] intake-page read its backend key from OpenBao by its SPIFFE identity",
     "intake-backend": "[INFO] intake-backend read its secrets from OpenBao by its SPIFFE identity",
 }
+# The bot check (Cloudflare Turnstile, personal #2379; asyla #2410): the compose.yml environment entry that
+# turns it on for each service, and intake-verify's line (VERIFY_BACKEND_TURNSTILE_OK,
+# VERIFY_PAGE_TURNSTILE_OK) once that service's /healthz says turnstile "on": the backend's read from inside
+# the page container, the page's at its public address. only needs the line of each service whose entry this
+# repo's compose.yml sets (verify_oks()).
+TURNSTILE_KEYS = {"intake-page": "INTAKE_TURNSTILE_SITEKEY", "intake-backend": "INTAKE_TURNSTILE_SECRET_KV"}
+TURNSTILE_OKS = {
+    "intake-page": "[INFO] intake-page's bot check (Cloudflare Turnstile) is on",
+    "intake-backend": "[INFO] intake-backend's bot check (Cloudflare Turnstile) is on",
+}
 HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # As living_ops_holder.py: d05's holder-image waits for its lock, then `add` up to 180 s for SPIRE's server.
 HOLDER_LOCK_WAIT = 60
@@ -95,8 +110,10 @@ HOLDER_TIMEOUT = {"add": 285, "only": 90}   # s
 IMAGES_TIMEOUT = 900      # s: `images` pulls what d03 lacks
 IMAGE_ID_TIMEOUT = 60     # s: local only
 INTAKE_UP_TIMEOUT = 300   # s: two services recreated, their images already there (no pull)
-# s: intake-verify waits up to BREEDING_RESEARCH_INTAKE_WAIT_S (240 s) for both healthy and ready together.
-VERIFY_TIMEOUT = 420
+# s: intake-verify waits up to BREEDING_RESEARCH_INTAKE_WAIT_S (240 s) for both healthy and ready together,
+# then at least BREEDING_RESEARCH_TURNSTILE_WAIT_S (60 s) for each bot check's "on" (the backend says "waiting
+# ..." until OpenBao answers), each read taking up to 10 s.
+VERIFY_TIMEOUT = 480
 
 COMPOSE = HERE / "compose.yml"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -116,18 +133,47 @@ class Stop(Exception):
         self.step = step
 
 
-def pin(service: str, compose: Path | None = None) -> str:
-    """SERVICE's image as this repo's compose.yml writes it; it must be pinned (PIN_REF), and not the zero
-    placeholder."""
+def service_lines(service: str, compose: Path | None = None) -> list[str]:
+    """The lines of SERVICE's entry in this repo's compose.yml (two-space service names under services:)."""
     compose = compose or COMPOSE
-    current, image = "", ""
+    current, lines = "", []
     for line in compose.read_text().splitlines():
         m = re.match(r"^  ([a-z0-9-]+):$", line)
         if m:
             current = m.group(1)
         elif not line.startswith(" ") and line.strip():
             current = ""
-        elif current == service and line.startswith("    image: "):
+        elif current == service:
+            lines.append(line)
+    return lines
+
+
+def turnstile_set(service: str, compose: Path | None = None) -> bool:
+    """This repo's compose.yml gives SERVICE its TURNSTILE_KEYS entry, not empty (`- NAME=value` or
+    `NAME: value`); the value is never kept."""
+    name = re.escape(TURNSTILE_KEYS[service])
+    for line in service_lines(service, compose):
+        m = re.fullmatch(rf"      (?:- {name}=|{name}:)(.*)", line)
+        if m and m.group(1).strip().strip("'\""):
+            return True
+    return False
+
+
+def verify_oks(compose: Path | None = None) -> list[tuple[str, str, str]]:
+    """The lines only's verify needs, as (service, "identity" or "bot check", the line's start): each
+    service's VERIFY_OKS, then the TURNSTILE_OKS of each service whose bot check compose.yml turns on."""
+    return ([(s, "identity", VERIFY_OKS[s]) for s in SERVICES]
+            + [(s, "bot check", TURNSTILE_OKS[s]) for s in ("intake-backend", "intake-page")
+               if turnstile_set(s, compose)])
+
+
+def pin(service: str, compose: Path | None = None) -> str:
+    """SERVICE's image as this repo's compose.yml writes it; it must be pinned (PIN_REF), and not the zero
+    placeholder."""
+    compose = compose or COMPOSE
+    image = ""
+    for line in service_lines(service, compose):
+        if line.startswith("    image: "):
             image = line.split(":", 1)[1].strip()
             break
     m = PIN_REF.fullmatch(image)
@@ -259,8 +305,10 @@ def image_ids(spec: dict, wants: dict[str, str]) -> dict[str, str]:
 
 def run_verify(spec: dict) -> None:
     """only, step 1: `breeding-research.sh intake-verify` on d03, captured, then its lines shown; it must
-    exit 0 and print a line starting with each of VERIFY_OKS."""
+    exit 0 and print a line starting with each of verify_oks(): both identities, and each bot check this
+    repo's compose.yml turns on."""
     step = f"verify ({APP}.sh intake-verify on {HOST})"
+    oks = verify_oks()
     print(f"  its lines come when it ends (it waits up to {VERIFY_TIMEOUT} s)", flush=True)
     r = ssh(step, HOST, f"{app_script(spec)} intake-verify", VERIFY_TIMEOUT)
     show(r)
@@ -269,11 +317,17 @@ def run_verify(spec: dict) -> None:
     if r.returncode != 0:
         raise Stop(step, f"exit {r.returncode} (its lines are above); {left}")
     lines = (r.stdout or "").splitlines()
-    missing = [(s, ok) for s, ok in VERIFY_OKS.items() if not any(ln.startswith(ok) for ln in lines)]
+    missing = [(s, what, ok) for s, what, ok in oks if not any(ln.startswith(ok) for ln in lines)]
     if missing:
-        raise Stop(step, f"exit 0 without the line {missing[0][1]!r}"
-                         + "".join(f" or {ok!r}" for _, ok in missing[1:])
-                         + f": {' and '.join(s for s, _ in missing)} not proven on its SPIFFE identity; {left}")
+        ids = [s for s, what, _ in missing if what == "identity"]
+        bots = [s for s, what, _ in missing if what == "bot check"]
+        why = ([f"{' and '.join(ids)} not proven on its SPIFFE identity"] if ids else []) + (
+            [f"the bot check of {' and '.join(bots)} not read as on, though this repo's compose.yml turns it on "
+             f"({', '.join(TURNSTILE_KEYS[s] for s in bots)}): {HOST}'s {APP}.sh is older than this change (asyla "
+             f"#2410). Install master on {HOST}: {bootstrap_hint(HOST)}"] if bots else [])
+        raise Stop(step, f"exit 0 without the line {missing[0][2]!r}"
+                         + "".join(f" or {ok!r}" for _, _, ok in missing[1:])
+                         + f": {'; '.join(why)}; {left}")
 
 
 def holder_image(how: str, service: str, image: str) -> None:
@@ -324,7 +378,7 @@ def plan(how: str, spec: dict, wants: dict[str, str]) -> list[str]:
     ids = [f"{HOST}: {s} image-id {svc} -> <{svc} id>, {pin_digest(w)}" for svc, w in wants.items()]
     add = ([f"{HOST}: {s} images (no value: {HOST}'s own registry login); it must list "
             f"{' and '.join(wants.values())}"] + ids + [d05("add", svc) for svc in wants])
-    oks = " and ".join(repr(ok) for ok in VERIFY_OKS.values())
+    oks = " and ".join(repr(ok) for _, _, ok in verify_oks())
     only = ([f"{HOST}: {s} intake-verify; it must exit 0 and print {oks}..., else nothing goes to {HOLDER_HOST}"]
             + ids + [d05("only", svc) for svc in wants])
     if how == "add":
