@@ -269,7 +269,8 @@ log_info "Scripts updated successfully (no build files kept: setup/, host.toml a
 # in place and skips the keeper. An incomplete one (list exits 2, its reasons on stderr) is installed
 # and the keeper runs for the pins in it; then the run fails. An empty list is a failed one, whatever
 # its exit code: python itself exits 2 when it cannot open the script. The time limits stay under the
-# 480 s host-maintenance gives this whole script, image pruning's below included.
+# 480 s host-maintenance gives this whole script, image pruning's below included. A failure's [ERROR]
+# line goes to GITEA_KEEP_ERROR, which is told after image pruning (below).
 keep_gitea_pins() {
     local app="$HOSTNAME/apps/gitea" pins="$TMPDIR_ROOT/theorg-pins.txt" list_rc=0 rc=0 also=""
     [ -f "$WORKDIR/$app/keep_pins.py" ] || return 0
@@ -279,29 +280,30 @@ keep_gitea_pins() {
     timeout -k 10 60 python3 "$WORKDIR/$app/keep_pins.py" list --repo "$WORKDIR" </dev/null >"$pins" || list_rc=$?
     if [ "$list_rc" -eq 2 ]; then also="; the pin list is incomplete too"; fi
     if [ ! -s "$pins" ] || { [ "$list_rc" -ne 0 ] && [ "$list_rc" -ne 2 ]; }; then
-        log_error "keep_pins.py list failed: the pin list is not updated and keep-pins does not run; the scripts are installed"
+        GITEA_KEEP_ERROR="keep_pins.py list failed: the pin list is not updated and keep-pins does not run; the scripts are installed"
         return 1
     fi
     if ! install -o "$TARGET_USER" -m 644 "$pins" "$TARGET_SCRIPTS/$app/theorg-pins.txt"; then
-        log_error "Could not install $TARGET_SCRIPTS/$app/theorg-pins.txt; keep-pins does not run; the scripts are installed"
+        GITEA_KEEP_ERROR="Could not install $TARGET_SCRIPTS/$app/theorg-pins.txt; keep-pins does not run; the scripts are installed"
         return 1
     fi
     (cd / && sudo -u "$TARGET_USER" -H timeout -k 30 230 "$TARGET_SCRIPTS/$app/gitea.sh" keep-pins </dev/null) || rc=$?
     case "$rc" in
         0) ;;
         3) log_warn "gitea.sh keep-pins did not run: Gitea does not run here, or another host serves it" ;;
-        *) log_error "gitea.sh keep-pins failed (exit $rc): a pinned theOrg image may have no deploy- tag$also; the scripts are installed; see d04/apps/gitea/README.md, How a pinned image is kept"
+        *) GITEA_KEEP_ERROR="gitea.sh keep-pins failed (exit $rc): a pinned theOrg image may have no deploy- tag$also; the scripts are installed; see d04/apps/gitea/README.md, How a pinned image is kept"
            return 1 ;;
     esac
     if [ "$list_rc" -eq 2 ]; then
-        log_error "The pin list is incomplete: the images that keep_pins.py list could not explain (above) get no deploy- tag; the scripts are installed; see d04/apps/gitea/README.md, How a pinned image is kept"
+        GITEA_KEEP_ERROR="The pin list is incomplete: the images that keep_pins.py list could not explain (above) get no deploy- tag; the scripts are installed; see d04/apps/gitea/README.md, How a pinned image is kept"
         return 1
     fi
 }
 # asyla #2393: then `gitea.sh prune-images`, which keeps latest and the newest 3 builds of every owner's
-# images and deletes the rest; it does nothing until the operator's yes sets GITEA_PRUNE_IMAGES=1 in
-# gitea.sh. Same host rule and exits as keep-pins: 3 only warns, any other failure fails the run. It does
-# not run when keep-pins failed, so that one [ERROR] line stays the last, which host-maintenance reports.
+# images and deletes the rest; GITEA_PRUNE_IMAGES=0 in gitea.sh turns it off. Same host rule and exits as
+# keep-pins: 3 only warns, any other failure fails the run. asyla #2395: it keeps every pinned build itself
+# (the installed pin list, however old, and the installed repo files), so it runs also when keep-pins
+# failed; keep-pins' [ERROR] line is told after it, so that it stays the last, which host-maintenance reports.
 prune_gitea_images() {
     local app="$HOSTNAME/apps/gitea" rc=0
     [ -f "$WORKDIR/$app/prune_images.py" ] || return 0
@@ -314,6 +316,9 @@ prune_gitea_images() {
            return 1 ;;
     esac
 }
-keep_gitea_pins || exit 1
-prune_gitea_images || exit 1
+GITEA_KEEP_ERROR="" gitea_prune_rc=0
+keep_gitea_pins || GITEA_KEEP_ERROR="${GITEA_KEEP_ERROR:-gitea keep-pins failed}"
+prune_gitea_images || gitea_prune_rc=1
+if [ -n "$GITEA_KEEP_ERROR" ]; then log_error "$GITEA_KEEP_ERROR"; exit 1; fi
+[ "$gitea_prune_rc" -eq 0 ] || exit 1
 # <<< gitea keep-pins

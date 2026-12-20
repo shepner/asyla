@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 """Prune old container images in Gitea's registry, for every owner that has some (asyla #2393).
 
-For each image: keep `latest` and the newest 3 builds, delete every other tag, then delete the untagged
-pieces (sha256: versions) that no remaining version references. No pin list, no keep pattern, no cleanup rule.
+For each image: keep `latest`, the newest 3 builds and every build a host pins, delete every other tag, then
+delete the untagged pieces (sha256: versions) that no remaining version references. No keep pattern, no
+cleanup rule.
 
-  prune_images.py plan    print what apply would delete; read-only, mints no token
-  prune_images.py apply   delete it, oldest build first, for at most PRUNE_BUDGET_S seconds (default 40)
+  prune_images.py plan  --pins FILE --scan DIR   print what apply would delete; read-only, mints no token
+  prune_images.py apply --pins FILE --scan DIR   delete it, oldest build first, for at most PRUNE_BUDGET_S
+                                                 seconds (default 40)
 
 A build is a manifest digest: all tags that hold it are one build, as old as its oldest tag. The build
-that `latest` holds always stays, and so does every tag of a kept build. Each deletion briefly locks
+that `latest` holds always stays, and so does every tag of a kept build. A pinned build stays whatever its
+age (asyla #2395). The pins come from two places: FILE, the theOrg pin list that d04's nightly scripts run
+writes (keep_pins.py list; only its lines are read, its age does not matter), and every literal
+gitea.asyla.org/<owner>/<name>:<tag> or @sha256:<digest> in the *.yml, *.yaml, *.sh, *.conf and *.env*
+files under DIR (tests/, lab/ and docs/ skipped). A missing or damaged FILE, or no DIR, stops the run
+before anything is read or deleted (exit 1). A pin the registry no longer has changes nothing: a [WARN].
+Each deletion briefly locks
 Gitea's sqlite, so apply starts no deletion once its time budget is used; the next run goes on from
 there. An untagged piece goes only when no remaining version references it ('container.manifest.reference')
 and it is over a day old: a push uploads its pieces before its tag.
@@ -24,6 +32,7 @@ import argparse
 import base64
 import collections
 import fcntl
+import fnmatch
 import http.client
 import os
 import re
@@ -52,6 +61,14 @@ TAG_RE = re.compile(r"[a-z0-9_][a-z0-9_.-]{0,127}")     # Gitea's lower_version
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 LOCAL_URL_RE = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}")
 TOKEN_RE = re.compile(r"[0-9a-f]{40}")
+
+# A pinned reference: owner, name, then a tag, a digest or both. Nothing may follow that would make it a
+# longer word (a variable, a longer name), so a half-resolved reference is no pin.
+PIN_RE = re.compile(r"(?<![\w.])gitea\.asyla\.org/([a-z0-9][a-z0-9_.-]*)/([a-z0-9]+(?:[._/-]+[a-z0-9]+)*)"
+                    r"(?::([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?(?:@(sha256:[0-9a-f]{64}))?(?![\w.$@:{/-])")
+PINS_HEADER_RE = re.compile(r"# theOrg image pins: commit=[0-9a-f]{40} time=\S+ count=(\d+)(?: problems=\d+)?")
+SCAN_FILES = ("*.yml", "*.yaml", "*.sh", "*.conf", "*.env*")
+SCAN_SKIP = {"tests", "lab", "docs", ".git"}
 
 # All owners' container versions; checked against Gitea 1.27.3 (keep_pins.py, asyla #2224). ref_type 0 is
 # a version, 1 a file. Each + keeps sqlite off the weak name and ref_type indexes.
@@ -83,6 +100,10 @@ class PruneError(Exception):
 
 def info(text):
     print(f"[INFO] {text}", flush=True)
+
+
+def warn(text):
+    print(f"[WARN] {text}", file=sys.stderr, flush=True)
 
 
 def error(text):
@@ -134,27 +155,102 @@ def read_registry():
     return tags, pieces, refs
 
 
-def doomed_tags(tags):
-    """The tags to delete, oldest build first."""
+def read_pin_list(path):
+    """{(owner, image, tag, digest): [where]} of the theOrg pin list. Raises PruneError if missing or damaged."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PruneError(f"pin list {path}: {getattr(exc, 'strerror', None) or 'not text'}; nothing pruned") from None
+    header = PINS_HEADER_RE.fullmatch(lines[0])
+    if not header or lines[-1] != "" or len(lines) - 2 != int(header.group(1)):
+        raise PruneError(f"pin list {path} is damaged (header, count or end); nothing pruned")
+    out = collections.defaultdict(list)
+    for number, line in enumerate(lines[1:-1], 2):
+        ref, _, files = line.partition("\t")
+        found = PIN_RE.fullmatch(ref)
+        if not found or not files or found.group(1) != "theorg" or not found.group(3):
+            raise PruneError(f"pin list {path} is damaged at line {number}; nothing pruned")
+        owner, image, tag, digest = found.groups()
+        out[owner, image, tag.lower(), digest].append(f"{path} ({files})")
+    return out
+
+
+def scan_pins(folder):
+    """{(owner, image, tag, digest): [file]} of every literal pin in the repo files under folder."""
+    if not os.path.isdir(folder):
+        raise PruneError(f"no folder {folder} to scan for pins; nothing pruned")
+    out = collections.defaultdict(list)
+    for top, dirs, files in os.walk(folder):
+        dirs[:] = sorted(name for name in dirs if name not in SCAN_SKIP)
+        for name in sorted(files):
+            if not any(fnmatch.fnmatch(name, pattern) for pattern in SCAN_FILES):
+                continue
+            where = os.path.join(top, name)
+            try:
+                with open(where, encoding="utf-8", errors="replace") as handle:
+                    text = handle.read()
+            except OSError as exc:
+                raise PruneError(f"{where}: {exc.strerror}; not scanned for pins, so nothing pruned") from None
+            for found in PIN_RE.finditer(text):
+                owner, image, tag, digest = found.groups()
+                if tag or digest:
+                    key = (owner, image, tag.lower() if tag else None, digest)
+                    if where not in out[key]:
+                        out[key].append(where)
+    return out
+
+
+def read_pins(path, folder):
+    pins = read_pin_list(path)
+    for key, where in scan_pins(folder).items():
+        pins[key] += where
+    return pins
+
+
+def pinned_builds(pins, tags, pieces):
+    """{(owner, image, digest)} that the pins hold: a tag gives its digest, a digest itself. A pin that the
+    registry no longer has changes nothing; it gets one [WARN] with its files."""
+    by_tag = {(tag.owner, tag.image, tag.tag): tag.digest for tag in tags}
+    there = {(tag.owner, tag.image, tag.digest) for tag in tags} | {piece[:3] for piece in pieces}
+    out = set()
+    for (owner, image, tag, digest), where in sorted(pins.items(), key=lambda each: str(each[0])):
+        found = set()
+        if tag and (owner, image, tag) in by_tag:
+            found.add((owner, image, by_tag[owner, image, tag]))
+        if digest and (owner, image, digest) in there:
+            found.add((owner, image, digest))
+        if not found:
+            ref = f"{owner}/{image}" + (f":{tag}" if tag else "") + (f"@{digest}" if digest else "")
+            warn(f"pin {ref} is not in the registry, so it keeps nothing (in {', '.join(where)})")
+        out |= found
+    return out
+
+
+def doomed_tags(tags, pinned=frozenset()):
+    """The tags to delete, oldest build first. pinned: {(owner, image, digest)} that stay whatever their age."""
     images = collections.defaultdict(lambda: collections.defaultdict(list))
     for tag in tags:
         images[tag.owner, tag.image][tag.digest].append(tag)
     out = []
-    for builds in images.values():
+    for (owner, image), builds in images.items():
         age = {digest: min(tag.created for tag in held) for digest, held in builds.items()}
         newest = sorted(builds, key=lambda digest: (age[digest], digest), reverse=True)
         kept = set(newest[:KEEP_BUILDS]) | {tag.digest for held in builds.values() for tag in held if tag.tag == "latest"}
+        kept |= {digest for digest in builds if (owner, image, digest) in pinned}
         out += [(age[digest], digest, tag) for digest in builds if digest not in kept for tag in builds[digest]]
     out.sort(key=lambda each: (each[0], each[2].owner, each[2].image, each[1], each[2].tag))
     return [tag for _, _, tag in out]
 
 
-def doomed_pieces(pieces, refs, gone, now):
-    """The untagged pieces over a day old that no remaining version references, with the versions in `gone`
-    ({(owner, image, version)}) taken as deleted. A piece can be the last reference to another: so in rounds."""
+def doomed_pieces(pieces, refs, gone, now, pinned=frozenset()):
+    """The untagged pieces over a day old that no remaining version references and no host pins, with the
+    versions in `gone` ({(owner, image, version)}) taken as deleted. A piece can be the last reference to
+    another: so in rounds."""
     gone, out = set(gone), []
     while True:
         held = {(owner, image, digest) for owner, image, version, digest in refs if (owner, image, version) not in gone}
+        held |= set(pinned)
         new = [piece for piece in pieces if piece[:3] not in gone and piece[:3] not in held
                and now - piece.created > PIECE_AGE_S]
         if not new:
@@ -313,12 +409,19 @@ class Gitea:
         return False
 
 
-def cmd_plan():
+def kept_pins(pins, tags, pieces):
+    pinned = pinned_builds(pins, tags, pieces)
+    info(f"Pins: {len(pins)} references (pin list and scan), {len(pinned)} builds in the registry; those stay")
+    return pinned
+
+
+def cmd_plan(pins):
     tags, pieces, refs = read_registry()
-    doomed = doomed_tags(tags)
+    pinned = kept_pins(pins, tags, pieces)
+    doomed = doomed_tags(tags, pinned)
     for tag in doomed:
         print(f"[PLAN] delete {tag.owner}/{tag.image}:{tag.tag} (build {short(tag.digest)})", flush=True)
-    later = doomed_pieces(pieces, refs, {tag[:3] for tag in doomed}, time.time())
+    later = doomed_pieces(pieces, refs, {tag[:3] for tag in doomed}, time.time(), pinned)
     for piece in later:
         print(f"[PLAN] delete {piece.owner}/{piece.image}@{piece.version} (untagged, unreferenced, "
               f"made {day(piece.created)})", flush=True)
@@ -328,10 +431,12 @@ def cmd_plan():
     return 0
 
 
-def prune(gitea, seconds):
+def prune(gitea, seconds, pins):
     """Delete the doomed tags, then the pieces that are left unreferenced, until the budget is used."""
     start = time.monotonic()
-    doomed = doomed_tags(read_registry()[0])
+    tags, pieces, _ = read_registry()
+    pinned = kept_pins(pins, tags, pieces)
+    doomed = doomed_tags(tags, pinned)
     for number, tag in enumerate(doomed):
         if time.monotonic() - start >= seconds:
             info(f"Time budget ({seconds:g} s) used: {number} tags deleted; {len(doomed) - number} tags and the "
@@ -340,7 +445,7 @@ def prune(gitea, seconds):
         gitea.delete_tag(tag)
         info(f"Deleted {tag.owner}/{tag.image}:{tag.tag} (build {short(tag.digest)})")
     _, pieces, refs = read_registry()       # what the deletions left
-    later = doomed_pieces(pieces, refs, (), time.time())
+    later = doomed_pieces(pieces, refs, (), time.time(), pinned)
     for number, piece in enumerate(later):
         if time.monotonic() - start >= seconds:
             info(f"Time budget ({seconds:g} s) used: {len(doomed)} tags and {number} untagged pieces deleted; "
@@ -352,7 +457,7 @@ def prune(gitea, seconds):
     return 0
 
 
-def cmd_apply():
+def cmd_apply(pins):
     seconds = budget()
     only_run()
     left = old_tokens()
@@ -364,7 +469,7 @@ def cmd_apply():
     code, clean = 1, None
     try:
         try:
-            code = prune(gitea, seconds)
+            code = prune(gitea, seconds, pins)
         except PruneError as exc:
             error(str(exc))
         finally:
@@ -378,9 +483,12 @@ def cmd_apply():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("command", choices=("plan", "apply"))
+    parser.add_argument("--pins", required=True, help="the theOrg pin list (gitea.sh's GITEA_PINS_FILE)")
+    parser.add_argument("--scan", required=True, help="the folder whose repo files are scanned for pins")
     args = parser.parse_args(argv)
     try:
-        return cmd_plan() if args.command == "plan" else cmd_apply()
+        pins = read_pins(args.pins, args.scan)
+        return cmd_plan(pins) if args.command == "plan" else cmd_apply(pins)
     except PruneError as exc:
         error(str(exc))
         return 1

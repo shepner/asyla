@@ -1,7 +1,7 @@
 #!/bin/bash
 # Offline test: the last block of every host's update_scripts.sh (asyla #2224), which writes the list
-# of pinned theOrg images from the clone and runs `gitea.sh keep-pins` on Gitea's host, then, only when
-# that succeeded, `gitea.sh prune-images` (asyla #2393).
+# of pinned theOrg images from the clone and runs `gitea.sh keep-pins` on Gitea's host, then, also when
+# that failed, `gitea.sh prune-images` (asyla #2393, #2395), and only then tells keep-pins' error.
 #
 # The block (between its "# >>> gitea keep-pins" and "# <<< gitea keep-pins" lines) runs alone under
 # the script's own `set -euo pipefail`, after the script's own credential block, with sudo, timeout,
@@ -120,6 +120,7 @@ run() {
 
 ended='[ "$RC" -eq 0 ] && [ "$(tail -1 <<<"$OUT")" = "end of the updater" ]'
 no_keeper='! grep -qE "^(sudo|gitea.sh)" "$CALLS"'
+only_pruner='[ "$(grep "^gitea.sh" "$CALLS")" = "gitea.sh prune-images as=docker cwd=/ stdin=0" ]'
 old_list='[ "$(cat "$PINS")" = "# the last run'"'"'s list" ]'
 
 # 2. The list is written and the keeper runs.
@@ -143,23 +144,27 @@ check "list ok: the credential is in no output and no command" '! grep -q "examp
 
 # 3. The list fails (exit 1, also when it printed something), or is empty (exit 0, or python's own
 #    exit 2): the updater fails with one [ERROR] line, its last, so that host-maintenance reports it.
-#    The last list stays, no keeper.
+#    The last list stays, no keeper; the pruner still runs, as it keeps the pins itself (asyla #2395).
 failed='[ "$RC" -eq 1 ] && [ "$(grep -c "^\[ERROR\]" <<<"$OUT")" -eq 1 ] && tail -1 <<<"$OUT" | grep -q "^\[ERROR\]" && ! grep -q "^\[WARN\]" <<<"$OUT"'
 for mode in fail partial empty noscript; do
   run d04 LIST=$mode
   check "list $mode: one error, exit 1" "$failed"' && grep -q "^\[ERROR\] keep_pins.py list failed" <<<"$OUT"'
-  check "list $mode: the last list stays and the keeper does not run" "$old_list && $no_keeper"
+  check "list $mode: the last list stays, the keeper does not run, the pruner does" "$old_list && $only_pruner"
 done
 run d04 INSTALL_RC=1
-check "the list cannot be installed: one error, exit 1, no keeper" \
-  "$failed && $old_list && $no_keeper"' && grep -q "^\[ERROR\] Could not install " <<<"$OUT"'
+check "the list cannot be installed: one error, exit 1, no keeper, the pruner runs" \
+  "$failed && $old_list && $only_pruner"' && grep -q "^\[ERROR\] Could not install " <<<"$OUT"'
 
-# 4. The keeper fails (an uncovered pin, the time limit, sudo): the same.
+# 4. The keeper fails (an uncovered pin, the time limit, sudo): the same, after the pruner ran.
 for rc in 1 2 124 137; do
   run d04 KEEP_RC=$rc
-  check "keeper exits $rc: one error, exit 1, no pruning" \
-    "$failed"' && grep -qF "[ERROR] gitea.sh keep-pins failed (exit $rc)" <<<"$OUT" && ! grep -q "incomplete" <<<"$OUT" && ! grep -q "^gitea.sh prune-images" "$CALLS"'
+  check "keeper exits $rc: the pruner runs, then one error, exit 1" \
+    "$failed"' && grep -qF "[ERROR] gitea.sh keep-pins failed (exit $rc)" <<<"$OUT" && ! grep -q "incomplete" <<<"$OUT" && grep -q "^gitea.sh prune-images" "$CALLS"'
 done
+run d04 KEEP_RC=1 PRUNE_RC=1
+check "keeper and pruner exit 1: two errors, the keeper's last, exit 1" \
+  '[ "$RC" -eq 1 ] && [ "$(grep -c "^\[ERROR\]" <<<"$OUT")" -eq 2 ] && grep -qF "[ERROR] gitea.sh prune-images failed (exit 1)" <<<"$OUT" &&
+   tail -1 <<<"$OUT" | grep -qF "[ERROR] gitea.sh keep-pins failed (exit 1)"'
 
 # 4c. The pruner fails (the time limit, the API): one error, its last line, exit 1. Its exit 3 (no Gitea
 #     here, or another host serves the name) is a warning only.
@@ -179,7 +184,7 @@ check "keeper exits 3: one warning, exit 0" \
 
 # 4b. The list is incomplete (exit 2, with the pins it found): it is installed and the keeper runs, but
 #     the updater fails with one [ERROR] line, its last, that says so, whatever the keeper's exit code.
-installed='grep -q "example:deploy-1" "$PINS" && [ "$(sed "s/ .*//" "$CALLS" | tr "\n" " ")" = "keep_pins.py install sudo gitea.sh " ]'
+installed='grep -q "example:deploy-1" "$PINS" && [ "$(sed "s/ .*//" "$CALLS" | tr "\n" " ")" = "keep_pins.py install sudo gitea.sh sudo gitea.sh " ]'
 run d04 LIST=incomplete
 check "list incomplete: installed, the keeper runs, then one error, exit 1" \
   "$failed && $installed"' && grep -q "^\[ERROR\] The pin list is incomplete: " <<<"$OUT"'
@@ -194,8 +199,8 @@ check "list incomplete, keeper exits 3: its warning, then one error, exit 1" \
   "$installed"' && [ "$RC" -eq 1 ] && grep -q "^\[WARN\] gitea.sh keep-pins did not run" <<<"$OUT" &&
    [ "$(grep -c "^\[ERROR\]" <<<"$OUT")" -eq 1 ] && tail -1 <<<"$OUT" | grep -q "^\[ERROR\] The pin list is incomplete: "'
 run d04 LIST=incomplete INSTALL_RC=1
-check "list incomplete and not installed: one error, exit 1, no keeper" \
-  "$failed && $old_list && $no_keeper"' && grep -q "^\[ERROR\] Could not install " <<<"$OUT"'
+check "list incomplete and not installed: one error, exit 1, no keeper, the pruner runs" \
+  "$failed && $old_list && $only_pruner"' && grep -q "^\[ERROR\] Could not install " <<<"$OUT"'
 
 # 5. A host whose own tree has no keeper does nothing, also as d04's replica (its clone has d04's).
 for h in d06 test01; do

@@ -142,6 +142,10 @@ class Case(unittest.TestCase):
         stub.chmod(0o755)
         with self.db() as db:
             db.executescript(SCHEMA)
+        self.pins = self.dir / "theorg-pins.txt"     # no pins, and no repo files, unless a case adds some
+        self.pin_list()
+        self.repo = self.dir / "repo"
+        self.repo.mkdir()
         self.requests = []
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
         self.server.daemon_threads = True
@@ -195,6 +199,17 @@ class Case(unittest.TestCase):
                 "select v.lower_version from package_version v join package p on p.id = v.package_id "
                 'join "user" u on u.id = p.owner_id where u.lower_name = ? and p.lower_name = ?', (owner, image)))
 
+    def pin_list(self, *refs, problems=""):
+        """The theOrg pin list as keep_pins.py list writes it: a header, then one 'ref<TAB>files' line each."""
+        header = f"# theOrg image pins: commit={'0' * 40} time=2026-01-01T00:00:00Z count={len(refs)}{problems}\n"
+        self.pins.write_text(header + "".join(f"{ref}\td06/apps/example/compose.yml\n" for ref in refs))
+
+    def repo_file(self, name, text):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
     def tokens(self):
         with self.db() as db:
             return [row[0] for row in db.execute("select name from access_token")]
@@ -205,8 +220,8 @@ class Case(unittest.TestCase):
     def run_script(self, command, budget="40"):
         env = {"PATH": f"{self.dir / 'bin'}:/usr/bin:/bin", "PRUNE_BUDGET_S": budget,
                "GITEA_LOCAL_URL": f"http://127.0.0.1:{self.server.server_port}", "http_proxy": "http://127.0.0.1:9"}
-        done = subprocess.run([sys.executable, str(SCRIPT), command], stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, env=env, timeout=LIMIT_S)
+        done = subprocess.run([sys.executable, str(SCRIPT), command, "--pins", str(self.pins), "--scan", str(self.repo)],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=LIMIT_S)
         log = self.dir / "values.log"
         seen = done.stdout + done.stderr + ((self.dir / "argv.log").read_text() if (self.dir / "argv.log").exists() else "")
         for value in (log.read_text().split() if log.exists() else []):
@@ -339,6 +354,88 @@ class Pieces(Case):
         self.assertEqual(self.names("asyla", "tools/builder"), ["b1", "b2", "b3"])
 
 
+class Pins(Case):
+    """asyla #2395: a build that a host pins stays, from the theOrg pin list and from the repo files."""
+
+    def test_a_pin_older_than_the_newest_three_stays_by_tag_and_by_digest(self):
+        digests = self.builds("theorg", "app", 6)
+        self.pin_list("gitea.asyla.org/theorg/app:b1")
+        self.repo_file("d06/apps/app/compose.yml", f"    image: gitea.asyla.org/theorg/app@{digests[1]}\n")
+        _, out, err = self.apply()
+        self.assertEqual(self.names("theorg", "app"), ["b1", "b2", "b4", "b5", "b6"])
+        self.assertEqual(self.deletes(), ["/v2/theorg/app/manifests/b3"])
+        self.assertNotIn("[WARN]", err)
+        self.assertIn("2 builds in the registry; those stay", out)
+
+    def test_a_list_pin_that_only_a_variable_names_stays(self):
+        self.builds("theorg", "comms", 5)
+        self.version("theorg", "comms", "deploy-abc", "comms-deployed", 30)
+        self.pin_list("gitea.asyla.org/theorg/comms:deploy-abc")     # keep_pins.py list resolved COMMS_TAG
+        self.repo_file("d06/apps/comms/compose.yml", "    image: gitea.asyla.org/theorg/comms:${COMMS_TAG}\n")
+        _, _, err = self.apply()
+        self.assertEqual(self.names("theorg", "comms"), ["b3", "b4", "b5", "deploy-abc"])
+        self.assertNotIn("[WARN]", err, "a half-resolved reference is no pin")
+
+    def test_a_personal_pin_found_only_by_the_scan_stays(self):
+        digests = self.builds("personal", "site", 6)
+        self.repo_file("d03/apps/site/compose.yml",
+                       f"services:\n  site:\n    image: gitea.asyla.org/personal/site:{'7' * 40}@{digests[0]}\n")
+        self.repo_file("d03/apps/site/site.env.example", "SITE_IMAGE=${SITE_IMAGE:-gitea.asyla.org/personal/site:b2}\n")
+        for skipped in ("tests/test_site.sh", "d03/apps/site/lab/compose.yml", "docs/site.yml", "d03/apps/site/notes.txt"):
+            self.repo_file(skipped, "gitea.asyla.org/personal/site:b3\n")
+        _, _, err = self.apply()
+        self.assertEqual(self.names("personal", "site"), ["b1", "b2", "b4", "b5", "b6"])
+        self.assertNotIn("[WARN]", err, "b1's digest is there, so its pin holds without its tag")
+
+    def test_a_missing_or_damaged_pin_list_prunes_nothing(self):
+        self.builds("theorg", "app", 5)
+        self.builds("personal", "site", 5)
+        for damage in ("missing", "count", "cut off"):
+            if damage == "missing":
+                self.pins.unlink()
+            elif damage == "count":
+                self.pins.write_text(f"# theOrg image pins: commit={'0' * 40} time=2026-01-01T00:00:00Z count=2\n"
+                                     "gitea.asyla.org/theorg/app:b1\td06/apps/app/compose.yml\n")
+            else:
+                self.pins.write_text(f"# theOrg image pins: commit={'0' * 40} time=2026-01-01T00:00:00Z count=1\n"
+                                     "gitea.asyla.org/theorg/app:b1")
+            for command in ("plan", "apply"):
+                code, out, err = self.run_script(command)
+                self.assertEqual(code, 1, damage)
+                self.assertIn("[ERROR] pin list ", err)
+                self.assertIn("nothing pruned", err)
+                self.assertNotIn("[PLAN]", out)
+        self.assertEqual(self.requests, [])
+        self.assertFalse((self.dir / "argv.log").exists(), "not even the registry is read")
+        self.assertEqual(self.names("theorg", "app"), ["b1", "b2", "b3", "b4", "b5"])
+
+    def test_a_pin_no_longer_in_the_registry_warns_once_and_changes_nothing(self):
+        self.builds("theorg", "app", 5)
+        self.pin_list("gitea.asyla.org/theorg/app:deploy-gone")
+        first = self.repo_file("d05/apps/app/compose.yml", f"image: gitea.asyla.org/personal/site@sha256:{'e' * 64}\n")
+        second = self.repo_file("d06/apps/app/app.sh", f'IMAGE="gitea.asyla.org/personal/site@sha256:{"e" * 64}"\n')
+        _, _, err = self.apply()
+        self.assertEqual(self.names("theorg", "app"), ["b3", "b4", "b5"])
+        warnings = [line for line in err.splitlines() if line.startswith("[WARN]")]
+        self.assertEqual(len(warnings), 2, err)
+        self.assertIn("theorg/app:deploy-gone is not in the registry", warnings[1] + warnings[0])
+        site = [line for line in warnings if "personal/site@" in line]
+        self.assertEqual(len(site), 1)
+        self.assertIn(str(first), site[0])
+        self.assertIn(str(second), site[0])
+
+    def test_plan_shows_no_pinned_tag(self):
+        digests = self.builds("theorg", "app", 6)
+        self.version("theorg", "app", "v1", "theorg/app/1", 0.5)      # a second tag on pinned b1
+        self.pin_list("gitea.asyla.org/theorg/app:b1")
+        self.repo_file("d06/apps/app/compose.yml", f"image: gitea.asyla.org/theorg/app:b2@{digests[1]}\n")
+        code, out, _ = self.run_script("plan")
+        self.assertEqual(code, 0)
+        planned = [line for line in out.splitlines() if line.startswith("[PLAN]")]
+        self.assertEqual(planned, [f"[PLAN] delete theorg/app:b3 (build {digests[2][7:19]})"])
+        self.assertIn("delete 1 of 7 tags", out)
+
+
 class Token(Case):
     def test_a_failed_delete_stops_the_run_and_the_token_goes(self):
         self.builds("theorg", "app", 5)
@@ -376,7 +473,8 @@ class Switch(Case):
         script.write_text(text.replace(self.OFF, self.ON) if on else text)
         (script.parent / SCRIPT.name).write_text(SCRIPT.read_text())
         env = {"HOME": str(home), "PATH": f"{self.dir / 'bin'}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin",
-               "GITEA_LOCAL_URL": f"http://127.0.0.1:{self.server.server_port}", "http_proxy": "http://127.0.0.1:9"}
+               "GITEA_LOCAL_URL": f"http://127.0.0.1:{self.server.server_port}", "http_proxy": "http://127.0.0.1:9",
+               "GITEA_PINS_FILE": str(self.pins), "GITEA_PIN_SCAN_DIR": str(self.repo)}
         done = subprocess.run(["bash", str(script), switch], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               env=env, timeout=LIMIT_S)
         return done.returncode, done.stdout, done.stderr
@@ -404,6 +502,18 @@ class Switch(Case):
         self.assertIn("Done: 2 tags and 0 untagged pieces deleted", out)
         self.assertEqual(self.names("theorg", "app"), ["b3", "b4", "b5"])
         self.assertEqual(self.tokens(), [])
+
+    def test_it_passes_both_pin_sources(self):
+        self.builds("theorg", "app", 6)
+        self.pin_list("gitea.asyla.org/theorg/app:b1")
+        self.repo_file("d05/apps/app/compose.yml", "    image: gitea.asyla.org/theorg/app:b2\n")
+        code, out, err = self.gitea_sh("prune-images", on=True)
+        self.assertEqual((code, err), (0, ""), out + err)
+        self.assertEqual(self.names("theorg", "app"), ["b1", "b2", "b4", "b5", "b6"])
+        self.pins.unlink()
+        code, out, err = self.gitea_sh("prune-images-plan")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("[ERROR] pin list ", err)
 
 
 if __name__ == "__main__":
