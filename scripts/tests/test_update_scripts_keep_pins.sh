@@ -5,7 +5,7 @@
 #
 # The block (between its "# >>> gitea keep-pins" and "# <<< gitea keep-pins" lines) runs alone under
 # the script's own `set -euo pipefail`, after the script's own credential block, with sudo, timeout,
-# install, keep_pins.py and gitea.sh replaced by stand-ins that write down how they were called. No
+# install, keep_pins.py, prune_images.py and gitea.sh replaced by stand-ins that write down how they were called. No
 # host, no network, no git. Run: bash scripts/tests/test_update_scripts_keep_pins.sh
 set -uo pipefail
 
@@ -33,10 +33,10 @@ for f in $(cd "$REPO" && grep -l '^# >>> credential' */update_scripts.sh); do
   fi
 done
 check "that is 10 updaters (d01-d07, ns01, ns02, test01)" '[ "$hosts" -eq 10 ]'
-check "the next run keeps the pin list on the host (.gitignore)" \
-  'git -C "$REPO" check-ignore -q --no-index d04/apps/gitea/theorg-pins.txt'
-check "the .gitignore line covers the pin list only" \
-  '[ "$(git -C "$REPO" check-ignore --no-index d04/apps/gitea/{gitea.sh,keep_pins.py,prune_images.py,README.md,theorg-pins.txt})" = d04/apps/gitea/theorg-pins.txt ]'
+check "the next run keeps both pin lists on the host (.gitignore)" \
+  'git -C "$REPO" check-ignore -q --no-index d04/apps/gitea/theorg-pins.txt && git -C "$REPO" check-ignore -q --no-index d04/apps/gitea/repo-pins.txt'
+check "the .gitignore lines cover the pin lists only" \
+  '[ "$(git -C "$REPO" check-ignore --no-index d04/apps/gitea/{gitea.sh,keep_pins.py,prune_images.py,README.md,theorg-pins.txt,repo-pins.txt} | tr "\n" " ")" = "d04/apps/gitea/theorg-pins.txt d04/apps/gitea/repo-pins.txt " ]'
 
 # The stand-ins.
 mkdir "$TMP/bin"
@@ -57,7 +57,7 @@ EOF
 cat > "$TMP/bin/install" <<'EOF'
 #!/bin/bash
 echo "install $*" >> "$CALLS"
-[ "${INSTALL_RC:-0}" -eq 0 ] || exit "$INSTALL_RC"
+case "${@: -1}" in *"${INSTALL_FAIL:-none}") exit 1 ;; esac
 cp "${@: -2:1}" "${@: -1}"
 EOF
 cat > "$TMP/gitea.sh" <<'EOF'
@@ -86,6 +86,20 @@ if mode != "ok" and mode != "empty":
     print("d06/apps/example/compose.yml:3: unresolved", file=sys.stderr)
     sys.exit(2 if mode == "incomplete" else 1)
 EOF
+cat > "$TMP/prune_images.py" <<'EOF'
+import os, sys
+with open(os.environ["CALLS"], "a") as f:
+    f.write("prune_images.py " + " ".join(sys.argv[1:]) + "\n")
+with open(os.environ["CALLS"] + ".scan-env", "w") as f:
+    f.write("".join(f"{k}={v}\n" for k, v in os.environ.items()))
+mode = os.environ.get("SCAN", "ok")
+if mode in ("ok", "fail"):
+    print("# repo image pins: commit=0123 time=2026-12-20T00:00:00Z count=1")
+    print("gitea.asyla.org/personal/site:b1\td03/apps/site/compose.yml")
+if mode != "ok":
+    print("scan: no image is pinned", file=sys.stderr)
+    sys.exit(1)
+EOF
 chmod 755 "$TMP"/bin/* "$TMP/gitea.sh"
 
 # run HOST [VAR=value ...]: the block as HOST runs it; the previous run's list is on the host. RC, OUT,
@@ -97,11 +111,12 @@ run() {
   local d="$TMP/run$n"
   export CALLS="$d/calls"
   PINS="$d/home/scripts/d04/apps/gitea/theorg-pins.txt"
+  REPO_PINS="$d/home/scripts/d04/apps/gitea/repo-pins.txt"
   mkdir -p "$d/tmp/repo/d04/apps/gitea" "$d/tmp/repo/$host/apps" "$d/home/scripts/d04/apps/gitea"
-  cp "$TMP/keep_pins.py" "$d/tmp/repo/d04/apps/gitea/"
-  : > "$d/tmp/repo/d04/apps/gitea/prune_images.py"
+  cp "$TMP/keep_pins.py" "$TMP/prune_images.py" "$d/tmp/repo/d04/apps/gitea/"
   cp "$TMP/gitea.sh" "$d/home/scripts/d04/apps/gitea/"
   echo "# the last run's list" > "$PINS"
+  echo "# the last run's repo list" > "$REPO_PINS"
   : > "$CALLS"
   {
     echo 'set -euo pipefail'
@@ -122,6 +137,8 @@ ended='[ "$RC" -eq 0 ] && [ "$(tail -1 <<<"$OUT")" = "end of the updater" ]'
 no_keeper='! grep -qE "^(sudo|gitea.sh)" "$CALLS"'
 only_pruner='[ "$(grep "^gitea.sh" "$CALLS")" = "gitea.sh prune-images as=docker cwd=/ stdin=0" ]'
 old_list='[ "$(cat "$PINS")" = "# the last run'"'"'s list" ]'
+old_repo_list='[ "$(cat "$REPO_PINS")" = "# the last run'"'"'s repo list" ]'
+order="keep_pins.py install sudo gitea.sh prune_images.py install sudo gitea.sh "
 
 # 2. The list is written and the keeper runs.
 run d04
@@ -132,14 +149,19 @@ check "list ok: the list is installed for docker, mode 644" \
   'grep -qx "install -o docker -m 644 $TMP/run$n/tmp/theorg-pins.txt $PINS" "$CALLS" && grep -q "example:deploy-1" "$PINS"'
 check "list ok: gitea.sh keep-pins, then prune-images, run once each, as docker, from /, with nothing on stdin" \
   '[ "$(grep "^gitea.sh" "$CALLS")" = "$(printf "gitea.sh %s as=docker cwd=/ stdin=0\n" keep-pins prune-images)" ]'
-check "list ok: the order is list, install, keeper, pruner" \
-  '[ "$(sed "s/ .*//" "$CALLS" | tr "\n" " ")" = "keep_pins.py install sudo gitea.sh sudo gitea.sh " ]'
-check "list ok: the list gets 60 s (+10), keep-pins 230 s (+30), prune-images 120 s (+10): 460 s, under 480 s" \
-  '[ "$(cat "$CALLS.timeouts")" = "$(printf "%s\n" "-k 10 60 $TMP/run$n/tmp/repo" "-k 30 230 keep-pins" "-k 10 120 prune-images")" ]'
+check "list ok: the order is list, install, keeper, scan, install, pruner" \
+  '[ "$(sed "s/ .*//" "$CALLS" | tr "\n" " ")" = "$order" ]'
+check "list ok: the list gets 45 s (+10), keep-pins 230 s (+30), the scan 15 s (+5), prune-images 120 s (+10): 465 s, under 480 s" \
+  '[ "$(cat "$CALLS.timeouts")" = "$(printf "%s\n" "-k 10 45 $TMP/run$n/tmp/repo" "-k 30 230 keep-pins" "-k 5 15 $TMP/run$n/tmp/repo" "-k 10 120 prune-images")" ]'
 check "list ok: the keeper has an environment, without the git credential" \
   'grep -q "^RUN_AS=docker" "$CALLS.keeper-env" && ! grep -qE "example_value|example_user|^ASYLA_HOSTS_GIT|^GIT_CONFIG" "$CALLS.keeper-env"'
 check "list ok: keep_pins.py list does not have it either" \
   '[ -s "$CALLS.list-env" ] && ! grep -qE "example_value|example_user|^ASYLA_HOSTS_GIT|^GIT_CONFIG" "$CALLS.list-env"'
+check "list ok: nor has prune_images.py scan" \
+  '[ -s "$CALLS.scan-env" ] && ! grep -qE "example_value|example_user|^ASYLA_HOSTS_GIT|^GIT_CONFIG" "$CALLS.scan-env"'
+check "list ok: the repo pin list is written from the whole clone and installed for docker, mode 644" \
+  'grep -qx "prune_images.py scan --repo $TMP/run$n/tmp/repo" "$CALLS" &&
+   grep -qx "install -o docker -m 644 $TMP/run$n/tmp/repo-pins.txt $REPO_PINS" "$CALLS" && grep -q "personal/site:b1" "$REPO_PINS"'
 check "list ok: the credential is in no output and no command" '! grep -q "example_value" "$CALLS" && ! grep -q "example_value" <<<"$OUT"'
 
 # 3. The list fails (exit 1, also when it printed something), or is empty (exit 0, or python's own
@@ -151,9 +173,26 @@ for mode in fail partial empty noscript; do
   check "list $mode: one error, exit 1" "$failed"' && grep -q "^\[ERROR\] keep_pins.py list failed" <<<"$OUT"'
   check "list $mode: the last list stays, the keeper does not run, the pruner does" "$old_list && $only_pruner"
 done
-run d04 INSTALL_RC=1
+run d04 INSTALL_FAIL=theorg-pins.txt
 check "the list cannot be installed: one error, exit 1, no keeper, the pruner runs" \
   "$failed && $old_list && $only_pruner"' && grep -q "^\[ERROR\] Could not install " <<<"$OUT"'
+
+# 3a. asyla #2395: the repo pin list (prune_images.py scan) fails, is empty, or cannot be installed: the
+#     last repo list stays and nothing is pruned; one [ERROR] line, the last, exit 1. The keeper ran.
+for mode in fail empty; do
+  run d04 SCAN=$mode
+  check "scan $mode: one error, exit 1, the last repo list stays, no pruner" \
+    "$failed && $old_repo_list"' && grep -q "^\[ERROR\] prune_images.py scan failed" <<<"$OUT" &&
+     [ "$(grep "^gitea.sh" "$CALLS")" = "gitea.sh keep-pins as=docker cwd=/ stdin=0" ]'
+done
+run d04 INSTALL_FAIL=repo-pins.txt
+check "the repo list cannot be installed: one error, exit 1, the last repo list stays, no pruner" \
+  "$failed && $old_repo_list"' && grep -q "^\[ERROR\] Could not install .*repo-pins.txt" <<<"$OUT" &&
+   [ "$(grep "^gitea.sh" "$CALLS")" = "gitea.sh keep-pins as=docker cwd=/ stdin=0" ]'
+run d04 SCAN=fail KEEP_RC=1
+check "scan and keeper fail: two errors, the keeper's last, exit 1" \
+  '[ "$RC" -eq 1 ] && [ "$(grep -c "^\[ERROR\]" <<<"$OUT")" -eq 2 ] && grep -q "^\[ERROR\] prune_images.py scan failed" <<<"$OUT" &&
+   tail -1 <<<"$OUT" | grep -qF "[ERROR] gitea.sh keep-pins failed (exit 1)"'
 
 # 4. The keeper fails (an uncovered pin, the time limit, sudo): the same, after the pruner ran.
 for rc in 1 2 124 137; do
@@ -184,7 +223,7 @@ check "keeper exits 3: one warning, exit 0" \
 
 # 4b. The list is incomplete (exit 2, with the pins it found): it is installed and the keeper runs, but
 #     the updater fails with one [ERROR] line, its last, that says so, whatever the keeper's exit code.
-installed='grep -q "example:deploy-1" "$PINS" && [ "$(sed "s/ .*//" "$CALLS" | tr "\n" " ")" = "keep_pins.py install sudo gitea.sh sudo gitea.sh " ]'
+installed='grep -q "example:deploy-1" "$PINS" && [ "$(sed "s/ .*//" "$CALLS" | tr "\n" " ")" = "$order" ]'
 run d04 LIST=incomplete
 check "list incomplete: installed, the keeper runs, then one error, exit 1" \
   "$failed && $installed"' && grep -q "^\[ERROR\] The pin list is incomplete: " <<<"$OUT"'
@@ -198,7 +237,7 @@ run d04 LIST=incomplete KEEP_RC=3
 check "list incomplete, keeper exits 3: its warning, then one error, exit 1" \
   "$installed"' && [ "$RC" -eq 1 ] && grep -q "^\[WARN\] gitea.sh keep-pins did not run" <<<"$OUT" &&
    [ "$(grep -c "^\[ERROR\]" <<<"$OUT")" -eq 1 ] && tail -1 <<<"$OUT" | grep -q "^\[ERROR\] The pin list is incomplete: "'
-run d04 LIST=incomplete INSTALL_RC=1
+run d04 LIST=incomplete INSTALL_FAIL=theorg-pins.txt
 check "list incomplete and not installed: one error, exit 1, no keeper, the pruner runs" \
   "$failed && $old_list && $only_pruner"' && grep -q "^\[ERROR\] Could not install " <<<"$OUT"'
 
