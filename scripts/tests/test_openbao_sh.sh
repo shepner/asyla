@@ -5,7 +5,7 @@
 # prints only the certificate; each node's config names the other two in retry_join and not itself;
 # node_ids are unique; the seal key and TLS key are outside /mnt/docker; the ports bind the host's
 # address only; the container runs as 62100; nodes.conf agrees with each host.toml; verify; the
-# cutover window's steps; restart, down, cutover-revoke and reset-failed-migrate (refused on the
+# cutover window's steps (seal-restart and seal-confirm read no key); restart, down, cutover-revoke and reset-failed-migrate (refused on the
 # node that holds the live vault).
 # Runs from a temp copy of the tree with stub hostname, sudo, docker and curl first on PATH and the
 # real openssl (tls-init). No root, no Docker; nothing here reaches a host.
@@ -431,6 +431,89 @@ expect_denied "up-shamir after seal-migrate refuses" "seal migration is done"
 run d05 "$E5" "$R5" up
 [ "$rc" -eq 0 ] && grep -qx "OPENBAO_ADDR=10.0.0.64 docker compose -f /.*/scripts/docker/openbao/compose.yml up -d" "$STUB_LOG" \
   && ok "up after seal-migrate starts the node again" || bad "up after seal-migrate" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+
+# --- seal-restart and seal-confirm: seal-migrate's halves without the key (d06) ----------------------
+# Every run has the key on stdin: neither switch may read it (checked at the end of this block).
+: > "$STUB_STDIN"
+runx test01 "$T/t1e" "$T/t1r" "$T/key.in" seal-restart
+expect_denied "seal-restart on a host that is no node refuses" "not an OpenBao node"
+runx d04 "$E4" "$R4" "$T/key.in" seal-restart
+expect_denied "seal-restart without the flag refuses" "not cut over"
+runx d06 "$E6" "$R6" "$T/key.in" seal-restart
+expect_denied "seal-restart on a node migrate-in did not fill refuses" "migrate-done"
+touch "$R6/migrate-done"
+runx d06 "$E6" "$R6" "$T/key.in" seal-restart
+expect_denied "seal-restart with an empty raft folder refuses" "data/ is empty"
+runx d05 "$E5" "$R5" "$T/key.in" seal-restart
+expect_denied "seal-restart where seal-migrate-done exists refuses" "seal migration is done"
+runx d06 "$E6" "$R6" "$T/key.in" seal-restart extra
+[ "$rc" -eq 1 ] && grep -q usage "$T/out" && ok "seal-restart with an argument: usage, exit 1" || bad "seal-restart with an argument" "rc=$rc"
+touch "$R6/data/vault.db"
+runx d06 "$E6" "$R6" $N config; cp "$T/out" "$T/d06-normal.hcl"
+runx d06 "$E6" "$R6" $N up-shamir
+printf '%s\n' "$S_SHAMIR_SEALED" "$S_SHAMIR_SEALED" "$S_PENDING" > "$SEQ"
+runx d06 "$E6" "$R6" "$T/key.in" seal-restart
+if [ "$rc" -eq 0 ] && grep -qx 'seal-restart: ok: type static, sealed true, migration true, recovery_seal true; next: the migrate unseal, then seal-confirm' "$T/out" \
+   && grep -qx "OPENBAO_ADDR=10.0.0.65 docker compose -f /.*/scripts/docker/openbao/compose.yml up -d --force-recreate" "$STUB_LOG" \
+   && grep -q '^seal "static" {$' "$R6/config/openbao.hcl" && cmp -s "$R6/config/openbao.hcl" "$T/d06-normal.hcl" \
+   && ! grep -q 'sys/unseal' "$STUB_LOG" && [ ! -e "$R6/seal-migrate-done" ]; then
+  ok "seal-restart: the normal config (seal \"static\") rendered, the container recreated, a pending migration reported; no unseal, no marker"
+else bad "seal-restart" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
+printf '%s\n' "$S_PENDING" > "$SEQ"
+runx d06 "$E6" "$R6" "$T/key.in" seal-restart
+[ "$rc" -eq 0 ] && grep -q '^seal-restart: already restarted: type static, sealed true, migration true' "$T/out" && ! grep -q 'docker compose' "$STUB_LOG" \
+  && ok "seal-restart again (migration pending): already restarted, exit 0, nothing restarted" || bad "seal-restart again" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+printf '%s\n' "$S_SHAMIR_SEALED" > "$SEQ"
+runx d06 "$E6" "$R6" "$T/key.in" seal-restart
+[ "$rc" -eq 1 ] && grep -q '^seal-restart: FAIL: .*(type shamir, sealed true, migration false, recovery_seal false)$' "$T/out" && [ ! -e "$R6/seal-migrate-done" ] \
+  && ok "seal-restart: no pending migration after the restart is a FAIL, exit 1" || bad "seal-restart FAIL" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+printf '%s\n' "$S_DONE" > "$SEQ"
+runx d06 "$E6" "$R6" "$T/key.in" seal-restart
+expect_denied "seal-restart on a node already unsealed on the static seal refuses (nothing restarted)" "run seal-confirm"
+
+runx test01 "$T/t1e" "$T/t1r" "$T/key.in" seal-confirm
+expect_denied "seal-confirm on a host that is no node refuses" "not an OpenBao node"
+runx d04 "$E4" "$R4" "$T/key.in" seal-confirm
+expect_denied "seal-confirm without the flag refuses" "not cut over"
+mv "$R6/migrate-done" "$R6/migrate-done.away"
+runx d06 "$E6" "$R6" "$T/key.in" seal-confirm
+expect_denied "seal-confirm on a node migrate-in did not fill refuses" "migrate-done"
+mv "$R6/migrate-done.away" "$R6/migrate-done"
+for st in PENDING SHAMIR_OPEN DOWN; do
+  case $st in
+    PENDING)     printf '%s\n' "$S_PENDING" > "$SEQ"; want='observed type static, sealed true, migration true, recovery_seal true$' ;;
+    SHAMIR_OPEN) printf '%s\n' "$S_SHAMIR_OPEN" > "$SEQ"; want='observed type shamir, sealed false, migration false, recovery_seal false$' ;;
+    DOWN)        : > "$SEQ"; want='observed no sys/seal-status answer$' ;;
+  esac
+  runx d06 "$E6" "$R6" "$T/key.in" seal-confirm
+  [ "$rc" -eq 1 ] && grep -q "^seal-confirm: FAIL: want type static, sealed false, migration false, recovery_seal true; $want" "$T/out" \
+    && [ ! -e "$R6/seal-migrate-done" ] && ! grep -q 'docker' "$STUB_LOG" \
+    && ok "seal-confirm on $st: FAIL with the observed state, exit 1, no marker" || bad "seal-confirm on $st" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+done
+run d06 "$E6" "$R6" up
+expect_refused "up after seal-restart, before seal-confirm, refuses" "seal migration is not done"
+# The migrate unseal still finishing: a pending read first, then the good state.
+printf '%s\n' "$S_PENDING" "$S_DONE" > "$SEQ"
+runx d06 "$E6" "$R6" "$T/key.in" seal-confirm
+[ "$rc" -eq 0 ] && grep -qx "seal-confirm: ok: type static, sealed false, migration false, recovery_seal true (the old Shamir key is now the recovery key); $R6/seal-migrate-done written: up starts this node" "$T/out" \
+  && [ -e "$R6/seal-migrate-done" ] && ! grep -q 'docker' "$STUB_LOG" \
+  && ok "seal-confirm on static, unsealed, no migration, recovery_seal: marker seal-migrate-done" || bad "seal-confirm ok" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+runx d06 "$E6" "$R6" "$T/key.in" seal-confirm
+[ "$rc" -eq 0 ] && grep -q '^seal-confirm: already confirmed' "$T/out" && [ -e "$R6/seal-migrate-done" ] \
+  && ok "seal-confirm again: already confirmed, exit 0" || bad "seal-confirm again" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+runx d06 "$E6" "$R6" "$T/key.in" seal-restart
+expect_denied "seal-restart after seal-confirm refuses" "seal migration is done"
+runx d06 "$E6" "$R6" $N up-shamir
+expect_denied "up-shamir after seal-confirm refuses" "seal migration is done"
+run d06 "$E6" "$R6" up
+[ "$rc" -eq 0 ] && grep -qx "OPENBAO_ADDR=10.0.0.65 docker compose -f /.*/scripts/docker/openbao/compose.yml up -d" "$STUB_LOG" \
+  && ok "up after seal-confirm starts the node" || bad "up after seal-confirm" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+! [ -s "$STUB_STDIN" ] && ok "seal-restart and seal-confirm sent nothing on curl's stdin (no key)" || bad "seal-restart/seal-confirm stdin" "$(wc -l < "$STUB_STDIN") lines"
+bodies="$(awk '/^do_seal_(restart|confirm)\(\) \{$/,/^}$/' "$REPO/docker/openbao/openbao.sh")"
+[ "$(grep -c '^do_seal_' <<<"$bodies")" = 2 ] && ! grep -Eq 'read_secret|SECRET|unseal_post|sys/unseal|(^|[^a-z_])read( |$)|<&0|/dev/stdin|\$1' <<<"$bodies" \
+  && ok "seal-restart and seal-confirm read no key: no read_secret, SECRET, unseal, stdin or argument" || bad "seal-restart/seal-confirm read a key"
+# Back to a joined node's state for the rollback cases below.
+rm -f "$R6/seal-migrate-done" "$R6/migrate-done" "$R6/data/vault.db"
 unset STUB_SEAL_SEQ
 
 # --- fingerprint ---------------------------------------------------------------------------------------
@@ -672,7 +755,7 @@ for h, addr in nodes.items():
         # The cutover window's switches; only the three that read a secret name a VAR (one stdin line).
         want_vars = {"seal-migrate": ["OPENBAO_RECOVERY_KEY"], "fingerprint": ["OPENBAO_ROOT_TOKEN"],
                      "snapshot": ["OPENBAO_ROOT_TOKEN"]}
-        missing = {"migrate-in", "up-shamir", "seal-migrate", "fingerprint", "snapshot",
+        missing = {"migrate-in", "up-shamir", "seal-migrate", "seal-restart", "seal-confirm", "fingerprint", "snapshot",
                    "restart", "down", "cutover-revoke", "reset-failed-migrate"} - set(env)
         if missing:
             bad.append(f"{h}: switch_env lacks {sorted(missing)}")

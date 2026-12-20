@@ -37,7 +37,8 @@
 #
 # The cutover window (secrets-vault docs/production-cutover.md B3-B8; the order the test01 drill
 # proved, secrets-vault scripts/static-drill/host.sh): on the one node that takes the old data,
-#   cutover-allow, migrate-in SRC_DIR, up-shamir, seal-migrate, then up as usual (and fingerprint,
+#   cutover-allow, migrate-in SRC_DIR, up-shamir, seal-migrate (or seal-restart, the migrate unseal
+#   from where the key is, seal-confirm), then up as usual (and fingerprint,
 #   snapshot at any time). The other nodes: cutover-allow, up (empty data, retry_join).
 # Each refuses on a wrong state with one "refused: ..." line on stdout and exit 2 (these are the
 # operator's steps, never a build's start: a non-zero exit stops the window). A secret (the old
@@ -73,6 +74,20 @@
 #                  static, unsealed and recovery_seal. up refuses while migrate-done is there without
 #                  seal-migrate-done (data/ then holds Shamir-sealed data; a marker, since reading the
 #                  seal type from raft needs the server).
+#   seal-restart   seal-migrate's first half without the key, for when the migrate unseal comes from
+#                  elsewhere (a workflow that holds the old key). Refuses where seal-migrate-done
+#                  exists, and unless migrate-done is there, data/ is not empty, and as up does.
+#                  Renders the normal config (seal "static"), recreates the container and waits until
+#                  sys/seal-status (committed certificates, name openbao) reports sealed with a
+#                  migration pending; prints type, sealed, migration (expect static, true, true).
+#                  Already pending: says so, exit 0, nothing restarted. Already unsealed on the
+#                  static seal: refused (run seal-confirm). Next: {"key":...,"migrate":true} to
+#                  sys/unseal, from where the key is, then seal-confirm.
+#   seal-confirm   Reads sys/seal-status (up to 15 times, 2 s apart); passes only on type static,
+#                  sealed false, migration false, recovery_seal true, then writes seal-migrate-done
+#                  (up then starts the node, as after seal-migrate). Otherwise prints the observed
+#                  state, exit 1, no marker. Refuses unless this is a node, the flag and migrate-done
+#                  are there. Again after success: "already confirmed", exit 0. Neither reads a key.
 #   fingerprint TARGET [TOKEN_FILE|-]  TARGET is node (this node, committed certificates, name
 #                  openbao) or an https:// URL with system trust (https://vault.asyla.org, the old
 #                  vault before the cutover). Counts through fingerprint.py, never values: auth
@@ -498,6 +513,64 @@ do_seal_migrate() {
   echo "seal-migrate: ok: type static, unsealed, recovery_seal true (the old Shamir key is now the recovery key)${line:+; log: $line}"
 }
 
+# seal_words STATE: a seal_state line in words, for a report.
+seal_words() {
+  local t s m r
+  read -r t s m r <<<"$1"
+  if [ "$t" = down ]; then echo "no sys/seal-status answer"
+  else echo "type $t, sealed $s, migration $m, recovery_seal $r"; fi
+}
+
+# seal-migrate in two keyless halves, for when the migrate unseal comes from elsewhere (a workflow that
+# holds the old key): seal-restart, then {"key":...,"migrate":true} to sys/unseal, then seal-confirm.
+# Neither reads a key: no stdin, no file, no argument.
+do_seal_restart() {
+  local st
+  window_guards
+  ! [ -e "$SEAL_MIGRATED" ] || deny "the seal migration is done ($SEAL_MIGRATED): start with up"
+  [ -e "$MIGRATED" ] || deny "no $MIGRATED: seal-restart is only for the node migrate-in filled"
+  data_empty && deny "data/ is empty: a seal migration needs the migrated data"
+  make_bundle
+  st="$(seal_state)"
+  # Sealed with a migration pending (whatever type it reports meanwhile, as seal-migrate resumes).
+  if [[ "$st" =~ ^[a-z]+\ true\ true\  ]]; then
+    echo "seal-restart: already restarted: $(seal_words "$st"); next: the migrate unseal, then seal-confirm"
+    return 0
+  fi
+  if [[ "$st" =~ ^static\ false\  ]]; then
+    deny "the node is already unsealed on the static seal ($(seal_words "$st")): run seal-confirm"
+  fi
+  render_config
+  compose up -d --force-recreate
+  st="$(wait_state '^[a-z]+ true true ')" \
+    || { echo "seal-restart: FAIL: with the static seal the node is not sealed with a pending migration ($(seal_words "$st"))"; exit 1; }
+  echo "seal-restart: ok: $(seal_words "$st"); next: the migrate unseal, then seal-confirm"
+}
+
+do_seal_confirm() {
+  local i st
+  is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
+  [ -e "$FLAG" ] || deny "not cut over (no $FLAG; cutover-allow sets it)"
+  [ -e "$MIGRATED" ] || deny "no $MIGRATED: seal-confirm is only for the node migrate-in filled"
+  make_bundle
+  # The migrate unseal may still be finishing: up to 15 reads, 2 seconds apart.
+  for ((i = 0; i < 15; i++)); do
+    st="$(seal_state)"
+    [ "$st" != "static false false true" ] || break
+    sleep 2
+  done
+  if [ "$st" != "static false false true" ]; then
+    echo "seal-confirm: FAIL: want type static, sealed false, migration false, recovery_seal true; observed $(seal_words "$st")"
+    exit 1
+  fi
+  if [ -e "$SEAL_MIGRATED" ]; then
+    echo "seal-confirm: already confirmed ($SEAL_MIGRATED); $(seal_words "$st")"
+    return 0
+  fi
+  touch "$SEAL_MIGRATED"
+  echo "seal-confirm: ok: $(seal_words "$st") (the old Shamir key is now the recovery key); $SEAL_MIGRATED written: up starts this node"
+}
+
 do_fingerprint() {
   local target="$1"
   read_secret "the token" "${2:--}"
@@ -680,7 +753,7 @@ do_reset_failed_migrate() {
 }
 
 USAGE="usage: openbao.sh tls-init|cutover-allow|up|verify|config [shamir|migrate]|status|logs|down|restart
-       openbao.sh migrate-in SRC_DIR | up-shamir | seal-migrate [KEY_FILE|-]
+       openbao.sh migrate-in SRC_DIR | up-shamir | seal-migrate [KEY_FILE|-] | seal-restart | seal-confirm
        openbao.sh fingerprint node|https://HOST [TOKEN_FILE|-] | snapshot DEST_DIR [TOKEN_FILE|-]
        openbao.sh cutover-revoke | reset-failed-migrate"
 [ "$#" -ge 1 ] || die "$USAGE"
@@ -701,7 +774,9 @@ case "$sw" in
   migrate-in)     do_migrate_in "$1" ;;
   up-shamir)      do_up_shamir ;;
   seal-migrate)   do_seal_migrate "${1:--}" ;;
-  fingerprint)    do_fingerprint "$1" "${2:--}" ;;
+  seal-restart)   do_seal_restart ;;
+  seal-confirm)   do_seal_confirm ;;
+  fingerprint)   do_fingerprint "$1" "${2:--}" ;;
   snapshot)       do_snapshot "$1" "${2:--}" ;;
   config)
     is_node || die "$NODE is not an OpenBao node ($NODES_CONF)"
