@@ -23,8 +23,55 @@
 #                  committed certificates; prints type, initialized, sealed, version, storage_type,
 #                  recovery_seal and the HA role; exit 1 unless static, initialized, unsealed, 2.7.4,
 #                  raft and recovery_seal.
-#   config         Print the openbao.hcl up would write (read-only; it holds no secret).
+#   config [shamir|migrate]  Print the openbao.hcl up would write; with shamir, up-shamir's (no seal
+#                  block); with migrate, migrate-in's migrate.hcl (read-only; none holds a secret).
 #   status | logs | down
+#
+# The cutover window (secrets-vault docs/production-cutover.md B3-B8; the order the test01 drill
+# proved, secrets-vault scripts/static-drill/host.sh): on the one node that takes the old data,
+#   cutover-allow, migrate-in SRC_DIR, up-shamir, seal-migrate, then up as usual (and fingerprint,
+#   snapshot at any time). The other nodes: cutover-allow, up (empty data, retry_join).
+# Each refuses on a wrong state with one "refused: ..." line on stdout and exit 2 (these are the
+# operator's steps, never a build's start: a non-zero exit stops the window). A secret (the old
+# Shamir key, a token) comes from a file of mode 600 (or 400) named as the last argument, or as one
+# line on stdin when that argument is - or absent (app_switch.sh VAR, or a pipe); never an argument
+# itself. It must be one line without " or \ (it goes into a JSON body); it is never printed.
+#   migrate-in SRC_DIR  SRC_DIR (absolute, outside data/) holds a copy of the old 2.6.2 file
+#                  storage (core, sys, logical; owner 62100). Refuses unless this is a node, the flag
+#                  is set, no openbao container runs and data/ is empty. Renders config/migrate.hcl
+#                  (storage_source file /src, storage_destination raft /openbao/data with this
+#                  node_id, cluster_addr) and runs `bao operator migrate` once, in a throwaway
+#                  container of compose.yml's pinned image, as 62100, with no network; passes only on
+#                  its "Success!" line. Then sets SRC_DIR mode 000 (nothing reads the old copy again;
+#                  the lock the migration leaves in it stays with it) and writes the marker
+#                  migrate-done. Prints one summary line (the number of keys copied). Run again
+#                  after success: "already done", exit 0.
+#   up-shamir      Start the migrated node with the Shamir seal it brought: the config WITHOUT the
+#                  seal "static" block (config shamir), the container recreated. Refuses unless
+#                  migrate-done is there, seal-migrate-done is not, and data/ is not empty, and as
+#                  up does (flag, seal key, certificates). Starts sealed; seal-migrate unseals it.
+#   seal-migrate [KEY_FILE|-]  The old Shamir key (file or stdin). Refuses unless migrate-done is
+#                  there and as up does. Against the node (committed certificates, name openbao):
+#                  a sealed Shamir node is unsealed with {"key":...}; then the normal config (seal
+#                  "static") is rendered and the container recreated; once it reports sealed with
+#                  migration pending, {"key":...,"migrate":true} goes as a JSON body on curl's stdin to
+#                  sys/unseal; then it waits until unsealed and passes only on type static with
+#                  recovery_seal true (the Shamir key is now the recovery key), writing
+#                  seal-migrate-done. Resumes a pending migration; "already done" when the node is
+#                  static, unsealed and recovery_seal. up refuses while migrate-done is there without
+#                  seal-migrate-done (data/ then holds Shamir-sealed data; a marker, since reading the
+#                  seal type from raft needs the server).
+#   fingerprint TARGET [TOKEN_FILE|-]  TARGET is node (this node, committed certificates, name
+#                  openbao) or an https:// URL with system trust (https://vault.asyla.org, the old
+#                  vault before the cutover). Counts through fingerprint.py, never values: auth
+#                  methods and secret mounts (path, type), the number of ACL policies, and per kv
+#                  mount the leaf keys listed recursively. One line per item, stable order: diff a
+#                  before against an after.
+#   snapshot DEST_DIR [TOKEN_FILE|-]  A raft snapshot of the cluster through this node
+#                  (GET sys/storage/raft/snapshot, what `bao operator raft snapshot save` calls) into
+#                  DEST_DIR/openbao-<node>-<UTC time>.snap, mode 600; prints its path, size and sha256.
+#                  Refuses unless the node answers unsealed. A snapshot is restored only on test01
+#                  (the drill's dr-snapshot-restore step), never onto a running node.
 #
 # Files: the seal key /etc/asyla/openbao/seal.key is the host spec's [[secret]] (GitLab variable
 # OPENBAO_STATIC_SEAL_KEY, owner 62100, mode 600), installed by build_host.py's secrets phase. It and
@@ -54,6 +101,11 @@ TLS_CERT="$TLS_DIR/cert.pem"
 CONFIG_DIR="$ROOT_DIR/config"
 DATA_DIR="$ROOT_DIR/data"
 FLAG="$ROOT_DIR/cutover-ok"
+MIGRATED="$ROOT_DIR/migrate-done"
+SEAL_MIGRATED="$ROOT_DIR/seal-migrate-done"
+FINGERPRINT="$SCRIPT_DIR/fingerprint.py"
+# Waits: TRIES polls, 2 seconds apart.
+TRIES=90
 
 # The seal key's id: one key for all three nodes, so one id, here. A rotation changes it and adds
 # previous_key_id/previous_key (secrets-vault docs/seal-static.md).
@@ -69,6 +121,8 @@ info() { echo "[openbao] $*" >&2; }
 die() { echo "[openbao] ERROR: $*" >&2; exit 1; }
 # A start that must not stop the host build: one line on stdout, exit 0.
 refuse() { echo "refused: $*"; exit 0; }
+# A window step on a wrong state: one line on stdout, exit 2 (the operator's chain stops).
+deny() { echo "refused: $*"; exit 2; }
 
 # nodes.conf: NODE ADDRESS lines. A malformed file stops every switch.
 NODES=()
@@ -130,13 +184,36 @@ render_hcl() {
   tmpl="${tmpl//@ADDR@/$ADDR}"
   tmpl="${tmpl//@SEAL_KEY_ID@/$SEAL_KEY_ID}"
   tmpl="${tmpl//@RETRY_JOIN@/$join}"
-  printf '%s\n' "$tmpl"
+  if [ "${1:-}" = shamir ]; then
+    # up-shamir: the same config without the seal "static" block (a node on its Shamir seal).
+    printf '%s\n' "$tmpl" | awk '/^seal "static" \{$/ {skip = 1; next} skip && /^\}$/ {skip = 0; next} !skip'
+  else
+    printf '%s\n' "$tmpl"
+  fi
 }
 
+# migrate-in's one-shot config: the old file storage (mounted at /src) into this node's raft.
+render_migrate_hcl() {
+  cat <<EOF
+# Rendered by docker/openbao/openbao.sh migrate-in: one \`bao operator migrate\`, file -> raft. No secret.
+storage_source "file" {
+  path = "/src"
+}
+
+storage_destination "raft" {
+  path    = "/openbao/data"
+  node_id = "$NODE"
+}
+
+cluster_addr = "https://$ADDR:8201"
+EOF
+}
+
+# render_config [shamir]: openbao.hcl (with the seal block, or without for shamir) and the peers.
 render_config() {
   local p
   mkdir -p "$CONFIG_DIR/peers"
-  render_hcl > "$CONFIG_DIR/openbao.hcl.tmp"
+  render_hcl "${1:-}" > "$CONFIG_DIR/openbao.hcl.tmp"
   chmod 644 "$CONFIG_DIR/openbao.hcl.tmp"
   mv "$CONFIG_DIR/openbao.hcl.tmp" "$CONFIG_DIR/openbao.hcl"
   for p in $(peers); do
@@ -187,9 +264,247 @@ do_up() {
   seal_key_ok || refuse "the seal key $SEAL_KEY is missing or not 64 hex characters without a newline"
   why="$(certs_problem)"
   [ -z "$why" ] || refuse "$why"
+  if [ -e "$MIGRATED" ] && ! [ -e "$SEAL_MIGRATED" ]; then
+    refuse "data/ holds the migrated Shamir-sealed data and its seal migration is not done (up-shamir, then seal-migrate)"
+  fi
   render_config
   sudo install -d -o "$RUN_UID" -g "$RUN_UID" -m 700 "$DATA_DIR"
   compose up -d
+}
+
+# ---- the cutover window ----------------------------------------------------------------------
+
+# Whether data/ (62100, 700: read through sudo) holds anything.
+data_empty() { [ -z "$(sudo find "$DATA_DIR" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1)" ]; }
+container_running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -qx openbao; }
+# The image compose.yml pins: one pin for the node and the migration.
+pinned_image() { sed -n 's/^ *image: *\(openbao\/openbao:[0-9.]*@sha256:[0-9a-f]\{64\}\) *$/\1/p' "$COMPOSE" | head -n 1; }
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null || sudo stat -c %a "$1" 2>/dev/null; }
+# An absolute path with no . or .. part and no odd character.
+plain_abs_path() { [[ "$1" =~ ^(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$ ]] && ! [[ "$1" =~ /\.\.?(/|$) ]]; }
+
+# read_secret WHAT [FILE|-]: one line into SECRET (never exported, never printed), from FILE (mode
+# 600 or 400) or from stdin. Refuses a missing or open file, a second line, an empty value, and a
+# value with " or \ or a control character (it goes into a JSON body or a header).
+SECRET=""
+read_secret() {
+  local what="$1" src="${2:--}" n rest=""
+  if [ "$src" = "-" ]; then
+    [ ! -t 0 ] || deny "$what: give it as one line on stdin or as a file of mode 600; not from a terminal"
+    IFS= read -r SECRET || true
+    IFS= read -r rest || true
+    [ -z "$rest" ] || deny "$what: more than one line on stdin"
+  else
+    plain_abs_path "$src" || deny "$what: $src is not an absolute path"
+    sudo test -f "$src" 2>/dev/null || deny "$what: no file $src"
+    n="$(file_mode "$src")"
+    [ "$n" = 600 ] || [ "$n" = 400 ] || deny "$what: $src is mode ${n:-unknown}, not 600"
+    n="$(sudo wc -l "$src" | awk '{print $1}')"
+    [ "$n" -le 1 ] || deny "$what: $src has more than one line"
+    if [ -r "$src" ]; then IFS= read -r SECRET < "$src" || true
+    else SECRET="$(sudo cat "$src")"; fi
+  fi
+  SECRET="${SECRET%$'\r'}"
+  [ -n "$SECRET" ] || deny "$what: empty"
+  [ "${#SECRET}" -le 1024 ] || deny "$what: longer than 1024 characters"
+  if ! [[ "$SECRET" =~ ^[[:print:]]+$ ]] || [[ "$SECRET" == *'"'* || "$SECRET" == *'\'* ]]; then
+    SECRET=""
+    deny "$what: holds a quote, a backslash or a control character"
+  fi
+}
+
+# The committed certificates in one bundle file, $BUNDLE (removed on exit), or a refusal.
+BUNDLE=""
+make_bundle() {
+  local n
+  BUNDLE="$(mktemp)"
+  trap 'rm -f "$BUNDLE"' EXIT
+  for n in "${NODES[@]}"; do
+    [ -s "$CERTS_DIR/$n.pem" ] || deny "docker/openbao/certs/$n.pem is not committed"
+    cat "$CERTS_DIR/$n.pem" >> "$BUNDLE"
+  done
+}
+node_url() { echo "https://$TLS_NAME:8200/v1/$1"; }
+node_curl() { curl -sS --max-time 10 --cacert "$BUNDLE" --resolve "$TLS_NAME:8200:$ADDR" "$@"; }
+
+# This node's seal: "TYPE SEALED MIGRATION RECOVERY_SEAL" (e.g. "shamir true false false"), or "down".
+seal_state() {
+  local out
+  out="$(node_curl "$(node_url sys/seal-status)" 2>/dev/null)" || { echo down; return 0; }
+  python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+f = lambda k: json.dumps(d.get(k, False)) if isinstance(d.get(k, False), bool) else str(d.get(k))
+print(f("type"), f("sealed"), f("migration"), f("recovery_seal"))
+' "$out" 2>/dev/null || echo down
+}
+
+# wait_state REGEX: polls seal_state until it matches (TRIES times); prints the last state.
+wait_state() {
+  local i st=down
+  for ((i = 0; i < TRIES; i++)); do
+    st="$(seal_state)"
+    if [[ "$st" =~ $1 ]]; then echo "$st"; return 0; fi
+    sleep 2
+  done
+  echo "$st"
+  return 1
+}
+
+# unseal_post [migrate]: SECRET in a JSON body on curl's stdin (printf is a builtin: in no argv).
+unseal_post() {
+  local resp
+  if [ "${1:-}" = migrate ]; then
+    resp="$(printf '{"key":"%s","migrate":true}' "$SECRET" \
+      | node_curl -X PUT -H 'Content-Type: application/json' --data-binary @- "$(node_url sys/unseal)" 2>/dev/null)" || return 1
+  else
+    resp="$(printf '{"key":"%s"}' "$SECRET" \
+      | node_curl -X PUT -H 'Content-Type: application/json' --data-binary @- "$(node_url sys/unseal)" 2>/dev/null)" || return 1
+  fi
+  case "$resp" in *'"errors"'*) return 1 ;; esac
+}
+
+# The guards up applies, as refusals of a window step.
+window_guards() {
+  local why
+  is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
+  [ -e "$FLAG" ] || deny "not cut over (no $FLAG; cutover-allow sets it)"
+  seal_key_ok || deny "the seal key $SEAL_KEY is missing or not 64 hex characters without a newline"
+  why="$(certs_problem)"
+  [ -z "$why" ] || deny "$why"
+}
+
+do_migrate_in() {
+  local src="$1" image out rc=0 copied d
+  is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
+  [ -e "$FLAG" ] || deny "not cut over (no $FLAG; cutover-allow sets it)"
+  plain_abs_path "$src" || deny "SRC_DIR $src is not an absolute path"
+  case "$src/" in "$DATA_DIR"/*|"$CONFIG_DIR"/*|"$ETC_DIR"/*) deny "SRC_DIR $src is inside data/, config/ or $ETC_DIR" ;; esac
+  case "$DATA_DIR/" in "$src"/*) deny "SRC_DIR $src holds data/" ;; esac
+  if [ -e "$MIGRATED" ]; then
+    data_empty && deny "$MIGRATED is there but data/ is empty; look before anything else"
+    echo "migrate-in: already done ($(head -n 1 "$MIGRATED"))"
+    return 0
+  fi
+  for d in core sys logical; do
+    sudo test -d "$src/$d" 2>/dev/null || deny "SRC_DIR $src has no $d/ (a copy of the old file storage: core, sys, logical)"
+  done
+  container_running && deny "an openbao container runs on $NODE (down first)"
+  data_empty || deny "data/ ($DATA_DIR) is not empty; migrate-in writes only into an empty raft"
+  image="$(pinned_image)"
+  [ -n "$image" ] || deny "no pinned openbao/openbao image in $COMPOSE"
+  mkdir -p "$CONFIG_DIR"
+  render_migrate_hcl > "$CONFIG_DIR/migrate.hcl.tmp"
+  chmod 644 "$CONFIG_DIR/migrate.hcl.tmp"
+  mv "$CONFIG_DIR/migrate.hcl.tmp" "$CONFIG_DIR/migrate.hcl"
+  sudo install -d -o "$RUN_UID" -g "$RUN_UID" -m 700 "$DATA_DIR"
+  info "bao operator migrate: $src (file) -> $DATA_DIR (raft, node_id $NODE), $image"
+  out="$(docker run --rm --name openbao-migrate --network none --user "$RUN_UID:$RUN_UID" \
+    -v "$src:/src" -v "$DATA_DIR:/openbao/data" -v "$CONFIG_DIR/migrate.hcl:/migrate.hcl:ro" \
+    --entrypoint bao "$image" operator migrate -config=/migrate.hcl 2>&1)" || rc=$?
+  copied="$(grep -c 'copied key' <<<"$out" || true)"
+  if [ "$rc" -ne 0 ] || ! grep -q 'Success! All of the keys have been migrated' <<<"$out"; then
+    # Its errors name storage paths, never values; at most five lines.
+    grep -i -m 5 'error' <<<"$out" | cut -c1-200 >&2 || true
+    echo "migrate-in: FAIL: bao operator migrate exited $rc without its success line; data/ may be partly written (empty it before a retry)"
+    exit 1
+  fi
+  data_empty && { echo "migrate-in: FAIL: migrate reported success but data/ is empty"; exit 1; }
+  sudo chmod 000 "$src"
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) from $src, $copied keys copied, node_id $NODE" > "$MIGRATED"
+  echo "migrate-in: ok: $copied keys copied from $src into raft (node_id $NODE); $src set mode 000; next: up-shamir"
+}
+
+do_up_shamir() {
+  window_guards
+  [ -e "$MIGRATED" ] || deny "no $MIGRATED: up-shamir is only for the node migrate-in filled"
+  ! [ -e "$SEAL_MIGRATED" ] || deny "the seal migration is done ($SEAL_MIGRATED): start with up"
+  data_empty && deny "data/ is empty: a Shamir start of an empty raft would need an init; never"
+  render_config shamir
+  compose up -d --force-recreate
+  echo "up-shamir: $NODE started on its Shamir seal (no seal block); next: seal-migrate"
+}
+
+do_seal_migrate() {
+  local st line
+  window_guards
+  [ -e "$MIGRATED" ] || deny "no $MIGRATED: seal-migrate is only for the node migrate-in filled"
+  read_secret "the old Shamir key" "${1:--}"
+  make_bundle
+  st="$(seal_state)"
+  if [[ "$st" =~ ^static\ false\ [a-z]+\ true$ ]]; then
+    touch "$SEAL_MIGRATED"
+    SECRET=""
+    echo "seal-migrate: already done (type static, unsealed, recovery_seal true)"
+    return 0
+  fi
+  # Sealed with a migration pending (whatever type it reports meanwhile): resume at the migrate unseal.
+  if ! [[ "$st" =~ ^[a-z]+\ true\ true\  ]]; then
+    # Not yet resumed: the node must be up on its Shamir seal (up-shamir).
+    st="$(wait_state '^shamir ')" || deny "the node does not answer with the Shamir seal (state: $st); run up-shamir"
+    if [[ "$st" =~ ^shamir\ true ]]; then
+      unseal_post || deny "the Shamir node refused the key (nothing changed; is it the old vault's key?)"
+      st="$(wait_state '^shamir false ')" || deny "the Shamir node is still sealed after the key (state: $st)"
+    fi
+    info "the Shamir node unsealed with the old key; restarting it with the seal \"static\" block"
+    render_config
+    compose up -d --force-recreate
+    st="$(wait_state '^[a-z]+ true true ')" \
+      || { SECRET=""; echo "seal-migrate: FAIL: with the static seal the node is not sealed with a pending migration (state: $st)"; exit 1; }
+  fi
+  unseal_post migrate || { SECRET=""; echo "seal-migrate: FAIL: the node refused the migrate unseal (state: $(seal_state))"; exit 1; }
+  SECRET=""
+  st="$(wait_state '^static false [a-z]+ true$')" \
+    || { echo "seal-migrate: FAIL: not unsealed on the static seal with a recovery seal (state: $st)"; exit 1; }
+  touch "$SEAL_MIGRATED"
+  line="$(docker logs openbao 2>&1 | grep -E -m 1 'seal migration complete' | cut -c1-200 || true)"
+  echo "seal-migrate: ok: type static, unsealed, recovery_seal true (the old Shamir key is now the recovery key)${line:+; log: $line}"
+}
+
+do_fingerprint() {
+  local target="$1"
+  read_secret "the token" "${2:--}"
+  if [ "$target" = node ]; then
+    is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
+    make_bundle
+    info "fingerprint of $NODE (https://$ADDR:8200 as $TLS_NAME)"
+    printf '%s\n' "$SECRET" | python3 "$FINGERPRINT" "https://$TLS_NAME:8200" "$BUNDLE" "$TLS_NAME:8200:$ADDR"
+  elif [[ "$target" =~ ^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$ ]]; then
+    info "fingerprint of $target (system trust)"
+    printf '%s\n' "$SECRET" | python3 "$FINGERPRINT" "$target"
+  else
+    deny "TARGET is node or an https:// URL with no path, not $target"
+  fi
+  SECRET=""
+}
+
+do_snapshot() {
+  local dest="$1" file st bytes sum
+  is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
+  [ -e "$FLAG" ] || deny "not cut over (no $FLAG)"
+  plain_abs_path "$dest" || deny "DEST_DIR $dest is not an absolute path"
+  case "$dest/" in "$DATA_DIR"/*|"$CONFIG_DIR"/*|"$ETC_DIR"/*) deny "DEST_DIR $dest is inside data/, config/ or $ETC_DIR" ;; esac
+  [ -d "$dest" ] && [ -w "$dest" ] || deny "DEST_DIR $dest is not a directory this user can write"
+  read_secret "the token" "${2:--}"
+  make_bundle
+  st="$(seal_state)"
+  [[ "$st" =~ ^[a-z]+\ false\  ]] || { SECRET=""; deny "the node is not unsealed (state: $st)"; }
+  file="$dest/openbao-$NODE-$(date -u +%Y%m%dT%H%M%SZ).snap"
+  if ! (umask 077 && printf 'X-Vault-Token: %s\n' "$SECRET" \
+        | curl -fsS --max-time 300 --cacert "$BUNDLE" --resolve "$TLS_NAME:8200:$ADDR" -H @- \
+            -o "$file.part" "$(node_url sys/storage/raft/snapshot)"); then
+    SECRET=""
+    rm -f "$file.part"
+    echo "snapshot: FAIL: the node gave no snapshot"
+    exit 1
+  fi
+  SECRET=""
+  [ -s "$file.part" ] || { rm -f "$file.part"; echo "snapshot: FAIL: empty snapshot"; exit 1; }
+  chmod 600 "$file.part"
+  mv "$file.part" "$file"
+  bytes="$(wc -c < "$file" | tr -d ' ')"
+  sum="$( (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | awk '{print $1}')"
+  echo "snapshot: ok: $file ($bytes bytes, mode 600, sha256 $sum); restore it only on test01"
 }
 
 do_verify() {
@@ -236,15 +551,37 @@ print("verify: ok (static seal, raft, %s, %s)" % (shown["version"], role))
 ' "$health" "$seal" "$WANT_VERSION"
 }
 
-[ "$#" -eq 1 ] || die "usage: openbao.sh tls-init|cutover-allow|up|verify|config|status|logs|down"
-case "$1" in
+USAGE="usage: openbao.sh tls-init|cutover-allow|up|verify|config [shamir|migrate]|status|logs|down
+       openbao.sh migrate-in SRC_DIR | up-shamir | seal-migrate [KEY_FILE|-]
+       openbao.sh fingerprint node|https://HOST [TOKEN_FILE|-] | snapshot DEST_DIR [TOKEN_FILE|-]"
+[ "$#" -ge 1 ] || die "$USAGE"
+sw="$1"
+shift
+# Each switch's argument count; every other switch takes none.
+case "$sw:$#" in
+  migrate-in:1|seal-migrate:[01]|fingerprint:[12]|snapshot:[12]|config:[01]) ;;
+  migrate-in:*|seal-migrate:*|fingerprint:*|snapshot:*|config:*) die "$USAGE" ;;
+  *:0) ;;
+  *) die "$USAGE" ;;
+esac
+case "$sw" in
   tls-init)       do_tls_init ;;
   cutover-allow)  do_cutover_allow ;;
   up)             do_up ;;
   verify)         do_verify ;;
+  migrate-in)     do_migrate_in "$1" ;;
+  up-shamir)      do_up_shamir ;;
+  seal-migrate)   do_seal_migrate "${1:--}" ;;
+  fingerprint)    do_fingerprint "$1" "${2:--}" ;;
+  snapshot)       do_snapshot "$1" "${2:--}" ;;
   config)
     is_node || die "$NODE is not an OpenBao node ($NODES_CONF)"
-    render_hcl ;;
+    case "${1:-}" in
+      '')      render_hcl ;;
+      shamir)  render_hcl shamir ;;
+      migrate) render_migrate_hcl ;;
+      *)       die "$USAGE" ;;
+    esac ;;
   status)
     is_node || { echo "not an OpenBao node: $NODE"; exit 0; }
     compose ps ;;
@@ -254,5 +591,5 @@ case "$1" in
   down)
     is_node || die "$NODE is not an OpenBao node ($NODES_CONF)"
     compose down ;;
-  *) die "unknown switch: $1" ;;
+  *) die "unknown switch: $sw" ;;
 esac
