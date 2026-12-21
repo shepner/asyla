@@ -2,7 +2,7 @@
 
 This directory contains the Cloudflare Tunnel configuration for d01.
 
-**Deploying/updating on d01:** Run `~/update_scripts.sh` on the server (as root or with sudo). It pulls the repo and installs `d01/` into `~/scripts/d01/`, including `apps/cloudflared/`. No secret is kept on d01 (asyla #2407). The tunnel token is `D01_TUNNEL_TOKEN` in OpenBao: `build_host.py` sends it over SSH stdin to the start command (`start_env` of the cloudflared `[[app]]` in `d01/host.toml`), and `cloudflared.sh` hands it to compose as `TUNNEL_TOKEN` in the environment. `up`, `restart` and `refresh` refuse without it, before anything is stopped; `down`, `update` and `logs` need none. To redeploy or rotate, from the workstation:
+**Deploying/updating on d01:** Run `~/update_scripts.sh` on the server (as root or with sudo). It pulls the repo and installs `d01/` into `~/scripts/d01/`, including `apps/cloudflared/`. No secret is kept on d01 (asyla #2407). The tunnel token is `D01_TUNNEL_TOKEN` in OpenBao: `build_host.py` sends it over SSH stdin to the start command (`start_env` of the cloudflared `[[app]]` in `d01/host.toml`), and `cloudflared.sh` hands it to compose as `TUNNEL_TOKEN` in the environment. `up`, `restart` and `refresh` refuse without it, before anything is stopped; `down`, `update`, `logs` and `verify` need none. Its start is `refresh` (pull, then `up -d`), and `verify` waits for the container to be healthy (a tunnel connection). host-maintenance's weekly redeploy job (`runner/redeploy.py`) runs that start with the token read from OpenBao at use, so image updates land each week (asyla #2419). To redeploy or rotate by hand, from the workstation:
 ```bash
 cd ~/local/asyla && python3 core/tools/credentials.py exec D01_TUNNEL_TOKEN -- python3 projects/asyla-hosts/scripts/build_host.py d01 build --only apps --app cloudflared --apply
 ```
@@ -40,10 +40,8 @@ The script also creates or updates a **Cloudflare Access** application for hostn
 2. **Store it in OpenBao** as `D01_TUNNEL_TOKEN` (asyla hub credentials capability); no `.env` on d01.
 3. **Start cloudflared** from the workstation with the redeploy command above (`build_host.py ... --app cloudflared
    --apply`). `cloudflared.sh up` run by hand on d01 refuses without the token in its environment.
-4. **Verify**:
-   ```bash
-   docker logs cloudflared-d01
-   ```
+4. **Verify** on d01: `~/scripts/d01/apps/cloudflared/cloudflared.sh verify` (running and healthy, which
+   needs a tunnel connection).
 
 ## Automated hostnames (config file) – no manual dashboard entries
 

@@ -29,7 +29,8 @@ printf '%s\n' '#!/bin/bash' \
   '[ "${TUNNEL_TOKEN-x}" = "" ] && t=empty' \
   '[ -n "${TUNNEL_TOKEN:-}" ] && [ "$TUNNEL_TOKEN" = "${STUB_EXPECT:-}" ] && t=expected' \
   'd=absent; [ -n "${D01_TUNNEL_TOKEN+x}" ] && d=present' \
-  'echo "docker $* [token=$t d01=$d]" >>"$STUB_LOG"' 'exit 0' >"$T/bin/docker"
+  'echo "docker $* [token=$t d01=$d]" >>"$STUB_LOG"' \
+  '[ "$1" = ps ] && [ -n "${STUB_PS:-}" ] && echo "$STUB_PS"' 'exit 0' >"$T/bin/docker"
 chmod +x "$T/bin/docker"
 : >"$T/all"
 : >"$T/allout"
@@ -74,6 +75,21 @@ check "down needs no token" '[ $rc = 0 ] && [ "$(cat "$T/calls")" = "$C down [to
 cf -- update
 check "update needs no token: pulls only" '[ $rc = 0 ] && [ "$(cat "$T/calls")" = "$C pull [token=unset d01=absent]" ]'
 
+# verify (asyla #2419): docker ps's Status only; healthy passes, anything else fails at the wait's end.
+PS="docker ps --filter name=^cloudflared-d01\$ --format {{.Status}} [token=unset d01=absent]"
+cf STUB_PS="Up 3 hours (healthy)" -- verify
+check "verify: healthy passes with no token and one docker ps of the Status column" \
+  '[ $rc = 0 ] && grep -q "^\[OK\] cloudflared-d01: Up 3 hours (healthy)" "$T/out" && [ "$(cat "$T/calls")" = "$PS" ]'
+cf STUB_PS="Up 20 seconds (health: starting)" CLOUDFLARED_VERIFY_WAIT=0 -- verify
+check "verify: not yet healthy at the wait's end fails" \
+  '[ $rc != 0 ] && grep -q "^\[FAIL\] cloudflared-d01: Up 20 seconds (health: starting) after 0s" "$T/out"'
+cf STUB_PS="Up 2 minutes (unhealthy)" CLOUDFLARED_VERIFY_WAIT=0 -- verify
+check "verify: unhealthy fails" '[ $rc != 0 ] && grep -q "^\[FAIL\] .*(unhealthy)" "$T/out"'
+cf CLOUDFLARED_VERIFY_WAIT=0 -- verify
+check "verify: no container fails as not running" '[ $rc != 0 ] && grep -q "^\[FAIL\] cloudflared-d01: not running" "$T/out"'
+check "verify never inspects and never asks for the command line" \
+  '! grep -qE "docker (container )?inspect|Command|--no-trunc" "$T/all"'
+
 # A leftover DATA_DIR/.env with a token line: warned about, never read.
 mkdir -p "$T/dl/cloudflared"
 printf '%s\n' "TUNNEL_TOKEN=$FILETOK" >"$T/dl/cloudflared/.env"
@@ -106,11 +122,13 @@ check "compose: TUNNEL_TOKEN comes from the environment, empty when unset" \
   'grep -qF -- "- TUNNEL_TOKEN=\${TUNNEL_TOKEN:-}" "$SRC/docker-compose.yml"'
 
 # d01/host.toml: the token is a start_env value; no [[secret]] installs the old .env.
-check "host.toml: cloudflared start_env is D01_TUNNEL_TOKEN; no [[secret]] targets its .env" 'python3 - "$REPO/d01/host.toml" <<"PY"
+check "host.toml: cloudflared start_env is D01_TUNNEL_TOKEN, start refresh, verify; no [[secret]] targets its .env" 'python3 - "$REPO/d01/host.toml" <<"PY"
 import sys, tomllib
 spec = tomllib.load(open(sys.argv[1], "rb"))
 apps = [a for a in spec.get("app", []) if a["name"] == "cloudflared"]
 assert len(apps) == 1 and apps[0].get("start_env") == ["D01_TUNNEL_TOKEN"], apps
+# asyla #2419: the start pulls (the weekly redeploy applies image updates), then verify proves a connection
+assert apps[0].get("start") == ["refresh"] and apps[0].get("verify") == ["verify"], apps
 assert not [s for s in spec.get("secret", []) if s.get("path", "").startswith("/mnt/docker/cloudflared/")]
 assert not [s for s in spec.get("secret", []) if s.get("var") == "D01_CLOUDFLARED_ENV"]
 PY'
