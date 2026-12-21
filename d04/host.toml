@@ -31,12 +31,8 @@ textfile_sources = [
   "/home/docker/maint/guest-health.prom",   # asyla_hw_*, written by host-maintenance's monitor every 15 min (asyla #610 step 5)
 ]
 
-# The proxy's and the tunnel's, as d03's. Gitea's own secrets are inside its restored data (app.ini).
-[[secret]]
-var = "D04_CLOUDFLARED_ENV"
-path = "/mnt/docker/cloudflared/.env"
-owner = "docker:docker"
-mode = "600"
+# No proxy or tunnel secret on disk: both are at use ([[external]] env below; asyla #634, #2422).
+# Gitea's own secrets are inside its restored data (app.ini).
 
 # OpenBao's static seal key, and the node's own TLS key (made on d04 by openbao.sh tls-init, never from
 # GitLab): the same exception d05 and d06 make to their no-secret-on-disk rule, granted by the operator
@@ -109,6 +105,11 @@ env = ["D04_CF_API_TOKEN"]
 name = "external-access"
 repo = "~/local/asyla/projects/external-access"
 run = ["scripts/deploy-host.sh {host}", "scripts/fleet.sh --host {host} up verify"]
+# The tunnel token at use from OpenBao, as d05-d07 (asyla #2422); fleet.sh sends it over SSH stdin as
+# TUNNEL_TOKEN (external-access hosts/d04/host.conf TUNNEL_TOKEN_FROM_WORKSTATION). No cloudflared
+# .env: until 2026-12-20 the [[secret]] D04_CLOUDFLARED_ENV installed /mnt/docker/cloudflared/.env,
+# and external-access.sh now refuses to start cloudflared beside one.
+env = ["D04_TUNNEL_TOKEN"]
 
 # On since the cutover (2026-10-16): GITEA_TOKEN_HOST is "d04", so the runner registers with the
 # Gitea here, which gitea.asyla.org now reaches (was off while d03 served it; operator, 2026-10-15).

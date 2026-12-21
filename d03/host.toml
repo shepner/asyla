@@ -63,11 +63,6 @@ path = "/mnt/docker/breeding-research/gcp-credentials.json"
 owner = "docker:docker"
 mode = "600"
 [[secret]]
-var = "D03_CLOUDFLARED_ENV"
-path = "/mnt/docker/cloudflared/.env"
-owner = "docker:docker"
-mode = "600"
-[[secret]]
 var = "D03_MS_PROCEDURAL_BACKUP_ENV"     # backup-only token; also re-deliverable by memory-system deliver-backup-token.sh
 path = "/home/docker/scripts/d03/apps/ms-procedural-backup/.env"
 owner = "docker:docker"
@@ -205,6 +200,11 @@ env = ["D03_CF_API_TOKEN"]
 name = "external-access"
 repo = "~/local/asyla/projects/external-access"
 run = ["scripts/deploy-host.sh {host}", "scripts/fleet.sh --host {host} up verify"]
+# The tunnel token at use from OpenBao, as d05-d07 (asyla #2422); fleet.sh sends it over SSH stdin as
+# TUNNEL_TOKEN (external-access hosts/d03/host.conf TUNNEL_TOKEN_FROM_WORKSTATION). No cloudflared
+# .env: until 2026-12-20 the [[secret]] D03_CLOUDFLARED_ENV installed /mnt/docker/cloudflared/.env,
+# and external-access.sh now refuses to start cloudflared beside one.
+env = ["D03_TUNNEL_TOKEN"]
 [[external]]
 name = "theorg-mini-deadman"
 repo = "~/local/theOrg"

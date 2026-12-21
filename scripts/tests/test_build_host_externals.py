@@ -178,6 +178,11 @@ for h in ("d03", "d04"):
     check(f"{h}'s proxy takes {h.upper()}_CF_API_TOKEN at use and no proxy .env is installed (#634)",
           ia.get("env") == [f"{h.upper()}_CF_API_TOKEN"]
           and not any(s["path"] == "/mnt/docker/internal-proxy/.env" for s in spec.get("secret", [])), str(ia))
+    ea = next((e for e in spec.get("external", []) if e["name"] == "external-access"), {})
+    check(f"{h}'s tunnel takes {h.upper()}_TUNNEL_TOKEN at use and no cloudflared .env is installed (#2422)",
+          ea.get("env") == [f"{h.upper()}_TUNNEL_TOKEN"]
+          and not any(s["path"].startswith("/mnt/docker/cloudflared/") for s in spec.get("secret", []))
+          and not any(s["var"] == f"{h.upper()}_CLOUDFLARED_ENV" for s in spec.get("secret", [])), str(ea))
 
 d03 = build_host.load_spec("d03")
 dm = next((e for e in d03.get("external", []) if e["name"] == "theorg-mini-deadman"), {})
