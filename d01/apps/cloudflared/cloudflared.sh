@@ -1,6 +1,6 @@
 #!/bin/bash
 # Cloudflare Tunnel (cloudflared) for d01.
-# Usage: cloudflared.sh [switch ...] e.g. backup|up|down|restart|logs|refresh|update
+# Usage: cloudflared.sh [switch ...] e.g. backup|up|down|restart|logs|refresh|update|verify
 # Switches can be combined (e.g. down backup up). Run from anywhere.
 #
 # No secret on disk (asyla #2407): up, restart and refresh take the tunnel token from
@@ -126,6 +126,28 @@ do_backup() {
   do_rsync_mirror_backup "$DATA_DIR" "$BACKUP_DIR"
 }
 
+# verify: the container is running and healthy. Its healthcheck is `cloudflared tunnel ready`, and
+# /ready is 200 only while the tunnel holds a connection to Cloudflare, so healthy means connected.
+# Waits up to VERIFY_WAIT s (start_period 60 s, then 3 checks 30 s apart) for a fresh start. Reads
+# only `docker ps`'s Status column: never inspect or the command line, which can carry the token.
+VERIFY_WAIT="${CLOUDFLARED_VERIFY_WAIT:-180}"
+do_verify() {
+  local deadline=$((SECONDS + VERIFY_WAIT)) status
+  while :; do
+    status="$(docker ps --filter 'name=^cloudflared-d01$' --format '{{.Status}}')"
+    case "$status" in
+      *"(healthy)"*)
+        echo "[OK] cloudflared-d01: $status"
+        return 0 ;;
+    esac
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "[FAIL] cloudflared-d01: ${status:-not running} after ${VERIFY_WAIT}s (not healthy: no tunnel connection)" >&2
+      return 1
+    fi
+    sleep 10
+  done
+}
+
 do_update() {
   echo "[INFO] Pulling latest images (not starting app; use up or restart to start)"
   run_compose pull
@@ -175,6 +197,9 @@ run_cmd() {
     logs)
       run_compose logs -f
       ;;
+    verify)
+      do_verify
+      ;;
     *)
       return 1
       ;;
@@ -193,6 +218,7 @@ if [ $# -eq 0 ]; then
   echo "  down     - Stop and remove containers" >&2
   echo "  restart  - Down then up" >&2
   echo "  logs     - Follow logs (optionally for one service)" >&2
+  echo "  verify   - cloudflared-d01 running and healthy (a tunnel connection), waiting up to ${VERIFY_WAIT}s" >&2
   echo "" >&2
   echo "  up, restart, refresh need D01_TUNNEL_TOKEN in the environment (build_host.py start_env)" >&2
   echo "  DATA_DIR: $DATA_DIR  (token mode: no file; legacy config mode: credentials.json, config.yml)" >&2
@@ -206,9 +232,9 @@ fi
 
 for cmd in "$@"; do
   case "$cmd" in
-    backup|restore|update|up|down|restart|refresh|logs) ;;
+    backup|restore|update|up|down|restart|refresh|logs|verify) ;;
     *)
-      echo "Usage: $0 backup|restore|up|down|restart|logs|refresh|update [ ... ]" >&2
+      echo "Usage: $0 backup|restore|up|down|restart|logs|refresh|update|verify [ ... ]" >&2
       exit 1
       ;;
   esac
