@@ -266,8 +266,9 @@ warns. Otherwise it waits up to `COMMS_VECTOR_WAIT_S` (90 s) for vector to be ru
 (its health check reads Vector's own metrics, which serve only once SecretSpec got the password and
 started Vector), then checks that it runs compose.yml's image and that its log since this start
 has no line of `spiffe-entrypoint.sh`'s die (`vector-spiffe: `) or of `vector-entrypoint.sh`'s
-refusals (`vector-entrypoint: LOKI_TLS`). Each of these is fatal. It reads the container's State
-and image reference only, never the rest of its Config (which holds its environment).
+refusals (`vector-entrypoint: LOKI_TLS` or `vector-entrypoint: LOKI_PUSH_PASSWORD`). Each of these
+is fatal. It reads the container's State and image reference only, never the rest of its Config
+(which holds its environment).
 
 The mail relay's check (below) is the last one (asyla #1861). Absent warns. `waiting` or `armed`,
 the wrapped mode's states, are fatal: the relay runs an image or settings from before its SPIFFE

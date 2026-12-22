@@ -829,6 +829,10 @@ has "$OUT" "SPIRE agent (d06/apps/workload-identity-agent)" || bad "verify: vect
 VV_ENV="$VHEALTHY" vector_case "vector-entrypoint.sh's refusal is fatal" \
   "[ERROR] vector's log since this start has: vector-entrypoint: LOKI_TLS=system needs LOKI_PUSH_PASSWORD" \
   "$VW" "vector-entrypoint: LOKI_TLS=system needs LOKI_PUSH_PASSWORD (compose.vector-spiffe.yml reads it from OpenBao)"
+# The line of theOrg communications 76fcb224's vector-entrypoint.sh:34 (asyla #2463).
+VV_ENV="$VHEALTHY" vector_case "vector-entrypoint.sh's refusal of the password's characters is fatal" \
+  "[ERROR] vector's log since this start has: vector-entrypoint: LOKI_PUSH_PASSWORD holds a \", a \\ or a control character" \
+  "$VW" "vector-entrypoint: LOKI_PUSH_PASSWORD holds a \", a \\ or a control character, which Vector's TOML config cannot hold; give the account a URL-safe password (secrets.token_urlsafe)" "$VS"
 VV_ENV="STUB_VECTOR_IDS=v1 STUB_VECTOR_HEALTH=unhealthy STUB_VECTOR_IMAGE=$VECTOR_IMG" \
   vector_case "running and unhealthy is fatal, naming the Loki account" "[ERROR] vector is running (unhealthy), not running and healthy after 0 s"
 has "$OUT" "the Loki account vector-communications" || bad "verify: vector's unhealthy error names the Loki account" "$OUT"

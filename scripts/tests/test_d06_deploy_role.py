@@ -2230,7 +2230,11 @@ docker() {
     ok_log = "vector-entrypoint: the Docker API at tcp://docker-ro-proxy-1:2375/v1.43/containers/json answers, starting Vector"
     die = "vector-spiffe: no JWT-SVID from the SPIRE agent at /run/spire/agent/public/api.sock (agent down, or no entry)"
     refusal = "vector-entrypoint: LOKI_TLS=system needs LOKI_ADDRESS (the gateway's host:port)"
-    rc, so, calls, _ = run("check_vector_signin", STARTED=started, LOGS=ok_log)
+    # theOrg observability 5d0d4422, vector-entrypoint.sh (asyla #2463).
+    pw_refusal = ("vector-entrypoint: LOKI_PUSH_PASSWORD holds a \", a \\ or a control character, which Vector's TOML config "
+                  "cannot hold; give the account a URL-safe password (secrets.token_urlsafe)")
+    waiting = "vector-entrypoint: waiting for the Docker API at http://docker-ro-proxy-1:2375/v1.43/containers/json to answer"
+    rc, so, calls, _ = run("check_vector_signin", STARTED=started, LOGS=f"{waiting}\n{ok_log}")
     out.append(check("vector sign-in: running and healthy with no die or refusal line since the start passes; only its "
                      "state, the start time and the log since it are read",
                      rc == 0 and "[INFO] vector: running and healthy; no sign-in failure" in so
@@ -2257,7 +2261,8 @@ docker() {
     out.append(check("vector sign-in: not healthy in a heal is one reading, a [WARN], exit 0",
                      rc == 0 and sleeps == 0 and "[WARN] vector: vector-1 is 'restarting none'" in so
                      and "(a heal does not fail for it)" in so, repr((rc, so, sleeps))))
-    for name, line in (("SecretSpec's die line (vector-spiffe: )", die), ("vector-entrypoint's LOKI_TLS refusal", refusal)):
+    for name, line in (("SecretSpec's die line (vector-spiffe: )", die), ("vector-entrypoint's LOKI_TLS refusal", refusal),
+                       ("vector-entrypoint's LOKI_PUSH_PASSWORD refusal", pw_refusal)):
         rc, so, calls, _ = run("check_vector_signin", STARTED=started, LOGS=f"{ok_log}\n{line}")
         out.append(check(f"vector sign-in: {name} fails, the line shown", rc == 1
                          and f"[ERROR] vector: its log since this start has: {line}" in so, repr((rc, so))))

@@ -489,7 +489,8 @@ Loki account `vector-observability`, whose password it reads from OpenBao after 
    d06, and [deploy](#deploy) with `deploy_role.py`; its `verify` has to pass.
 
 `verify` checks, in order: `check_vector_signin` (vector-1 running and healthy within 90 s, one reading in a heal, so a
-SecretSpec that failed to read the password fails here; then no `vector-spiffe: ` or `vector-entrypoint: LOKI_TLS` line
+SecretSpec that failed to read the password fails here; then no `vector-spiffe: `, `vector-entrypoint: LOKI_TLS` or
+`vector-entrypoint: LOKI_PUSH_PASSWORD` line
 in vector-1's log since it started), then `check_vector_logs` (lines labelled `forwarder="vector-observability"` in Loki)
 and `check_vector_sink` (the loki sink's answers on `:9598`: no 401, 403 or error, 204s present). `check_vector_sink` reads
 Vector's counters since vector-1 started, so after one batch that was not retried (an error, a 401 or a 403) verify keeps
@@ -905,8 +906,8 @@ the trends retention is a size, the three blackbox self-probes, every target of 
 Prometheus (below), and (not on a replica) that Vector's container logs reach Loki: lines labelled
 `forwarder="vector-observability"` since `vector-1` started, 10 minutes at most (so a recreated Vector
 must ship its own; the last 10 minutes when its start time cannot be read), read from inside Loki
-(`loki-1`'s wget to `127.0.0.1:3100`, since asyla #1937), after its sign-in (`check_vector_signin`: no `vector-spiffe: ` or
-`vector-entrypoint: LOKI_TLS` line in its log since it started) and before its loki sink's answers (`check_vector_sink`:
+(`loki-1`'s wget to `127.0.0.1:3100`, since asyla #1937), after its sign-in (`check_vector_signin`: no `vector-spiffe: `,
+`vector-entrypoint: LOKI_TLS` or `vector-entrypoint: LOKI_PUSH_PASSWORD` line in its log since it started) and before its loki sink's answers (`check_vector_sink`:
 no 401, 403 or error since Vector started, 204s present; none yet only warns). Each waits up to `VERIFY_WAIT_S`, the targets up to
 `SCRAPE_GRACE_S` after the self-probes. For alert-relay and the gateways, each
 when its container exists, it then checks that the service read its secrets. alert-relay has one more wait of

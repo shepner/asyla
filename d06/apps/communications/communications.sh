@@ -67,13 +67,13 @@ SERVED_NAME="theorg.asyla.org"
 # (README.md, Vector by SPIFFE identity).
 # The container's name (compose.yml container_name), and the starts of the lines with which
 # theOrg's vector-secretspec/spiffe-entrypoint.sh (its die) and vector-entrypoint.sh (its
-# refusals of LOKI_TLS=system without an address or a password) exit at 4e83164e. At 76fcb224
-# vector-entrypoint.sh also refuses a password with `"`, `\` or a control character, in a line that
-# starts "vector-entrypoint: LOKI_PUSH_PASSWORD", which VECTOR_REFUSAL does not match (asyla's
-# passwords are token_urlsafe, loki_accounts.py).
+# refusals: LOKI_TLS=system without an address or a password, any other LOKI_TLS, and a
+# LOKI_PUSH_PASSWORD with `"`, `\` or a control character) exit at 76fcb224. Both are extended
+# regular expressions (grep -E). vector-entrypoint.sh's other lines, about the Docker API, are no
+# refusal and must not match (asyla #2463).
 VECTOR_CONTAINER="communications-vector-1"
 VECTOR_SPIFFE_DIE="vector-spiffe: "
-VECTOR_REFUSAL="vector-entrypoint: LOKI_TLS"
+VECTOR_REFUSAL="vector-entrypoint: LOKI_(TLS|PUSH_PASSWORD)"
 # Found by its compose labels (no container_name); one container is expected.
 RELAY_SERVICE="mail-relay"
 RELAY_TLS_NAME="mail-relay.asyla.org"

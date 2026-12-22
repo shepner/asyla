@@ -1255,9 +1255,12 @@ check_vector_logs() {
 }
 
 # vector-1's own lines that say it did not start Vector (theOrg vector-secretspec/spiffe-entrypoint.sh
-# die, vector-entrypoint.sh refuse, at 14476a2c): fixed text, with no value in it.
+# die, vector-entrypoint.sh refuse for LOKI_TLS and for a LOKI_PUSH_PASSWORD with `"`, `\` or a
+# control character, at 5d0d4422): fixed text, with no value in it. Both are extended regular
+# expressions (grep -E). vector-entrypoint.sh's lines about the Docker API are no refusal and must
+# not match (asyla #2463).
 VECTOR_SPIFFE_DIE="vector-spiffe: "
-VECTOR_REFUSAL="vector-entrypoint: LOKI_TLS"
+VECTOR_REFUSAL="vector-entrypoint: LOKI_(TLS|PUSH_PASSWORD)"
 VECTOR_NEEDS="it needs d06's SPIRE agent (d06/apps/workload-identity-agent), d05's SPIRE server and OpenBao, its image id on d05's list (deploy_role.py), and the Loki account vector-observability on loki-gateway; its log has the reason"
 
 # The last die or refusal line in vector-1's log since its start $1, cut to 300 characters; empty
