@@ -312,7 +312,7 @@ theOrg's Renovate checks the registry every hour and opens one merge request her
 three pins together (theOrg #2404). It never merges.
 
 1. The tag is the build's UTC time, so what is new is theOrg living-ops' `main` between the two
-   times. If its `docker-compose.yml`, `scripts/deploy.sh`, `scripts/smoke.sh` or DEPLOY.md changed,
+   times. The weekly rebuild has no new commits, only newer base images. If its `docker-compose.yml`, `scripts/deploy.sh`, `scripts/smoke.sh` or DEPLOY.md changed,
    carry that into `compose.yml` and `living-ops.sh` in the same merge request.
 2. By hand instead: pin all three by the new date-time tag and the digest the registry gives for it
    (a HEAD of the manifest with the pull token). The tests check the form. Nothing to do in Gitea:
