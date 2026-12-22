@@ -103,7 +103,10 @@
 #                  A DEST_DIR under /mnt/nas/ must lie inside a share's docker folder
 #                  (/mnt/nas/data1/docker/...), and that folder must be a mount point (else a missing
 #                  NFS mount would fill the local disk) that this user can write (a replica mounts
-#                  it read-only): refused otherwise. There the folders up to DEST_DIR are made, 700.
+#                  it read-only): refused otherwise. There each folder below the share's docker folder
+#                  down to DEST_DIR is made mode 700 (mkdir -m 700: the share's ACL overrides a
+#                  umask), one this user owns is set back to 700 on every run, and a symlinked one
+#                  is refused.
 #                  Written as this user (docker, uid 1003 on every host), never through sudo.
 #   snapshot-keep DEST_DIR KEEP [TOKEN_FILE|-]  snapshot, then keeps the newest KEEP (1-999) files
 #                  openbao-<node>-<UTC time>.snap in DEST_DIR, ordered by the time in the name
@@ -605,8 +608,13 @@ do_fingerprint() {
 
 # snapshot_dest DEST_DIR: refuses a folder snapshot must not write to; makes it where it may (the
 # header: under NAS_DIR only inside a mounted, writable share's docker folder).
+# Under NAS_DIR each level below the share's docker folder is made one at a time with mkdir -m 700:
+# nas01's share has an inherited ACL that overrides a umask (asyla #2446: umask 077 + mkdir -p left
+# openbao/ and openbao/snapshots/ at 777). On every run each level this user owns that is not 700
+# is set to 700; a level owned by another user is left as it is; the docker folder itself and
+# anything above it are never changed; a level that is a symlink is refused.
 snapshot_dest() {
-  local dest="$1" rest root p
+  local dest="$1" rest root p d
   plain_abs_path "$dest" || deny "DEST_DIR $dest is not an absolute path"
   case "$dest/" in "$DATA_DIR"/*|"$CONFIG_DIR"/*|"$ETC_DIR"/*) deny "DEST_DIR $dest is inside data/, config/ or $ETC_DIR" ;; esac
   case "$dest/" in
@@ -619,7 +627,17 @@ snapshot_dest() {
       p="$dest"
       while ! [ -e "$p" ]; do p="$(dirname "$p")"; done
       [ -d "$p" ] && [ -w "$p" ] || deny "$p is read-only or not writable by $(id -un) (a replica mounts the NAS read-only)"
-      [ -e "$dest" ] || (umask 077 && mkdir -p "$dest") || deny "could not make DEST_DIR $dest" ;;
+      d="$root"; rest="${dest#"$root"/}"
+      while [ -n "$rest" ]; do
+        d="$d/${rest%%/*}"
+        case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+        [ -L "$d" ] && deny "$d is a symlink: DEST_DIR $dest must not pass through a link"
+        [ -e "$d" ] || mkdir -m 700 "$d" || deny "could not make DEST_DIR $dest"
+        [ -d "$d" ] || deny "$d is not a directory (DEST_DIR $dest)"
+        if [ -O "$d" ] && [ "$(stat -c %a "$d" 2>/dev/null || stat -f %Lp "$d")" != 700 ]; then
+          chmod 700 "$d" || deny "could not set mode 700 on $d"
+        fi
+      done ;;
     *)
       if ! [ -e "$dest" ] && [ -d "$(dirname "$dest")" ] && [ -w "$(dirname "$dest")" ]; then mkdir -m 700 "$dest"; fi ;;
   esac

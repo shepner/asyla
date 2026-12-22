@@ -652,6 +652,36 @@ else bad "snapshot-keep prune" "rc=$rc left=[$left] want=[$want] $(tr '\n' ' ' <
 runx d05 "$E5" "$R5" "$T/token.in" snapshot "$ND"
 [ "$rc" -eq 0 ] && ! grep -q 'removed\|keep' "$T/out" && [ "$(ls "$ND"/openbao-*.snap | wc -l | tr -d ' ')" -ge 4 ] \
   && ok "snapshot (no KEEP) to the share removes nothing" || bad "snapshot no KEEP on the share" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+# Folder modes on the share (asyla #2446): nas01's inherited ACL overrides a umask, so each level is
+# made with mkdir -m 700 and set back to 700 on every run; the share's docker folder keeps its mode.
+chmod 775 "$NAS/data1/docker"
+: > "$STUB_STDIN"
+(umask 000 && runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$NAS/data1/docker/m1/m2/m3" 7; echo "$rc" > "$T/rc.sub")
+rc="$(cat "$T/rc.sub")"
+if [ "$rc" -eq 0 ] && [ "$(m "$NAS/data1/docker/m1")" = 700 ] && [ "$(m "$NAS/data1/docker/m1/m2")" = 700 ] \
+   && [ "$(m "$NAS/data1/docker/m1/m2/m3")" = 700 ] && [ "$(m "$NAS/data1/docker")" = 775 ]; then
+  ok "snapshot-keep under umask 000: each new level of a nested DEST_DIR is 700, the docker folder keeps 775"
+else bad "snapshot-keep nested levels under umask 000" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
+chmod 777 "$NAS/data1/docker/openbao" "$ND"
+: > "$STUB_STDIN"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$ND" 7
+if [ "$rc" -eq 0 ] && [ "$(m "$NAS/data1/docker/openbao")" = 700 ] && [ "$(m "$ND")" = 700 ] \
+   && [ "$(m "$NAS/data1/docker")" = 775 ]; then
+  ok "snapshot-keep sets existing 777 levels this user owns back to 700; the docker folder keeps 775"
+else bad "snapshot-keep repair of 777 levels" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
+ln -s "$NAS/data1/docker/openbao" "$NAS/data1/docker/linked"
+chmod 777 "$NAS/data1/docker/openbao"
+: > "$STUB_STDIN"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$NAS/data1/docker/linked/snapshots" 7
+expect_denied "snapshot-keep through a symlinked level refuses" "linked is a symlink"
+no_fetch && [ "$(m "$NAS/data1/docker/openbao")" = 777 ] && ok "a symlinked level: nothing read, its target's mode not changed" \
+  || bad "symlinked level" "$(m "$NAS/data1/docker/openbao")"
+ln -s "$NAS/data1/docker/openbao/snapshots" "$NAS/data1/docker/openbao/snaplink"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$NAS/data1/docker/openbao/snaplink" 7
+expect_denied "snapshot-keep to a DEST_DIR that is itself a symlink refuses" "snaplink is a symlink"
+rm "$NAS/data1/docker/linked" "$NAS/data1/docker/openbao/snaplink"
+chmod 755 "$NAS/data1/docker" "$NAS/data1/docker/openbao"
+# A level owned by another user (left as it is, not refused) needs root to set up: not tested here.
 unset STUB_MOUNTS OPENBAO_NAS_DIR
 unset STUB_SEAL_STATUS
 
