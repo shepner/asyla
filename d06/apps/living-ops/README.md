@@ -298,8 +298,6 @@ are `LIVING_OPS_HARNESS` and `GRAFANA_LOKI_UID` in `compose.yml`, and no credent
   in `scripts/tests/test_living_ops_sh.sh`), merge, install master on d06 (`build_host.py d06 build
   --only bootstrap --apply`), then `living_ops_holder.py deploy`. As with tickets, the install must
   come first. The collector removes `harness.json` and the page shows its examples again.
-- **Back to `f4a3654`:** revert the whole commit of this pin, not the three images alone: that
-  version's nginx has no `/harness.json` and sends it to sign-in (302), so this `verify` would fail.
 
 ## The route (asyla #1637)
 

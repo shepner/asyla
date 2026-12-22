@@ -53,8 +53,7 @@ import urllib.request
 ADMIN = "shepner"            # the site admin whose short-lived token deletes
 CONTAINER = "gitea"
 GITEA_DB = "/data/gitea/gitea.db"
-KEEP_DAYS = 7                # a build younger than this stays (the operator's rule, asyla #2395); Renovate
-                             # proposes a build once it is 3 days old
+KEEP_DAYS = 7                # a build younger than this stays (the operator's rule, asyla #2395)
 PIECE_AGE_S = 86400          # an untagged piece younger than this stays: its tag may still be on its way
 BUDGET_S = 40.0              # no deletion starts after this many seconds; PRUNE_BUDGET_S overrides it
 RUN_LABEL = "prune-images-"  # what the temporary tokens' names start with
