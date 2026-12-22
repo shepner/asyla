@@ -1219,10 +1219,10 @@ theOrg's Renovate checks the registry every hour and opens one merge request her
 from the table:
 
 1. See what is new. The tag is the build's UTC time, so it is what theOrg's `main` got between the old tag's time and the new
-   one's. Newest first, with the two times written as `2026-01-31T23:59:59Z` in place of `OLD` and `NEW`:
+   one's. The weekly rebuild has no new commits, only newer base images. Newest first, with the two times written as `2026-01-31T23:59:59Z` in place of `OLD` and `NEW`:
 
    ```sh
-   git -C ~/local/theOrg/projects/observability fetch origin && git -C ~/local/theOrg/projects/observability log --oneline --since=OLD --until=NEW origin/main -- PATHS
+   git -C ~/local/theOrg/projects/observability fetch origin && git -C ~/local/theOrg/projects/observability log --first-parent --oneline --since=OLD --until=NEW origin/main -- PATHS
    ```
 
 2. By hand only: read the digest. Put the new date-time tag in place of `TAG`. It is read-only and prints no secret, only the
