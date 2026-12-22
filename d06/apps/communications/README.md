@@ -348,7 +348,8 @@ identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay
   while the rest of the stack runs; the relay keeps trying by itself.
 - **A new pin**: theOrg's Renovate opens one merge request that moves `COMMS_TAG` and both pins in
   `compose.yml`, the mail relay's and vector's; a person or session merges it. The tag is the build's UTC time, so
-  what is new is theOrg communications' `main` between the two times. d04 keeps the images in Gitea by
+  what is new is theOrg communications' `main` between the two times. The weekly rebuild has no new
+  commits, only newer base images. d04 keeps the images in Gitea by
   itself ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)).
   Deploy the same day: from the 02:30 scripts update until the deploy, the 03:45 backup fails. Once
   d06 has the merged scripts (`build_host.py d06 build --only bootstrap --apply`):
