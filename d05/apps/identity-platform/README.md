@@ -78,6 +78,9 @@ are rebuilds, so the realm needs no `configure`; keycloak-spiffe's digest is new
 keycloak-configure `sha256:a55d6bd4…2f19`, keycloak-spiffe `sha256:481aeb64…6f2`, openldap
 `sha256:c9e668c9…051e`, openldap-backup `sha256:3fb34847…98a`, keycloak-backup
 `sha256:d2f1e00c…0d60e`, cutover-bundle `sha256:44e0bbdb…5696`.
+Since asyla #2466 (2026-12-22) all but the cutover bundle are pinned by theOrg's date-time tag, the
+build's UTC time (`YYYYMMDDhhmmss`), and theOrg's Renovate moves the pins ("A new theOrg build"
+below). So this history ends here; the pins themselves say what d05 should run.
 
 This folder is **M1** (agreed with theOrg): `up` creates the two networks, pulls the six images
 (keycloak-spiffe in place of upstream keycloak, which compose.yml still names),
@@ -104,9 +107,7 @@ one-shots (backups, keycloak-configure) are never started by `up`.
   `deploy/d05/compose.keycloak-spiffe.yml` (unchanged to `e9eb3598` but for `KC_BOOTSTRAP_ADMIN_*`)
   with two asyla changes, each said in its header:
   `KC_BOOTSTRAP_ADMIN_USERNAME` and `KC_BOOTSTRAP_ADMIN_PASSWORD` left out (as `compose.yml`), and
-  the image pinned by digest
-  (`gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:e9eb3598...@sha256:481aeb64...`, the
-  index digest), not by `${IDENTITY_PLATFORM_TAG}`. It replaces keycloak's image and environment
+  the image pinned by its own date-time tag and index digest, not by `${IDENTITY_PLATFORM_TAG}`. It replaces keycloak's image and environment
   (`environment: !override`: `compose.yml`'s list without `KC_DB_PASSWORD`, plus `OPENBAO_ADDR`,
   `OPENBAO_SPIFFE_ROLE`, `OPENBAO_CACERT` and `KEYCLOAK_SECRETSPEC_PROFILE`), adds `init: true` and
   mounts the external volume `workload-identity-agent-socket` read-only. `identity-platform.sh`
@@ -197,9 +198,9 @@ one-shots (backups, keycloak-configure) are never started by `up`.
   `POSTGRES_PASSWORD` is gone from `compose.yml`, and only `compose.keycloak-db-init.yml`, used by
   `init-db` alone, names it. Every one-shot that takes a value (keycloak-configure) takes it on
   stdin, as theOrg's merged main since `5dd8de6` (PR #88), and the keycloak-backup runs (backup, the restores, the
-  count checks) take none: they use keycloak-db's socket. openldap and the two backup images are pinned to `e9eb3598`
-  (`IDENTITY_PLATFORM_TAG` in `identity-platform.sh`); two images have their own pin, tag and
-  digest, keycloak-spiffe and keycloak-configure, both at `e9eb3598` too. Images are pulled with the theorg-registry token the
+  count checks) take none: they use keycloak-db's socket. openldap and the two backup images are pinned by
+  `IDENTITY_PLATFORM_TAG` in `identity-platform.sh`, a date-time tag; two images have their own pin, tag and
+  digest, keycloak-spiffe and keycloak-configure. Images are pulled with the theorg-registry token the
   workstation hands over at use (`pull_token_env`, as `IDENTITY_PLATFORM_REGISTRY_PULL_TOKEN`)
   through `docker-credential-identity-platform-env`, under a throwaway `DOCKER_CONFIG`.
 - Data: `/mnt/docker/IdentityPlatform/{ca,keycloak-db}` in M1. The system of record stays on the
@@ -209,6 +210,30 @@ one-shots (backups, keycloak-configure) are never started by `up`.
   the CA and starts keycloak-db alone. On an empty data dir it runs `init-db`'s steps itself with a
   throwaway password made at run time, never d05's; on an initialised one, a plain start with no
   value. `init-db` is refused on a replica. openldap and keycloak never start on a replica.
+
+## A new theOrg build
+
+theOrg's Renovate checks the registry every hour and opens one merge request here that moves the four
+pins together: `IDENTITY_PLATFORM_TAG` and `KEYCLOAK_CONFIGURE_IMAGE` in `identity-platform.sh`, and
+the images in `compose.yml` and `compose.keycloak-spiffe.yml` (theOrg #2404). It never merges.
+
+1. The tag is the build's UTC time, so what is new is theOrg identity-platform's `main` between the
+   two times. If `deploy/d05/` changed, carry that into the files here in the same merge request. If
+   `scripts/keycloak_realm.py`, `catalog.py` or `directory.py` changed what the realm gets, run
+   `configure` after the deploy ("Deploying the sign-in length (theOrg #1031)" below).
+2. By hand instead: the new date-time tag in all four places, with the digest the registry gives for
+   keycloak-configure and keycloak-spiffe. The tests check the form.
+3. Take a backup before the merge: `python3 tools/host_maintenance_run.py --task backup --hosts d05
+   --apps identity-platform` in `~/local/asyla`.
+4. Merge, then at once install master on d05 and run `keycloak_holder.py deploy` ("Keycloak through
+   SecretSpec (theOrg #1716)", The commands). Until that deploy, `verify` and the
+   nightly 03:45 backup fail. It recreates openldap and keycloak, so sign-in is down once;
+   keycloak-db keeps running.
+5. Check the directory's password with `check-admin-bind` (the next section), then sign in at
+   https://id.asyla.org.
+
+To go back: revert the merge, then step 4 again. The old build stays in the registry only while master
+pins it or it is under 7 days old (`d04/apps/gitea/README.md`, How a pinned image is kept).
 
 ## openldap's passwords (theOrg #1891)
 
@@ -260,7 +285,7 @@ keycloak-configure.
   ```
   cd ~/scripts/d05/apps/identity-platform
   export IDENTITY_PLATFORM_ROOT=/mnt/docker/IdentityPlatform
-  export IDENTITY_PLATFORM_TAG="$(sed -n 's/^IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-\([0-9a-f]\{40\}\)}"$/\1/p' identity-platform.sh)"
+  export IDENTITY_PLATFORM_TAG="$(sed -n 's/^IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-\([0-9]\{14\}\)}"$/\1/p' identity-platform.sh)"
   echo "$IDENTITY_PLATFORM_TAG"
   o="$(mktemp -d)"
   printf 'services:\n  openldap:\n    environment:\n      - KEEP_EXISTING_CONFIG=false\n      - LDAP_ADMIN_PASSWORD\n      - LDAP_CONFIG_PASSWORD\n' > "$o/init.yml"
@@ -273,7 +298,7 @@ keycloak-configure.
   rm -r "$o"
   ```
 
-  The tag line must print 40 hex characters (it reads the pin from the script; never source it).
+  The tag line must print 14 digits (it reads the pin from the script; never source it).
   The first `up` initialises the directory with the value (osixia's bootstrap and TLS); the second
   recreates openldap as `compose.yml` has it, `KEEP_EXISTING_CONFIG=true` and no value, which keeps
   that password (the lab's recreate case); `ldapwhoami` must print `dn:cn=admin,dc=theorg,dc=local`.
@@ -351,12 +376,11 @@ reads it (`KC_DB_PASSWORD` through SecretSpec, "Keycloak through SecretSpec (the
 
 ### Deploying #1891 (from 2c9beed9)
 
-d05 runs the tree before this change: `IDENTITY_PLATFORM_TAG` `2c9beed9`, with keycloak-db and
+d05 ran the tree before this change: `IDENTITY_PLATFORM_TAG` `2c9beed9`, with keycloak-db and
 openldap taking their values from compose. The order, each command run alone from the workstation:
 
-1. **Before the merge**: nothing to do in Gitea. A new tag is the full theOrg commit, merged within 7
-   days of its publish; d04's nightly pruner keeps every build that master pins
-   (`d04/apps/gitea/README.md`, How a pinned image is kept).
+1. **Before the merge**: nothing to do in Gitea; d04's nightly pruner keeps every build that master
+   pins (`d04/apps/gitea/README.md`, How a pinned image is kept).
 2. **Merge, then at once**, not at the 02:30 updater: the bootstrap, then the apps build, back to
    back. Once master reaches d05, the nightly backup (03:45, host-maintenance
    `config/maintenance.toml`) runs this tree's `identity-platform.sh backup`: before the apps build
@@ -436,13 +460,12 @@ openldap taking their values from compose. The order, each command run alone fro
 
 ### Deploying #1634 (from e2f17119; Living Ops sign-in, asyla #1948)
 
-d05 runs `IDENTITY_PLATFORM_TAG` `e2f17119`. The change moves the tag to `cb177851` and nothing
+d05 ran `IDENTITY_PLATFORM_TAG` `e2f17119`. The change moved the tag to `cb177851` and nothing
 else here; the realm's new client and the cookie secret come only from `configure`. Each command
 is run alone from the workstation, with the operator's approval of that command:
 
 1. **Before the merge**: nothing to do in Gitea. `cb177851f7f7fab9957650f732655fa883970b40` is
-   publish-images run 35400. A later tag is pinned as in #1891 step 1 (`d04/apps/gitea/README.md`, How
-   a pinned image is kept).
+   publish-images run 35400. A later build: "A new theOrg build" above.
 2. **Merge, then at once**, not at the 02:30 updater, the bootstrap, then the apps build, back to
    back (the nightly backup at 03:45 would otherwise run this tree's `backup`, which pulls the
    `cb177851` ops images with no registry login, as in #1891 step 2):
@@ -1056,7 +1079,7 @@ backup. So it exits 0 only when every step passed, in this order (theOrg `DEPLOY
    password (theOrg #1891): keycloak-backup reaches keycloak-db over its socket (the
    `keycloak-db-socket` volume, `PGHOST=/var/run/postgresql`, `network_mode: none`), and theOrg's
    verify needs no password. The nightly run takes no value, and keycloak-db's environment holds
-   none. On a tag before theOrg's socket change (`e9eb3598`, the pin here, is after it) this step fails closed
+   none. On a build before theOrg's socket change (`e2f17119`, 2026-12) this step fails closed
    ("keycloak-db's password (theOrg #1891)", the dependency).
 3. Each copy (`openldap-backup/`, `backup/`) mirrored to
    `/mnt/nas/data1/docker/IdentityPlatform/mirror/{openldap,keycloak}` once

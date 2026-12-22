@@ -15,7 +15,7 @@
 # without PKCE; asyla #645), 2c9beed9 (#113-#115: Keycloak through SecretSpec, theOrg #1716),
 # e2f17119 (#116: no long-running password, theOrg #1891), cb177851 (#119: Keycloak client
 # living-ops, theOrg #1634) and e9eb3598 (#124; every image, the old builds left the registry,
-# asyla #2395), M1 only: keycloak-db alone
+# asyla #2395); its images are pinned by date-time tag since asyla #2466. M1 only: keycloak-db alone
 # (d05/apps/identity-platform/README.md).
 # The workload-identity and workload-identity-agent [[app]]s are theOrg's SPIRE (asyla #1745): the
 # server's side, for every host, and this host's agent, from theOrg workload-identity DEPLOY.md at
@@ -77,8 +77,8 @@ path = "/etc/asyla/openbao/seal.key"
 owner = "62100:62100"
 mode = "600"
 
-# theOrg's identity-platform (d05/apps/identity-platform; DEPLOY.md "Production on d05" at d706369c; pinned to e9eb3598, keycloak-spiffe and
-# keycloak-configure too, each its own pin),
+# theOrg's identity-platform (d05/apps/identity-platform; DEPLOY.md "Production on d05" at d706369c; theOrg's
+# images pinned by date-time tag, keycloak-spiffe and keycloak-configure each by its own pin),
 # M1: its networks, images and root CA, and keycloak-db alone; openldap and keycloak start only at
 # the M5 cutover, after a restore. Keycloak gets its database password from OpenBao by its SPIFFE
 # identity, through SecretSpec (compose.keycloak-spiffe.yml; theOrg #1716): no value here reaches it,

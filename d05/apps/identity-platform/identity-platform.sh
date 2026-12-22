@@ -28,6 +28,8 @@
 # openldap, keycloak-backup, openldap-backup, keycloak-configure, keycloak-spiffe or the cutover
 # bundle changed, nor anything under deploy/d05/ (git diff, read 2026-12-20); PRs 121-124 changed
 # Dex clients and publish_images.sh, none of it on d05. The images are rebuilds.
+# Since asyla #2466 the pins are theOrg's date-time tags, which Renovate moves (README.md, A new
+# theOrg build), so this history ends here.
 # Keycloak through SecretSpec (theOrg #1716): every compose call names compose.yml, then
 # compose.keycloak-spiffe.yml (COMPOSE_F), so keycloak runs theOrg's keycloak-spiffe image, which
 # reads KC_DB_PASSWORD from OpenBao by its SPIFFE identity (d05/identity-platform/keycloak); no
@@ -320,23 +322,19 @@ fi
 DOCKER_DL="${DOCKER_DL:-/mnt/docker}"
 APP_ROOT="$DOCKER_DL/IdentityPlatform"
 IDENTITY_PLATFORM_ROOT="$APP_ROOT"
-# theOrg's openldap and two backup images are pinned to the commit this folder is written from
-# (keycloak-configure has its own pin since theOrg #1031, KEYCLOAK_CONFIGURE_IMAGE below); the two upstream
-# images (keycloak, postgres) are pinned by digest in compose.yml, and keycloak-spiffe, which
-# replaces upstream keycloak, by its own tag and digest in compose.keycloak-spiffe.yml, which this
-# tag does not move (2c9beed9 there from e2f17119 to cb177851 here, then e9eb3598 with this tag
-# when the old builds left the registry, asyla #2395; a new digest needs keycloak_holder.py). A new tag here is
-# the full theOrg commit, merged within 7 days of its publish; d04's nightly prune-images keeps every
-# build that master pins (d04/apps/gitea/README.md, How a pinned image is kept). A pin by hand: IDENTITY_PLATFORM_TAG_OVERRIDE=<a theOrg main sha whose images are published>.
-IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-e9eb3598889a2cd0393c151762bcb827ef6e95ac}"
+# theOrg's openldap and two backup images are pinned by this date-time tag: their build's UTC time,
+# YYYYMMDDhhmmss (asyla #2466). Renovate moves it with keycloak-configure's pin (KEYCLOAK_CONFIGURE_IMAGE
+# below, compose.yml) and keycloak-spiffe's (compose.keycloak-spiffe.yml), each by its own tag and
+# digest; a new keycloak-spiffe digest needs keycloak_holder.py (README.md, A new theOrg build). The two
+# upstream images (keycloak, postgres) are pinned by digest in compose.yml. d04's nightly prune-images
+# keeps every build that master pins (d04/apps/gitea/README.md, How a pinned image is kept). Another
+# tag for one run: IDENTITY_PLATFORM_TAG_OVERRIDE=<a tag that theOrg published>.
+IDENTITY_PLATFORM_TAG="${IDENTITY_PLATFORM_TAG_OVERRIDE:-20261222212618}"
 REGISTRY="gitea.asyla.org"
 export IDENTITY_PLATFORM_ROOT IDENTITY_PLATFORM_TAG
-# keycloak-configure's own pin (theOrg #1031: identity-platform PR 120's merge da1d0ca0, the sign-in
-# length; then e9eb3598, the same sources, when da1d0ca0's build left the registry, asyla #2395),
-# so a realm change recreates no container: the same text as compose.yml's image, which a test
-# compares. IDENTITY_PLATFORM_TAG_OVERRIDE does not move it. Pinned by digest, so d04 keeps it in
-# Gitea (d04/apps/gitea/README.md, How a pinned image is kept).
-KEYCLOAK_CONFIGURE_IMAGE="$REGISTRY/theorg/identity-platform-keycloak-configure:e9eb3598889a2cd0393c151762bcb827ef6e95ac@sha256:a55d6bd4c878701cc2d002f9da7dbc84e0a570ceb3ec3737550b327f418c2f19"
+# keycloak-configure's own pin (theOrg #1031): the same text as compose.yml's image, which a test
+# compares. IDENTITY_PLATFORM_TAG_OVERRIDE does not move it.
+KEYCLOAK_CONFIGURE_IMAGE="$REGISTRY/theorg/identity-platform-keycloak-configure:20261222212618@sha256:0d52446ba7feeaeb8bd79ae70a84223453f86a29fefbf389f9b539652a9ae53b"
 
 # theOrg's root, "theOrg-v2 Root CA" (expires 2036-08-29), copied from internal-access
 # hosts/d03/upstream-ca/theorg-v2-root.pem (byte-identical to step-ca's /roots.pem, read

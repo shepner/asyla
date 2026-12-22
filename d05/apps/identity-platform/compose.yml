@@ -10,10 +10,10 @@
 # IDENTITY_PLATFORM_ROOT and IDENTITY_PLATFORM_TAG, names compose.keycloak-spiffe.yml after this
 # file on every compose call (and compose.keycloak-db-init.yml after both for init-db's one start
 # alone), and keeps M1's rule: only keycloak-db starts.
-# Pinned to theOrg's merged main e9eb3598889a2cd0393c151762bcb827ef6e95ac (the #124 merge,
-# 2026-12-15), whose images are published; it replaced cb177851 (the #119 merge, theOrg #1634:
-# Keycloak client living-ops) when cb177851's builds left the registry (asyla #2395), and from
-# cb177851 to e9eb3598 nothing under deploy/d05/ changed; from e2f17119 (the #116 merge,
+# theOrg's images are pinned by date-time tag, the build's UTC time, which Renovate moves (asyla
+# #2466; README.md, A new theOrg build). How the example changed on the way to e9eb3598 (the #124
+# merge, 2026-12-15): from cb177851 (the #119 merge, theOrg #1634: Keycloak client living-ops) to
+# e9eb3598 nothing under deploy/d05/ changed; from e2f17119 (the #116 merge,
 # theOrg #1891) to cb177851 nothing under deploy/d05/ changed; from d706369c to 10b25f39 nothing under deploy/d05/ changed,
 # from 10b25f39 to 2c9beed9 (the #115 merge: Keycloak through SecretSpec, theOrg #1716) only
 # deploy/d05/compose.keycloak-spiffe.yml was added (asyla's copy is compose.keycloak-spiffe.yml
@@ -216,12 +216,10 @@ services:
     mem_limit: 1g
 
   # keycloak_realm.py in network mode, one-shot, profile ops. On identity-platform-net ONLY.
-  # Pinned on its own since theOrg #1031 (identity-platform PR 120's merge, the sign-in length), not
-  # by IDENTITY_PLATFORM_TAG, so a realm change recreates no container; at e9eb3598 since da1d0ca0's
-  # build left the registry (the same sources; asyla #2395). identity-platform.sh's
+  # Pinned on its own since theOrg #1031, not by IDENTITY_PLATFORM_TAG. identity-platform.sh's
   # KEYCLOAK_CONFIGURE_IMAGE is the same text; a test compares them.
   keycloak-configure:
-    image: gitea.asyla.org/theorg/identity-platform-keycloak-configure:e9eb3598889a2cd0393c151762bcb827ef6e95ac@sha256:a55d6bd4c878701cc2d002f9da7dbc84e0a570ceb3ec3737550b327f418c2f19
+    image: gitea.asyla.org/theorg/identity-platform-keycloak-configure:20261222212618@sha256:0d52446ba7feeaeb8bd79ae70a84223453f86a29fefbf389f9b539652a9ae53b
     profiles: [ops]
     restart: "no"
     environment:
