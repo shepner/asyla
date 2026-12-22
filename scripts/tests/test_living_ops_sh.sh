@@ -226,12 +226,14 @@ UP="docker compose up -d --no-build --force-recreate"
 LEAF_RUN="docker run --rm --pull never --network none -v living-ops-tls-certs:/tls:ro --entrypoint sh $WEB_IMG -c "
 
 # ---- the images compose.yml pins (read above): the stub needs all four
-P='c6e73e24bed48cec7e7d67404e961f7a008d8edf'
-if [ "$COLL_IMG" = "gitea.asyla.org/theorg/living-ops-collector:$P@sha256:6ef03afaff750a4d86ad1c15918a6e87d53da6dce21475712cf2c62ac4c27dc1" ] \
-    && [ "$PROXY_IMG" = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:$P@sha256:1652d1260ebb86bffdd2ace5df0d9be9593c88106c12d148c6f5776df6a79502" ] \
-    && [ "$WEB_IMG" = "gitea.asyla.org/theorg/living-ops-nginx-tls:$P@sha256:70d2d271a4c95c140bb703f7f158994d87e2a4a80ca6051c9c29aa0123de03aa" ] \
-    && [ "$SEED_IMG" = gitea.asyla.org/theorg/hub-docs-seed:latest ]; then
-  ok "compose.yml pins the collector, oauth2-proxy and the web at theOrg c6e73e2 by the handed digests; hub-data is hub-docs-seed:latest"
+# The form, not the values: Renovate moves the pins (asyla #2466). One tag: the three come from one build.
+P="${COLL_IMG#*:}"; P="${P%%@*}"
+D='@sha256:[0-9a-f]{64}$'
+if [[ "$P" =~ ^[0-9]{14}$ && "$COLL_IMG" =~ ^gitea\.asyla\.org/theorg/living-ops-collector:$P$D \
+    && "$PROXY_IMG" =~ ^gitea\.asyla\.org/theorg/living-ops-oauth2-proxy:$P$D \
+    && "$WEB_IMG" =~ ^gitea\.asyla\.org/theorg/living-ops-nginx-tls:$P$D \
+    && "$SEED_IMG" = gitea.asyla.org/theorg/hub-docs-seed:latest ]]; then
+  ok "compose.yml pins the collector, oauth2-proxy and the web by one date-time tag and their digests; hub-data is hub-docs-seed:latest"
 else bad "compose.yml's images" "$COLL_IMG | $PROXY_IMG | $WEB_IMG | $SEED_IMG"; fi
 if [ "$(grep -cE '^      - "?[0-9.]*:?[0-9]+:[0-9]+"?$' "$APP_DIR/compose.yml")" = 1 ] \
     && grep -qxF '      - "10.0.0.65:3042:443"' "$APP_DIR/compose.yml" && ! grep -qE '^ +build:' "$APP_DIR/compose.yml" \

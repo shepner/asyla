@@ -42,7 +42,6 @@ OK_LINE = (C_OK + " (data.json since its start: prometheus real, no HTTP 401/403
            + CID + ")")
 PROXY_OK_LINE = P_OK + " (healthy since 2026-12-07T14:00:05Z; image " + PID + ")"
 VERIFY_OUT = f"[INFO] collector healthy\n{OK_LINE}\n{PROXY_OK_LINE}\n[INFO] web healthy, publishing 443/tcp -> 10.0.0.65:3042 only\n"
-PIN = "c6e73e24bed48cec7e7d67404e961f7a008d8edf"
 
 
 def _no_contact(*a, **kw):
@@ -153,24 +152,23 @@ class LivingOpsHolderTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r'^  wait_healthy ', text, re.M)), 2)
         self.assertGreater(lh.VERIFY_TIMEOUT, 3 * wait + 4 * req + 60)
 
-    def test_pins_are_compose_yml_at_c6e73e2(self):
-        self.assertEqual(self.pins, {
-            "collector": f"gitea.asyla.org/theorg/living-ops-collector:{PIN}@sha256:"
-                         "6ef03afaff750a4d86ad1c15918a6e87d53da6dce21475712cf2c62ac4c27dc1",
-            "oauth2-proxy": f"gitea.asyla.org/theorg/living-ops-oauth2-proxy:{PIN}@sha256:"
-                            "1652d1260ebb86bffdd2ace5df0d9be9593c88106c12d148c6f5776df6a79502"})
-        for service, pin in self.pins.items():
-            self.assertTrue(lh.pin_ref(service).fullmatch(pin))
+    def test_pins_are_compose_ymls_by_date_time_tag(self):
+        # The form, not the values: Renovate moves the pins (asyla #2466).
+        self.assertEqual(list(self.pins), ["collector", "oauth2-proxy"])
+        for service, name in (("collector", "living-ops-collector"), ("oauth2-proxy", "living-ops-oauth2-proxy")):
+            self.assertRegex(self.pins[service],
+                             rf"^gitea\.asyla\.org/theorg/{name}:[0-9]{{14}}@sha256:[0-9a-f]{{64}}$")
 
     def test_unpinned_or_other_image_stops(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "compose.yml"
-            good_c = "gitea.asyla.org/theorg/living-ops-collector:" + "a" * 40 + "@sha256:" + "b" * 64
-            good_p = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:" + "a" * 40 + "@sha256:" + "b" * 64
+            good_c = "gitea.asyla.org/theorg/living-ops-collector:" + "20261222212356" + "@sha256:" + "b" * 64
+            good_p = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:" + "20261222212356" + "@sha256:" + "b" * 64
             for service, c_img, p_img in (
                     ("collector", "gitea.asyla.org/theorg/living-ops-collector:latest", good_p),
-                    ("collector", "gitea.asyla.org/theorg/living-ops-collector:" + "a" * 40, good_p),
-                    ("collector", "gitea.asyla.org/theorg/living-ops-nginx-tls:" + "a" * 40 + "@sha256:" + "b" * 64, good_p),
+                    ("collector", "gitea.asyla.org/theorg/living-ops-collector:" + "a" * 40 + "@sha256:" + "b" * 64, good_p),
+                    ("collector", "gitea.asyla.org/theorg/living-ops-collector:" + "20261222212356", good_p),
+                    ("collector", "gitea.asyla.org/theorg/living-ops-nginx-tls:" + "20261222212356" + "@sha256:" + "b" * 64, good_p),
                     ("oauth2-proxy", good_c, "gitea.asyla.org/theorg/living-ops-oauth2-proxy:latest"),
                     ("oauth2-proxy", good_c, good_c),
                     ("oauth2-proxy", good_c, "")):
@@ -185,8 +183,8 @@ class LivingOpsHolderTest(unittest.TestCase):
     def test_reads_each_services_image_not_another_services(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "compose.yml"
-            c = "gitea.asyla.org/theorg/living-ops-collector:" + "c" * 40 + "@sha256:" + "d" * 64
-            o = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:" + "e" * 40 + "@sha256:" + "f" * 64
+            c = "gitea.asyla.org/theorg/living-ops-collector:" + "20261222212356" + "@sha256:" + "d" * 64
+            o = "gitea.asyla.org/theorg/living-ops-oauth2-proxy:" + "20261222212356" + "@sha256:" + "f" * 64
             p.write_text("services:\n  hub-data:\n    image: gitea.asyla.org/theorg/hub-docs-seed:latest\n"
                          f"  collector:\n    image: {c}\n  oauth2-proxy:\n    # a comment\n    image: {o}\n"
                          "  web:\n    image: x\n")
@@ -276,7 +274,7 @@ class LivingOpsHolderTest(unittest.TestCase):
         self.assertIn(TOKEN_ENV, self.one_error(err, "images"))
 
     def test_add_images_without_a_pin(self):
-        old = "gitea.asyla.org/theorg/living-ops-collector:" + "a" * 40 + "@sha256:" + "c" * 64
+        old = "gitea.asyla.org/theorg/living-ops-collector:" + "20261222212356" + "@sha256:" + "c" * 64
         for listed, missing in (([old, "proxy"], "collector"), (["collector"], "oauth2-proxy")):
             with self.subTest(missing=missing):
                 answers = self.ok_answers("add")

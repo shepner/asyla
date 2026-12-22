@@ -10,7 +10,7 @@ it. This script puts both ids there. Run on the workstation, from ~/local/asyla 
 from the credentials capability). The app needs no start value, only the pull token (d06/host.toml
 [[app]] living-ops pull_token_env).
 
-For a new pin (compose.yml's collector or oauth2-proxy image; README.md, A new theOrg commit) or the
+For a new pin (compose.yml's collector or oauth2-proxy image; README.md, A new theOrg build) or the
 first move, the one command is deploy: add, the deploy, only:
 
     cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- \\
@@ -73,7 +73,7 @@ import build_host  # noqa: E402
 
 HOST, APP = "d06", "living-ops"
 # Per compose.yml service: its SPIFFE ID (the same as d05's hostid/spiffe-roles.json holder: the test
-# checks), its image as compose.yml must write it (theOrg's commit tag and the registry digest), and
+# checks), its image as compose.yml must write it (theOrg's date-time tag and the registry digest), and
 # the start of living-ops.sh verify's line once it is proven on that identity. In this order.
 HOLDERS = {
     "collector": {
@@ -103,12 +103,12 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def pin_ref(service: str) -> re.Pattern:
-    return re.compile(rf"gitea\.asyla\.org/theorg/{re.escape(HOLDERS[service]['image'])}:[0-9a-f]{{40}}"
+    return re.compile(rf"gitea\.asyla\.org/theorg/{re.escape(HOLDERS[service]['image'])}:[0-9]{{14}}"
                       rf"@sha256:[0-9a-f]{{64}}")
 
 
 def pin_form(service: str) -> str:
-    return f"gitea.asyla.org/theorg/{HOLDERS[service]['image']}:<40 hex>@sha256:<64 hex>"
+    return f"gitea.asyla.org/theorg/{HOLDERS[service]['image']}:<14 digits>@sha256:<64 hex>"
 
 
 class Stop(Exception):
