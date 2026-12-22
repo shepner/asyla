@@ -218,7 +218,7 @@ pins together: `IDENTITY_PLATFORM_TAG` and `KEYCLOAK_CONFIGURE_IMAGE` in `identi
 the images in `compose.yml` and `compose.keycloak-spiffe.yml` (theOrg #2404). It never merges.
 
 1. The tag is the build's UTC time, so what is new is theOrg identity-platform's `main` between the
-   two times. If `deploy/d05/` changed, carry that into the files here in the same merge request. If
+   two times. The weekly rebuild has no new commits, only newer base images. If `deploy/d05/` changed, carry that into the files here in the same merge request. If
    `scripts/keycloak_realm.py`, `catalog.py` or `directory.py` changed what the realm gets, run
    `configure` after the deploy ("Deploying the sign-in length (theOrg #1031)" below).
 2. By hand instead: the new date-time tag in all four places, with the digest the registry gives for
@@ -333,8 +333,8 @@ reads it (`KC_DB_PASSWORD` through SecretSpec, "Keycloak through SecretSpec (the
   has today (inference: before this change it could read the value with `docker inspect`).
 - The dependency: keycloak-backup needs theOrg identity-platform's `scripts/keycloak_backup.sh`
   change in which `require_password` accepts a socket `PGHOST` with no password, in the published
-  keycloak-backup image. That change is #116, merged as `e2f17119`, the `IDENTITY_PLATFORM_TAG`
-  here. On an older tag keycloak-backup fails closed with "no password": `backup` exits 1 at its
+  keycloak-backup image. That change is #116, merged as `e2f17119`.
+  On an older image keycloak-backup fails closed with "no password": `backup` exits 1 at its
   step 2, so the nightly backup fails, and (inference, the same check) so do `count-check`,
   `restore-keycloak`, `restore-mirror` and `mirror-check`.
 - `init-db` is the one place the value is passed, once, into an empty data dir. It reads

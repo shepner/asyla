@@ -272,7 +272,7 @@ class ThisRepo(unittest.TestCase):
                     # A mount target (x:/run/theorg/f.pem:ro) names a file, not an image: list skips it too.
                     if not (re.search(r":/[^\s:]*/$", line[:found.start()]) and re.search(r":r[ow]$", found.group())):
                         named.add(found.group())
-        for part in (r":[0-9a-f]{40}$", r":[0-9a-f]{40}@", r":\$\w", r":\$\{"):     # each form is in the repo today,
+        for part in (r":[0-9a-f]{40}$", r":[0-9]{14}@", r":\$\w", r":\$\{"):     # each form is in the repo today,
             self.assertTrue([ref for ref in named if re.search(part, ref)] or part == r":[0-9a-f]{40}$", part)
         have = {ref.split("/", 1)[1] for ref in listed(self.out)}
 
