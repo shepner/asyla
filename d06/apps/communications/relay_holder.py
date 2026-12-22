@@ -8,8 +8,16 @@ communications, that service, on d06, and only while it runs an image whose id d
 hostid/image-digests.json lists for it. This script puts the id there. Run on the workstation, from
 ~/local/asyla (the values come from the credentials capability).
 
-For a new pin (compose.yml's image of the service; README.md, Mail relay, and Vector by SPIFFE
-identity) or the first move, the one command is deploy: add, the deploy, only. Its names are
+When both services' pins in compose.yml move, as in Renovate's merge requests (README.md, Mail relay, A
+new pin), run three steps once d06 has the new scripts:
+1. --service vector add
+2. deploy (the mail relay's add, the whole app, only)
+3. --service vector only
+deploy for one service recreates the other too, on an image d05 does not list, and that one gets no
+identity: hence step 1.
+
+When one service's pin moves alone, or for its first move, the one command is deploy: add, the deploy,
+only. Its names are
 d06/host.toml [[app]] communications pull_token_env and start_env, for either service (the deploy is
 the whole app's). Add a start_env_optional pair (the Staff workers' NATS users) only once its OpenBao
 record exists: credentials.py exec refuses a name whose record is missing, and none of the four
@@ -90,14 +98,14 @@ HOST, APP = "d06", "communications"
 SERVICES = {
     "mail-relay": {
         "spiffe_id": "spiffe://theorg.asyla.org/d06/communications/mail-relay",
-        "pin_ref": r"gitea\.asyla\.org/theorg/communications-mail-relay:[0-9a-f]{40}@sha256:[0-9a-f]{64}",
-        "pin_form": "gitea.asyla.org/theorg/communications-mail-relay:<40 hex>@sha256:<64 hex>",
+        "pin_ref": r"gitea\.asyla\.org/theorg/communications-mail-relay:[0-9]{14}@sha256:[0-9a-f]{64}",
+        "pin_form": "gitea.asyla.org/theorg/communications-mail-relay:<14 digits>@sha256:<64 hex>",
         "verify_ok": "[INFO] mail-relay healthy, signed in by its SPIFFE identity",
     },
     "vector": {
         "spiffe_id": "spiffe://theorg.asyla.org/d06/communications/vector",
-        "pin_ref": r"gitea\.asyla\.org/theorg/communications-vector-spiffe:[0-9a-f]{40}@sha256:[0-9a-f]{64}",
-        "pin_form": "gitea.asyla.org/theorg/communications-vector-spiffe:<40 hex>@sha256:<64 hex>",
+        "pin_ref": r"gitea\.asyla\.org/theorg/communications-vector-spiffe:[0-9]{14}@sha256:[0-9a-f]{64}",
+        "pin_form": "gitea.asyla.org/theorg/communications-vector-spiffe:<14 digits>@sha256:<64 hex>",
         "verify_ok": "[INFO] vector started by SecretSpec",
     },
 }

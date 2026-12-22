@@ -5,7 +5,7 @@ exporter, chat-api with its PostgreSQL message store, the Vikunja webhook bridge
 and the stack's vector. asyla deploys it here from theOrg communications `docker-compose.yml` and
 `DEPLOY.md` at `beff7c55` (`beff7c55c9880facd23a1c289f667de5c1692795`, the #40 merge, 2026-11-09),
 the commit the asyla hub backlog item "d06: deploy theOrg communications at beff7c55" names. The
-images are pinned to a later commit, `76fcb224` (below, Images and the tag pin).
+images are pinned to a later build (below, Images and the tag pin).
 theOrg's own deploy does not target d06.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
@@ -65,27 +65,23 @@ theOrg's own deploy does not target d06.
 
 `gitea.asyla.org/theorg/communications-{nats,chat-api,webhook-to-mq,backup}`, all at one tag
 (vector has its own, below):
-`COMMS_TAG` in `communications.sh`, `76fcb224b5e7cac332f6fb4ba25a96756f0c3618`: theOrg
-communications' main after PRs 65-68 (asyla #2395: the registry had lost the pin before it,
-`bb6554cd`, PR 64's merge, theOrg #1031, whose Home page links start the Keycloak sign-in by
-themselves). No source of these four images changed from `bb6554cd` to `76fcb224`: they are
-rebuilds. The tag is the bare sha, as a push to theOrg's main publishes it. A new pin is the full
-commit: merge it within 7 days of the image's publish, and d04's nightly pruner keeps it while master
-pins it ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept));
+`COMMS_TAG` in `communications.sh`, the UTC time of theOrg communications' build, `YYYYMMDDhhmmss`
+(asyla #2466). theOrg's Renovate opens the merge request that moves it, together with the pins of
+vector and the mail relay (below, Mail relay, A new pin). Merge it within 7 days of the build, and
+d04's nightly pruner keeps the build while master pins it
+([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept));
 the build before it stays only while it is pinned somewhere on master or under 7 days old. Deploy it
 the same day: once d06 has the new
 script, `backup` needs the new backup image, and the nightly run has no pull token to get it.
-Unlike ticketing this does not follow `latest`: the hand-off names a commit. Pin another by hand with `COMMS_TAG_OVERRIDE=<a theOrg sha whose images are published>` in the call's
-environment, then `communications.sh backup update up verify`. Third-party images are pinned:
+Unlike ticketing this does not follow `latest`. Pin another by hand with
+`COMMS_TAG_OVERRIDE=<a published theOrg tag>` in the call's environment, then `communications.sh backup update up verify`. Third-party images are pinned:
 `natsio/prometheus-nats-exporter:0.20.2` by version, and `postgres:16-bookworm` by the digest of
 its multi-arch index (16.15, read with `docker buildx imagetools inspect` on 2026-11-10; to move
 it, read the index digest the same way and change `compose.yml`).
 
 vector is pinned by digest in `compose.yml`, as the mail relay is, not by a tag in
 `communications.sh` (theOrg #1892; below, Vector by SPIFFE identity):
-`communications-vector-spiffe:76fcb224b5e7cac332f6fb4ba25a96756f0c3618@sha256:d202dbc3...b62`
-(theOrg communications' main after PRs 65-68, Vector 0.56; `4e83164e`, PR 61's merge, until asyla
-#2395), whose vector reads the Docker API through the read-only proxy (asyla #1844) and gets its
+`communications-vector-spiffe`, by its date-time tag and digest, whose vector reads the Docker API through the read-only proxy (asyla #1844) and gets its
 Loki password by its SPIFFE identity. Since `4e83164e` its entrypoint requires `LOKI_ADDRESS` and
 refuses a password with `"`, `\` or a control character; asyla sets the first, and its passwords are
 URL-safe. Never one before 696e155 behind the proxy: Vector 0.40 never reopened its events stream
@@ -284,10 +280,9 @@ at `aa1af97a` (theOrg #1097, design v3). Since asyla #1861 it signs in to OpenBa
 identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay-spiffe.yml` at
 `6ff1842a` (theOrg #1124), folded into `compose.yml`.
 
-- **Image**: pinned by digest in `compose.yml`, `gitea.asyla.org/theorg/communications-mail-relay`
-  at theOrg communications `76fcb224b5e7cac332f6fb4ba25a96756f0c3618` (publish-images run 40111;
-  JWT-SVID logins, theOrg #2291, asyla #2353),
-  separate from `COMMS_TAG`, the chat images' tag. Not a tag and no override:
+- **Image**: pinned by date-time tag and digest in `compose.yml`,
+  `gitea.asyla.org/theorg/communications-mail-relay` (JWT-SVID logins, theOrg #2291, asyla #2353),
+  separate from `COMMS_TAG`, the chat images' tag. Not a tag alone and no override:
   SPIRE gives the relay its identity only for the image ids d05 lists, so an image that moved by
   itself would lose it. The pull uses the same pull token.
 - **Ports**: `10.0.0.65:2587` (d06's LAN address only) and `127.0.0.1:9116` (`/metrics`,
@@ -321,7 +316,8 @@ identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay
   `relay_holder.py` puts the id there.
 - **The deploy is `relay_holder.py deploy`**, not a plain `build_host.py` run, whenever the relay's
   pin changes (and for the first move): a relay on an image d05 does not list gets no identity, and
-  mail stops until `add`. `deploy` runs `add`, then `build_host.py d06 build --only apps --app
+  mail stops until `add`. When vector's pin moves too, it is step 2 of three (A new pin, below).
+  `deploy` runs `add`, then `build_host.py d06 build --only apps --app
   communications --apply` with the same environment, then `only` (which first wants `verify` to
   print `mail-relay healthy, signed in by its SPIFFE identity`; its exit 0 alone is not enough).
   The names are host.toml's `pull_token_env` and `start_env`. Add a `start_env_optional` pair (a Staff
@@ -350,9 +346,30 @@ identity, from DEPLOY.md "Mail relay by SPIFFE identity" and `compose.mail-relay
 - **`up` waits for the relay**: `up` (and so a deploy or `restart`) exits 1 when the relay does not
   turn healthy in time (no SPIRE agent on d06, d05 or OpenBao down, its image not on d05's list),
   while the rest of the stack runs; the relay keeps trying by itself.
-- **A new pin** changes two things: the image in `compose.yml` (tag and digest), and d05's list
-  through `relay_holder.py` as above. d04 keeps the image in Gitea by itself
-  ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)).
+- **A new pin**: theOrg's Renovate opens one merge request that moves `COMMS_TAG` and both pins in
+  `compose.yml`, the mail relay's and vector's; a person or session merges it. The tag is the build's UTC time, so
+  what is new is theOrg communications' `main` between the two times. The weekly rebuild has no new
+  commits, only newer base images. d04 keeps the images in Gitea by
+  itself ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)).
+  Deploy the same day: from the 02:30 scripts update until the deploy, the 03:45 backup fails. Once
+  d06 has the merged scripts (`build_host.py d06 build --only bootstrap --apply`):
+
+  1. Put vector's new image on d05's list:
+
+     ```bash
+     cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- \
+         python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py --service vector add
+     ```
+
+  2. Run `relay_holder.py deploy`, the full command above: the relay's `add`, the whole app, `only`.
+  3. Take vector's old image off the list:
+
+     ```bash
+     cd ~/local/asyla && python3 projects/asyla-hosts/d06/apps/communications/relay_holder.py --service vector only
+     ```
+
+  Step 1 comes first because `deploy` recreates vector too: on an image d05 does not list, vector gets
+  no identity.
 - **The heal leaves it alone**: host-maintenance `runner/heal.py` arms the relay only when
   `relay-status` says `waiting`, and a relay on its SPIFFE identity never logs that wait. The heal's
   relay branch is kept for the back-out.
@@ -474,8 +491,10 @@ signs in by itself after any restart or reboot. `compose.yml` folds in theOrg's
 SPIRE gives that identity only to the container of project `communications`, service `vector`, on
 d06, while it runs an image whose id d05's `hostid/image-digests.json` lists for it. So the image is
 pinned by digest, and a new pin is a change of `compose.yml` and of d05's list (d04 keeps the
-image in Gitea by itself), deployed with `relay_holder.py --service vector deploy` (its docstring has the steps
-and the names), not a plain `build_host.py` run:
+image in Gitea by itself). Renovate moves this pin and the mail relay's together: deploy those with the
+three steps under Mail relay, A new pin. When vector's pin moves alone, deploy with
+`relay_holder.py --service vector deploy` (its docstring has the steps and the names), not a plain
+`build_host.py` run:
 
 ```bash
 cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN \

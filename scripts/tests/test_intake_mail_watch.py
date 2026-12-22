@@ -9,7 +9,7 @@ No relay and no systemd: the relay is a stand-in http.server on 127.0.0.1 (an ep
 given to the script), and install gets a fake runner and a temporary unit folder.
 
 The metrics are in the text form of the relay's prometheus_client (theOrg communications
-mail-relay/relay.py Metrics at 76fcb224, the pinned image): the Counter "mail_relay_messages" with the labels
+mail-relay/relay.py Metrics, read at 76fcb224): the Counter "mail_relay_messages" with the labels
 caller and result, every known caller's series made at start at 0.0 (theOrg tests/test_mail_relay.py
 asserts that text), and its _created series. Other callers carry addresses here on purpose (the relay's
 never do), so the test proves none leaves the script.

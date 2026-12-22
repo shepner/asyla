@@ -134,17 +134,20 @@ class RelayHolderTest(unittest.TestCase):
         self.assertEqual(rh.HOLDER_TIMEOUT, {"add": 285, "only": 90})
         self.assertEqual((rh.IMAGES_TIMEOUT, rh.IMAGE_ID_TIMEOUT, rh.VERIFY_TIMEOUT), (900, 60, 900))
 
-    def test_pin_is_compose_yml_at_76fcb224(self):
-        self.assertTrue(self.pin.startswith(
-            "gitea.asyla.org/theorg/communications-mail-relay:76fcb224b5e7cac332f6fb4ba25a96756f0c3618@sha256:"))
-        self.assertRegex(self.pin, r"@sha256:[0-9a-f]{64}$")
+    def test_pin_is_compose_ymls_by_date_time_tag(self):
+        # The form, not the values: Renovate moves the pins (asyla #2466).
+        self.assertRegex(self.pin, r"^gitea\.asyla\.org/theorg/communications-mail-relay:"
+                                   r"[0-9]{14}@sha256:[0-9a-f]{64}$")
 
     def test_unpinned_compose_stops(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "compose.yml"
-            p.write_text("services:\n  mail-relay:\n    image: gitea.asyla.org/theorg/communications-mail-relay:latest\n")
-            with self.assertRaises(rh.Stop):
-                rh.relay_image(p)
+            for tag in ("latest", "a" * 40 + "@sha256:" + "b" * 64):
+                with self.subTest(tag=tag):
+                    p.write_text("services:\n  mail-relay:\n"
+                                 f"    image: gitea.asyla.org/theorg/communications-mail-relay:{tag}\n")
+                    with self.assertRaises(rh.Stop):
+                        rh.relay_image(p)
 
     # ---- dry run
     def test_dry_run_add(self):
@@ -408,7 +411,7 @@ class VectorHolderTest(unittest.TestCase):
         self.assertEqual((rh.SERVICE, rh.SPIFFE_ID, rh.VERIFY_OK),
                          ("vector", VECTOR_ID, "[INFO] vector started by SecretSpec"))
         self.assertEqual(rh.PIN_REF.pattern, r"gitea\.asyla\.org/theorg/communications-vector-spiffe:"
-                                             r"[0-9a-f]{40}@sha256:[0-9a-f]{64}")
+                                             r"[0-9]{14}@sha256:[0-9a-f]{64}")
 
     def test_spiffe_id_is_d05s(self):
         roles = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())
@@ -420,23 +423,23 @@ class VectorHolderTest(unittest.TestCase):
         self.assertEqual(len(mine), 1)
         self.assertEqual(rh.SPIFFE_ID, mine[0]["spiffe_id"])
 
-    def test_pin_is_compose_yml_at_76fcb224(self):
-        self.assertEqual(self.pin, "gitea.asyla.org/theorg/communications-vector-spiffe:"
-                                   "76fcb224b5e7cac332f6fb4ba25a96756f0c3618@sha256:"
-                                   "d202dbc3adc1702bde741f9ec44874bf8948930ae69ea928a86bf688c5e30b62")
+    def test_pin_is_compose_ymls_by_date_time_tag(self):
+        self.assertRegex(self.pin, r"^gitea\.asyla\.org/theorg/communications-vector-spiffe:"
+                                   r"[0-9]{14}@sha256:[0-9a-f]{64}$")
 
     def test_unpinned_or_mail_relay_image_stops(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "compose.yml"
             for image in ("gitea.asyla.org/theorg/communications-vector:696e15527e0dedc6d58f405b920f9382d351e170",
                           "gitea.asyla.org/theorg/communications-vector-spiffe:latest",
-                          rh.SERVICES["mail-relay"]["pin_form"].replace("<40 hex>", "a" * 40)
+                          "gitea.asyla.org/theorg/communications-vector-spiffe:" + "a" * 40 + "@sha256:" + "b" * 64,
+                          rh.SERVICES["mail-relay"]["pin_form"].replace("<14 digits>", "20261222212617")
                           .replace("<64 hex>", "b" * 64)):
                 with self.subTest(image=image):
                     p.write_text(f"services:\n  vector:\n    image: {image}\n")
                     with self.assertRaises(rh.Stop) as cm:
                         rh.relay_image(p)
-                    self.assertIn("communications-vector-spiffe:<40 hex>@sha256:<64 hex>", str(cm.exception))
+                    self.assertIn("communications-vector-spiffe:<14 digits>@sha256:<64 hex>", str(cm.exception))
 
     def test_verify_ok_is_communications_sh_line(self):
         text = (REPO / "d06/apps/communications/communications.sh").read_text()
