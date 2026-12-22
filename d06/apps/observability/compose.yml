@@ -158,7 +158,7 @@ services:
   # never exits for lack of a login and keeps every secret it has read (theOrg alert-relay/relay.py).
   # Nothing depends on it, so `up` starting it last delays no other service.
   alert-relay:
-    image: gitea.asyla.org/theorg/observability-alert-relay:3671c673438e0fe7df2ff3cd1d845beff76a22fb@sha256:95569f1a6de52e26f5a8aefd04f8b4e6504839ad1dd11343690eaf7bfbd26f9b
+    image: gitea.asyla.org/theorg/observability-alert-relay:20261222213050@sha256:5f499b20231817ef667ecfa05fd37f052b9ac2621e5a8fe93c48d7fc8d4747e7
     container_name: alert-relay-1
     ports:
       - "127.0.0.1:9111:9111"
@@ -248,7 +248,7 @@ services:
   # gateway since asyla #1935 (its comment, below). Not on a replica: it
   # reads production's OpenBao.
   # It signs in by its SPIFFE identity (theOrg compose.loki-gateway-spiffe.yml at 40afd21; asyla
-  # #1835; the image is at 5d0d4422 since asyla #2395). What emporia-collector's comment (below) says of that holds here too: the socket, the
+  # #1835). What emporia-collector's comment (below) says of that holds here too: the socket, the
   # start, the pin, and no OPENBAO_WRAPPED_TOKEN (with both the gateway exits 2). After a start it
   # answers nobody until its login and until it has read the record of every account: one account
   # that its policy does not let it read, or whose record is not stored, keeps it waiting
@@ -256,7 +256,7 @@ services:
   # The other two gateways run the same program at the same pin and sign in the same way (asyla
   # #1848), each with its own role, accounts and prefix.
   loki-gateway:
-    image: gitea.asyla.org/theorg/observability-loki-gateway:5d0d44227171672ac838b95876f1c10e37425a76@sha256:09c9ca3a7e95df8a8fcfef2cca8bcdc5174c5637eba0974a25e4458355cd9614
+    image: gitea.asyla.org/theorg/observability-loki-gateway:20261222213050@sha256:74e8491bf25593b32501da3c89a5eb4b419048e4ed24f418a5f4d549c2da7d57
     container_name: loki-gateway-1
     environment:
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
@@ -307,7 +307,7 @@ services:
   # `/loki-gateway healthcheck`, GET /ready, forwarded to prometheus-ingest's /-/ready, and /healthz).
   # It signs in by its SPIFFE identity as loki-gateway does (asyla #1848; the same pin).
   prometheus-write-gateway:
-    image: gitea.asyla.org/theorg/observability-loki-gateway:5d0d44227171672ac838b95876f1c10e37425a76@sha256:09c9ca3a7e95df8a8fcfef2cca8bcdc5174c5637eba0974a25e4458355cd9614
+    image: gitea.asyla.org/theorg/observability-loki-gateway:20261222213050@sha256:74e8491bf25593b32501da3c89a5eb4b419048e4ed24f418a5f4d549c2da7d57
     container_name: prometheus-write-gateway-1
     environment:
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
@@ -357,7 +357,7 @@ services:
   # Not on a replica: it reads production's OpenBao.
   # It signs in by its SPIFFE identity as loki-gateway does (asyla #1848; the same pin).
   pushgateway-gateway:
-    image: gitea.asyla.org/theorg/observability-loki-gateway:5d0d44227171672ac838b95876f1c10e37425a76@sha256:09c9ca3a7e95df8a8fcfef2cca8bcdc5174c5637eba0974a25e4458355cd9614
+    image: gitea.asyla.org/theorg/observability-loki-gateway:20261222213050@sha256:74e8491bf25593b32501da3c89a5eb4b419048e4ed24f418a5f4d549c2da7d57
     container_name: pushgateway-gateway-1
     environment:
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
@@ -550,13 +550,13 @@ services:
   # after a restart.
   # The image is pinned to one build, not `latest`: SPIRE gives the identity only to the image id
   # that d05 lists (d05/apps/workload-identity, image-digests.json), so a `latest` that moved by
-  # itself would lose its login. Docker reads the digest only; the tag names theOrg's commit, which
-  # deploy_role.py compares with the image's provenance. The `image:` line is the only place a pin is
+  # itself would lose its login. Docker reads the digest only; the tag is the build's UTC time
+  # (YYYYMMDDhhmmss), which Renovate can order (asyla #2466). The `image:` line is the only place a pin is
   # written; the three gateways share one, so a new one is written in all three. A new version is a
   # commit here (README.md). The same holds for every service here that
   # signs in by its SPIFFE identity.
   emporia-collector:
-    image: gitea.asyla.org/theorg/observability-emporia-collector:5d0d44227171672ac838b95876f1c10e37425a76@sha256:29056b628221e47587ad8264931f72e9937af2dec8f3bc1c7dfc280ae8dcbce0
+    image: gitea.asyla.org/theorg/observability-emporia-collector:20261222213050@sha256:67a3c5a81379c70b678b7b7e47e1b6a5672f2199d6847a3d4e3488486443dab1
     container_name: emporia-collector-1
     depends_on:
       prometheus-trends:
@@ -588,11 +588,11 @@ services:
   # HOME_ASSISTANT_TOKEN_KV is a plain path, the field HOME_ASSISTANT_TOKEN_FIELD (default value).
   # Port 9119 is not published: only observability-net reaches it.
   # It signs in by its SPIFFE identity (theOrg compose.scrape-proxy-spiffe.yml at 40afd21; asyla
-  # #1835; the image is at 5d0d4422 since asyla #2395). What emporia-collector's comment says of that holds here too: the socket, the start, the
+  # #1835). What emporia-collector's comment says of that holds here too: the socket, the start, the
   # pin, and no OPENBAO_WRAPPED_TOKEN (with both the proxy exits 2). After a start it answers 503 for
   # Home Assistant until its login; once it has read the token, it needs no login for that.
   scrape-proxy:
-    image: gitea.asyla.org/theorg/observability-scrape-proxy:5d0d44227171672ac838b95876f1c10e37425a76@sha256:3b2b49141f508ae275e9f9ceae726b521b8c6c2436001193369255e843693b8f
+    image: gitea.asyla.org/theorg/observability-scrape-proxy:20261222213050@sha256:80f11681d0b78bdf622f3b69bc70a5ac0746955e6f99338c219a655a7f587e3e
     container_name: scrape-proxy-1
     environment:
       OPENBAO_ADDR: ${OPENBAO_ADDR:?}
@@ -692,7 +692,7 @@ services:
   # vector after 10 minutes. depends_on orders a deploy; after a reboot restart policies ignore it,
   # which is why the entrypoint waits.
   vector:
-    image: gitea.asyla.org/theorg/observability-vector-spiffe:5d0d44227171672ac838b95876f1c10e37425a76@sha256:72c2f3ce34186452f93829f196433648e02ae1f4438290276090ee6c7d8ff3cb
+    image: gitea.asyla.org/theorg/observability-vector-spiffe:20261222213050@sha256:c4c6ae1334e99b2afdbab8b7da9f827926c89fee2a7717b1685879697bc75fc5
     # SecretSpec starts Vector as its child and forwards signals, but reaps no grandchildren: an init
     # process does (theOrg's compose.vector-spiffe.yml).
     init: true

@@ -47,8 +47,8 @@ dr.http_get = _no_contact
 # a test-only one. placeholder_cases test the refusal on the real functions.
 REAL_COMPOSE_PINS, REAL_COMPOSE_IMAGES = dr.compose_pins, dr.compose_images
 REAL_COMPOSE = dr.HERE / "compose.yml"
-ZERO_PIN = f":{'0' * 40}@sha256:{'0' * 64}"
-FIXTURE_PIN = f":{'d' * 40}@sha256:{'d' * 64}"
+ZERO_PIN = f":{'0' * 14}@sha256:{'0' * 64}"
+FIXTURE_PIN = f":{'1' * 14}@sha256:{'d' * 64}"
 _STAND_IN_DIR = tempfile.TemporaryDirectory()
 STAND_IN_COMPOSE = Path(_STAND_IN_DIR.name) / "compose.yml"
 STAND_IN_COMPOSE.write_text(REAL_COMPOSE.read_text().replace(ZERO_PIN, FIXTURE_PIN))
@@ -661,7 +661,7 @@ def main_cases() -> list[bool]:
         seen["revision_installed"] = installed
         if seen.get("revision_stop"):
             raise dr.Stop(seen["revision_stop"])
-        return REV, pins
+        return REV, {p: PIN_REV for p in pins}
 
     def fake_check(rev, pins):
         seen.setdefault("order", []).append(f"check {rev}")
@@ -729,8 +729,8 @@ def main_cases() -> list[bool]:
                          and "verifies" in printed and REV in printed,
                          repr((rc, seen.get("verify"), printed))))
         # One per pin, not per holder: holders that share an image (the gateways) share its pin.
-        pinned = "".join(f" ({r} pinned at {dr.pin_commit(p)[:12]})"
-                         for r, p in zip(sorted({holder_repo(s) for s in HOLDERS}), pin, strict=True))
+        pinned = "".join(f" ({r} pinned, built from {PIN_REV[:12]})"
+                         for r, _ in zip(sorted({holder_repo(s) for s in HOLDERS}), pin, strict=True))
         out.append(check("run: the last line counts the identities and the holders and has each pin's commit",
                          f"observability started on d06 with {len(OBS_TOKENS)} vault identities and {len(HOLDERS)} SPIFFE "
                          f"holder(s) at theOrg observability {REV}{pinned}, and verifies"
@@ -779,7 +779,7 @@ def main_cases() -> list[bool]:
                          "no mint, no start, no verify; exit 0",
                          rc == 0 and seen.get("order") == ["images gitea.asyla.org", "revision", f"check {REV}"]
                          and seen.get("revision_installed") is False
-                         and seen.get("pins") == pin   # so the pin's commit is checked too; d05 and image-id: not at all
+                         and seen.get("pins") == {p: PIN_REV for p in pin}   # so the pin's commit is checked too; d05 and image-id: not at all
                          and "hub" not in seen and "argv" not in seen and "verify" not in seen
                          and f"R = {REV}" in printed and "nothing minted, nothing started" in printed
                          and "stand-in" not in printed, repr((rc, seen, printed))))
@@ -946,7 +946,7 @@ def tool_cases() -> list[bool]:
         d = tempfile.mkdtemp()
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                dr.unpack_tool(REV, [PIN], Path(d))
+                dr.unpack_tool(REV, {PIN: PIN_REV}, Path(d))
             return calls, {p.name: p.read_text() for p in Path(d).iterdir()}
         finally:
             subprocess.run = _no_contact
@@ -979,7 +979,7 @@ def tool_cases() -> list[bool]:
             ("a failed diff stops", "exit 128", {"diff_rc": 128}),
             ("R not on origin/main stops", f"R {REV[:12]} is not on origin/main", {"on_main": False}),
             ("a pin not on origin/main stops, naming the image",
-             f"the pin of observability-emporia-collector, {PIN_REV[:12]} is not on origin/main", {"off_main": PIN_REV}),
+             f"the pin of observability-emporia-collector, built from {PIN_REV[:12]} is not on origin/main", {"off_main": PIN_REV}),
             ("a git fetch with no end in time is one Stop line", "git fetch in", {"timeout_on": "fetch"}),
             ("a git diff with no end in time is one Stop line", "no end in 120 s", {"timeout_on": "diff"})):
         written = {}
@@ -993,7 +993,7 @@ def tool_cases() -> list[bool]:
     subprocess.run = run
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            dr.check_tool(REV, [])
+            dr.check_tool(REV, {})
     except dr.Stop:
         pass
     finally:
@@ -1073,8 +1073,10 @@ SOURCE = f"https://{REG}/theOrg/observability"
 NAMES = ("alert-relay", "alertmanager", "blackbox-exporter", "loki", "prometheus",
          "prometheus-trends", "pushgateway", "docker-state-exporter")   # those that follow the tag
 COLLECTOR = "emporia-collector"   # pinned in compose.yml, for each of HOLDERS here
-PIN_REV = "c" * 40                # a stand-in: the pin's commit, another than REV
-PIN = f"{REG}/theorg/observability-{COLLECTOR}:{PIN_REV}@sha256:{'6' * 64}"   # for what reads no registry
+PIN_REV = "c" * 40                # a stand-in: the commit the pinned image was built from, another than REV
+PIN_TAG = "20260131235959"        # a stand-in: the pin's tag, the build's UTC time
+OTHER_TAG = "20260130120000"      # another build's
+PIN = f"{REG}/theorg/observability-{COLLECTOR}:{PIN_TAG}@sha256:{'6' * 64}"   # for what reads no registry
 
 
 def digest(*parts: str) -> str:
@@ -1163,7 +1165,7 @@ def registry_cases() -> list[bool]:
             (rev, held), printed = quiet(lambda: with_pull_env(lambda: dr.stack_revision(
                 SPEC, tag, REG, reg.pulled() if pulled is None else pulled, list(pins), installed,
                 {f"{REG}/theorg/observability-{n}:{tag}" for n in NAMES} | set(pins))))
-            assert held == list(pins), held   # every pin here is in PULLED (heal_cases has the others)
+            assert list(held) == list(pins), held   # every pin here is in PULLED (heal_cases has the others)
             return rev, printed
         finally:
             dr.http_get, bh.ssh = _no_contact, _no_contact
@@ -1271,11 +1273,11 @@ def registry_cases() -> list[bool]:
                      any(u.startswith(f"https://{REG}/v2/token?x=1&service=") for u, _ in q.calls)))
 
     # The pinned image beside the others: its own commit, and only its own digest.
-    def with_pin(atts: list, names: dict = good, use: int = 0, listed: str = "", tag_rev: str = PIN_REV, **kw):
+    def with_pin(atts: list, names: dict = good, use: int = 0, listed: str = "", **kw):
         """A registry that has the collector too, built as ATTS say; its pin (the index digest number
-        USE, the tag TAG_REV); and what d06 lists, the pin with LISTED (else every digest)."""
+        USE); and what d06 lists, the pin with LISTED (else every digest)."""
         r = StandInRegistry({**names, COLLECTOR: atts}, **kw)
-        pin = f"{REG}/theorg/observability-{COLLECTOR}:{tag_rev}@{r.index[COLLECTOR][use]}"
+        pin = f"{REG}/theorg/observability-{COLLECTOR}:{PIN_TAG}@{r.index[COLLECTOR][use]}"
         text = r.digests_out().replace(f"{REG}/theorg/observability-{COLLECTOR}:latest {' '.join(r.index[COLLECTOR])}",
                                        f"{pin} {listed or ' '.join(r.index[COLLECTOR])}")
         return r, {"digests_out": text, "pulled": [pin if COLLECTOR in p else p for p in r.pulled()], "pins": [pin]}
@@ -1285,26 +1287,24 @@ def registry_cases() -> list[bool]:
     rev, printed = read(r, **kw)
     out.append(check("pin: built from another commit than the others: R is the others', the pin's commit is printed beside it",
                      rev == REV and "the 8 pulled theOrg images" in printed
-                     and f"observability-{COLLECTOR} is pinned in compose.yml at theOrg observability {PIN_REV}" in printed
-                     and "another commit than the others" in printed, repr((rev, printed))))
+                     and f"  observability-{COLLECTOR}:{PIN_TAG} is pinned in compose.yml, built from theOrg observability "
+                         f"{PIN_REV}: another commit than the others\n" in printed, repr((rev, printed))))
     out.append(check("pin: its provenance is read, by its own digest",
                      any(u.endswith(f"observability-{COLLECTOR}/manifests/{r.index[COLLECTOR][0]}") for u, _ in r.calls)))
-    r, kw = with_pin([(SOURCE, REV)], tag_rev=REV)
-    out.append(check("pin: at the others' commit: says so", "the same commit" in read(r, **kw)[1]))
+    r, kw = with_pin([(SOURCE, REV)])
+    out.append(check("pin: built from the others' commit: says so", f"{REV}: the same commit\n" in read(r, **kw)[1]))
     r, kw = with_pin(built, more={COLLECTOR: []})
     rev = read(r, **kw)[0]
     out.append(check("pin: another digest d06 has the image by (no provenance) has no say and is not read",
                      rev == REV and not any(r.index[COLLECTOR][1] in u for u, _ in r.calls), repr(rev)))
     unpinned = {"digests_out": kw["digests_out"], "pulled": kw["pulled"]}
     out.append(stopped("pin: the same reference with no pin in compose.yml gets no exemption, nothing minted",
-                       f"observability-{COLLECTOR}:{PIN_REV}: no theOrg revision", r, **unpinned))
-    named = f"observability-{COLLECTOR}:{PIN_REV}: "
+                       f"observability-{COLLECTOR}:{PIN_TAG}: no theOrg revision", r, **unpinned))
+    named = f"observability-{COLLECTOR}:{PIN_TAG}: "
     for name, needle, (r, kw) in (
             ("a pinned digest that is not among d06's", f"{named}d06 has it by {digest('other')[:19]}, not by the pinned",
              with_pin(built, listed=digest("other"))),
             ("no digest on d06", f"{named}no registry digest on d06", with_pin(built, listed="-")),
-            ("a provenance with another commit than the tag, also when that is R",
-             f"{named}the pinned digest was built from {REV[:12]}, not from the commit in its tag", with_pin([(SOURCE, REV)])),
             ("a provenance with two commits", f"{named}revisions", with_pin([(SOURCE, PIN_REV), (SOURCE, REV)])),
             ("no provenance", f"{named}no theOrg revision in its provenance (1 of 1 digest(s))", with_pin([])),
             ("a provenance of another repository", f"{named}no theOrg revision",
@@ -1343,9 +1343,9 @@ def registry_cases() -> list[bool]:
         rev, printed = read(reg, **kw, installed=True)
         warnings = [ln for ln in printed.splitlines() if "WARNING" in ln and "its provenance cannot be read" in ln]
         out.append(check(f"pin not read: {name}: with --installed one WARNING names the image and why, and R is the others'",
-                         rev == REV and len(warnings) == 1 and f"observability-{COLLECTOR}:{PIN_REV}: " in warnings[0]
+                         rev == REV and len(warnings) == 1 and f"observability-{COLLECTOR}:{PIN_TAG}: " in warnings[0]
                          and why in warnings[0] and "nothing minted" not in printed
-                         and "not confirmed" in printed and "says so too" not in printed, repr((rev, printed))))
+                         and "is pinned in compose.yml" not in printed, repr((rev, printed))))
         if kw is not page_kw:   # (an index of the tag that is not understood: above)
             out.append(stopped(f"pin not read: {name}: an image of the tag stops with --installed too, nothing minted", why,
                                failing(r, loki + part, answer), **kw, installed=True))
@@ -1358,10 +1358,10 @@ def pin_cases() -> list[bool]:
     real = dr.compose_pins(dr.HERE / "compose.yml", "gitea.asyla.org")
     of = {dr.image_repo(r): (r, dr.PIN_REF.fullmatch(r)) for r in real}
     out = [
-        check("pin: compose.yml has one for each holder's repository and no other, with its commit and digest "
+        check("pin: compose.yml has one for each holder's repository and no other, with its tag and digest "
               "(the gateways that are holders share one)",
               len(real) == len(of) and set(of) == {holder_repo(s) for s in HOLDERS}
-              and all(m and dr.pin_commit(r) == m[1] and dr.split_ref(r) == ("gitea.asyla.org", f"theorg/{n}")
+              and all(m and dr.split_ref(r) == ("gitea.asyla.org", f"theorg/{n}")
                       and dr.image_name(r) == f"{n}:{m[1]}" for n, (r, m) in of.items()), repr(real)),
     ]
     with tempfile.TemporaryDirectory() as d:
@@ -1374,8 +1374,9 @@ def pin_cases() -> list[bool]:
         out.append(check("pin: an image of the tag, a third party's pin and a comment are no pins; one pin twice is one",
                          pins(f"{REG}/theorg/observability-loki:latest", f"prom/x:v1@sha256:{'7' * 64}", PIN, f'"{PIN}"',
                               f"prom/y:v1 # not {PIN}") == [PIN], repr(pins(PIN))))
-        for name, ref in (("a tag that is no commit", PIN.replace(PIN_REV, "latest")),
-                          ("no tag", PIN.replace(f":{PIN_REV}", "")), ("a short digest", PIN[:-1]),
+        for name, ref in (("a tag that is no date-time", PIN.replace(PIN_TAG, "latest")),
+                          ("a commit as its tag", PIN.replace(PIN_TAG, PIN_REV)),
+                          ("no tag", PIN.replace(f":{PIN_TAG}", "")), ("a short digest", PIN[:-1]),
                           ("another registry", PIN.replace(REG, "elsewhere.example"))):
             out.append(stops(f"pin: with {name}: stops, nothing minted", "nothing minted", lambda ref=ref: pins(ref)))
 
@@ -1393,7 +1394,7 @@ def pin_cases() -> list[bool]:
         got, printed = ask(loki, PIN)
         out.append(check(f"pin: {name}: exactly this repo's pin is taken beside the images of the tag, and counted apart",
                          sorted(got) == sorted([loki, PIN]) and f"1 theOrg image(s) of {TAG[:12]}" in printed
-                         and f"1 pinned in compose.yml (observability-{COLLECTOR}:{PIN_REV})" in printed, repr((got, printed))))
+                         and f"1 pinned in compose.yml (observability-{COLLECTOR}:{PIN_TAG})" in printed, repr((got, printed))))
         for what, refs, pins in (("an older tree, the collector still of the tag", (loki, old), (PIN,)),
                                  ("a tree with another pin", (loki, other), (PIN,)),
                                  ("a tree with both pins", (loki, PIN, other), (PIN,)),
@@ -1421,16 +1422,16 @@ def heal_cases() -> list[bool]:
     repo = f"{REG}/theorg/observability-{COLLECTOR}"
 
     def run(*args: str, listed=None, names: tuple = ("", ""), built: str = PIN_REV, off_main: str = "",
-            sibling: str = "", sibling_pulled: bool = True) -> dict:
+            sibling: str = "", sibling_pulled: bool = True, lost: bool = False) -> dict:
         """One run. LISTED: the collector's lines in d06's answer, from its pin and its digest (None: the
         pin by its digest). NAMES: a replacement in the other images' lines. BUILT: the commit the
         collector's provenance names. OFF_MAIN: a commit that is not on origin/main. SIBLING: compose.yml
         and d06 have another service too, on the collector's repository at latest, built from this commit;
-        SIBLING_PULLED: d06 has that image."""
+        SIBLING_PULLED: d06 has that image. LOST: the registry no longer has the pinned image."""
         reg = StandInRegistry({**{n: [(SOURCE, REV)] for n in NAMES}, COLLECTOR: [(SOURCE, built)]},
                               more={COLLECTOR: [(SOURCE, sibling)]})
         own, beside = reg.index[COLLECTOR]
-        pin = f"{repo}:{PIN_REV}@{own}"
+        pin = f"{repo}:{PIN_TAG}@{own}"
         others = [ln for ln in reg.digests_out().splitlines() if not ln.startswith(repo)]
         lines = [ln.replace(*names) if names[0] else ln for ln in others] \
             + ([f"{pin} {own}"] if listed is None else listed(pin, own)) \
@@ -1459,7 +1460,10 @@ def heal_cases() -> list[bool]:
             got["order"].append("mint")
             return 0, True
 
-        stand_ins = {"git": git, "run_start": start, "hub_sign_in": lambda: HUB_STAND_IN, "http_get": reg,
+        def http_get(url, headers):
+            return (404, {}, b"") if lost and url.endswith(f"/manifests/{own}") else reg(url, headers)
+
+        stand_ins = {"git": git, "run_start": start, "hub_sign_in": lambda: HUB_STAND_IN, "http_get": http_get,
                      "stack_tag": lambda script: "latest", "stack_registry": lambda script: REG,
                      "compose_pins": lambda compose, registry: [pin],
                      "compose_images": lambda compose: services}
@@ -1497,13 +1501,21 @@ def heal_cases() -> list[bool]:
     out.append(check("heal: with everything right: --revision-only --installed checks the pin's commit against origin/main",
                      g["rc"] == 0 and g["order"] == ["digests", "digests"] and f"R = {REV}" in g["printed"]
                      and ("merge-base", "--is-ancestor", PIN_REV, dr.MAIN) in g["git"], repr(g)))
+    g = run("--installed", lost=True)
+    out.append(check("heal: the registry lost the pinned image: mints, starts and verifies, d05's add too; no commit of the pin "
+                     "is asked for, and the last line says that it was not read",
+                     g["rc"] == 0 and g["order"] == ["digests", "digests", "mint", "verify", *holder * n]
+                     and len(g["warnings"]) == 1 and "its provenance cannot be read" in g["warnings"][0]
+                     and {a[2] for a in g["git"] if a[0] == "merge-base"} == {REV, dr.TOOL_REV}
+                     and f" (observability-{COLLECTOR} pinned, built from a commit not read: the WARNING above)" in g["last"],
+                     repr(g)))
 
-    old = f"{repo}:{'d' * 40}@{digest('old')}"   # another pin
+    old = f"{repo}:{OTHER_TAG}@{digest('old')}"   # another pin
     states = {
         "not listed by d06": (lambda pin, own: [], "d06 does not list it"),
         "at latest": (lambda pin, own: [f"{repo}:latest {own}"], f"d06 lists observability-{COLLECTOR}:latest"),
         "at another pin": (lambda pin, own: [f"{old} {digest('old')}"],
-                           f"d06 lists another pin, observability-{COLLECTOR}:{'d' * 40}"),
+                           f"d06 lists another pin, observability-{COLLECTOR}:{OTHER_TAG}"),
         "at another pin that is not pulled": (lambda pin, own: [f"{old} -"], "d06 lists another pin, "),
         "at the pin and another one": (lambda pin, own: [f"{pin} {own}", f"{old} {digest('old')}"], "d06 lists another pin, "),
         "at the pin, with no digest": (lambda pin, own: [f"{pin} -"], "d06 has no pulled copy of it"),
@@ -1518,7 +1530,7 @@ def heal_cases() -> list[bool]:
                          and g["verify"] == f"OBSERVABILITY_HEAL=1 OBSERVABILITY_REVISION={REV} {SCRIPT} verify", repr(g)))
         out.append(check(f"heal: the collector {name}: one WARNING names the case and what it needs",
                          len(g["warnings"]) == 1 and f"WARNING: observability-{COLLECTOR}: {needle}" in g["warnings"][0]
-                         and f"pins observability-{COLLECTOR}:{PIN_REV}" in g["warnings"][0]
+                         and f"pins observability-{COLLECTOR}:{PIN_TAG}" in g["warnings"][0]
                          and "needs a deploy without --installed" in g["warnings"][0], repr(g["warnings"])))
         out.append(check(f"heal: the collector {name}: the add is skipped and says so; the last line too",
                          g["printed"].count(f"  {COLLECTOR}: skipped, because ") == 1
@@ -1539,7 +1551,6 @@ def heal_cases() -> list[bool]:
     for args in ((), ("--installed",)):
         mode = " ".join(args) or "a deploy"
         for name, needle, kw in (
-                ("a pin whose provenance names another commit", "not from the commit in its tag", {"built": REV}),
                 ("a pin whose commit is not on origin/main", f"{PIN_REV[:12]} is not on origin/main", {"off_main": PIN_REV}),
                 ("R not on origin/main", f"R {REV[:12]} is not on origin/main", {"off_main": REV}),
                 ("another theOrg image of an old tag", "1 not of latest",
@@ -1568,9 +1579,9 @@ def heal_cases() -> list[bool]:
     cases = {
         "an older tree, which has only the sibling": (lambda pin, own: [], "d06 does not list it, and"),
         "a stale pin instead of the pin": (lambda pin, own: [f"{old} {digest('old')}"],
-                                           f"d06 lists another pin, observability-{COLLECTOR}:{'d' * 40}, and"),
+                                           f"d06 lists another pin, observability-{COLLECTOR}:{OTHER_TAG}, and"),
         "a stale pin beside the pin": (lambda pin, own: [f"{pin} {own}", f"{old} {digest('old')}"],
-                                       f"d06 lists another pin, observability-{COLLECTOR}:{'d' * 40}, and"),
+                                       f"d06 lists another pin, observability-{COLLECTOR}:{OTHER_TAG}, and"),
         "the pin not pulled": (lambda pin, own: [f"{pin} -"], "d06 has no pulled copy of it, and"),
     }
     for name, (listed, needle) in cases.items():
@@ -1600,8 +1611,9 @@ def wanted_cases() -> list[bool]:
     """wanted_images, and the functions that compare with it, on made-up references of one repository."""
     repo = f"{REG}/theorg/observability-{COLLECTOR}"
     latest, d6, d1 = f"{repo}:latest", PIN.split("@")[1], "sha256:" + "1" * 64
-    pin2 = f"{repo}:{'e' * 40}@{d1}"
-    stale = f"{repo}:{'d' * 40}@{d1}"
+    tag2 = "20260201120000"
+    pin2 = f"{repo}:{tag2}@{d1}"
+    stale = f"{repo}:{OTHER_TAG}@{d1}"
     real = dr.wanted_images(dr.compose_images(dr.HERE / "compose.yml"), "latest")
     out = [
         check("wanted: theOrg's references only, with the tag this repo runs; a pin as written",
@@ -1612,19 +1624,19 @@ def wanted_cases() -> list[bool]:
               and all(r.endswith(":latest") or dr.PIN_REF.fullmatch(r) for r in real), repr(real)),
         check("wanted: not held names only the reference compose.yml does not name",
               dr.pin_not_held(PIN, {PIN: [d6], latest: [d1], stale: [d1]}, {PIN, latest})
-              == f"lists another pin, observability-{COLLECTOR}:{'d' * 40}"),
+              == f"lists another pin, observability-{COLLECTOR}:{OTHER_TAG}"),
     ]
     try:
         bh.ssh = lambda target, cmd, **kw: Done(0, f"{PIN} {d6}\n{latest} {d1}\n{pin2} -\n")
         got, printed = quiet(lambda: dr.installed_images(SPEC, "latest", REG, [PIN, pin2], {PIN, pin2, latest}))
         out.append(check("wanted: two pins in one repository, one not pulled: only that one is left out",
                          got == sorted([PIN, latest]) and printed.count("WARNING") == 1
-                         and f"pins observability-{COLLECTOR}:{'e' * 40}" in printed, repr((got, printed))))
+                         and f"pins observability-{COLLECTOR}:{tag2}" in printed, repr((got, printed))))
         bh.ssh = lambda target, cmd, **kw: Done(0, f"{PIN} {d6}\n{latest} {d1}\n{stale} {d1}\n{pin2} {d1}\n")
         got, printed = quiet(lambda: dr.installed_images(SPEC, "latest", REG, [PIN, pin2], {PIN, pin2, latest}))
         out.append(check("wanted: two pins in one repository and a stale one: neither is held, whatever their order",
                          got == [latest] and printed.count("WARNING") == 2
-                         and printed.count(f"lists another pin, observability-{COLLECTOR}:{'d' * 40}, and") == 2,
+                         and printed.count(f"lists another pin, observability-{COLLECTOR}:{OTHER_TAG}, and") == 2,
                          repr((got, printed))))
         bh.ssh = lambda target, cmd, **kw: Done(0, f"{PIN} {d6}\n{latest} {d1}\n")
         out.append(stops("wanted: stack_revision with --installed never drops a sibling that installed_images did not give it",
@@ -2967,13 +2979,13 @@ def spiffe_cases() -> list[bool]:
     ]
     files = {p.name: p.read_text() for p in dr.HERE.iterdir() if p.is_file()}
     for svc, block in ((s, blocks[s]) for s in holders):
-        m = re.fullmatch(re.escape(f"{registry}/theorg/{holder_repo(svc)}") + r":([0-9a-f]{40})@(sha256:[0-9a-f]{64})", pin[svc])
+        m = re.fullmatch(re.escape(f"{registry}/theorg/{holder_repo(svc)}") + r":([0-9]{14})@(sha256:[0-9a-f]{64})", pin[svc])
         rows = [h for h in spiffe["holders"] if (h["host"], h["stack"], h["service"]) == ("d06", "observability", svc)]
         role = [ln.removeprefix("OPENBAO_SPIFFE_ROLE: ") for ln in block if ln.startswith("OPENBAO_SPIFFE_ROLE: ")]
         health = [ln for ln in block if ln.startswith("test: ")]
         out += [
-            check(f"spiffe: {svc}'s image is pinned, repo:<40-hex commit>@sha256:<64 hex>", bool(m), pin[svc]),
-            # Holders may be pinned at one commit, each with a digest of its own; holders of one repository (the
+            check(f"spiffe: {svc}'s image is pinned, repo:<14 digits>@sha256:<64 hex>", bool(m), pin[svc]),
+            # Holders may be pinned at one tag, each with a digest of its own; holders of one repository (the
             # gateways) share one pin, so its digest is in each of their image: lines and nowhere else.
             check(f"spiffe: {svc}'s pin is written in one place in the app's folder, its image: line in compose.yml",
                   bool(m) and {n: t.count(m[2]) for n, t in files.items() if m[2] in t}
@@ -3337,14 +3349,14 @@ def spiffe_cases() -> list[bool]:
 
 def placeholder_cases() -> list[bool]:
     """A pin of zeros is a placeholder written before theOrg published the image (asyla #1849):
-    compose_pins stops on a zero commit or a zero digest, and main stops before any contact, in a
+    compose_pins stops on a zero tag or a zero digest, and main stops before any contact, in a
     deploy and in a heal (--installed) alike. The real functions, not the stand-in compose."""
     out, real_reg = [], "gitea.asyla.org"
-    zero_commit = f"{real_reg}/theorg/observability-alert-relay:{'0' * 40}@sha256:{'6' * 64}"
-    zero_digest = f"{real_reg}/theorg/observability-alert-relay:{PIN_REV}@sha256:{'0' * 64}"
+    zero_tag = f"{real_reg}/theorg/observability-alert-relay:{'0' * 14}@sha256:{'6' * 64}"
+    zero_digest = f"{real_reg}/theorg/observability-alert-relay:{PIN_TAG}@sha256:{'0' * 64}"
     with tempfile.TemporaryDirectory() as d:
         f = Path(d) / "compose.yml"
-        for name, ref in (("a zero commit", zero_commit), ("a zero digest", zero_digest)):
+        for name, ref in (("a zero tag", zero_tag), ("a zero digest", zero_digest)):
             f.write_text(f"services:\n  alert-relay:\n    image: {ref}\n")
             out.append(stops(f"placeholder: compose_pins on a pin with {name} stops, nothing minted",
                              "placeholder pin", lambda: REAL_COMPOSE_PINS(f, real_reg)))
