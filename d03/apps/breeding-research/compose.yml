@@ -143,7 +143,6 @@ services:
   # test-chat fixes); 4317f444@sha256:85d5810b... (the email
   # codes, personal #2290 phase C); ad7ff052@sha256:8b3a751b... (the SPIFFE deploy).
   # A pin moves only through breeding-research's ordered deploy. image-id, images and the holder refuse a zero digest.
-  # Rollback to the env-injected image: compose.intake-rollback.yml (breeding-research.sh intake-rollback).
   intake-backend:
     image: gitea.asyla.org/personal/breeding-research:13e2f50b5f250a532dbde626a25ee3a8ab386748@sha256:52403f1d4806ef58d8a76633ee02e1e152d756ac3a782048da6b96aab2cc5157
     container_name: breeding-research-intake-backend

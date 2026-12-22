@@ -505,7 +505,7 @@ class Scan(Case):
         digest = "sha256:" + "a" * 64
         self.repo_file("d03/apps/br/compose.yml", f"    image: gitea.asyla.org/personal/br:{'7' * 40}@{digest}\n"
                                                   "    image: gitea.asyla.org/personal/br:${BR_TAG}\n")
-        self.repo_file("d03/apps/br/compose.intake-rollback.yml", f"image: gitea.asyla.org/personal/br@{digest}\n")
+        self.repo_file("d03/apps/br/compose.old.yml", f"image: gitea.asyla.org/personal/br@{digest}\n")
         self.repo_file("d06/apps/comms/compose.yml", "image: gitea.asyla.org/theorg/comms:Deploy-1\n")
         self.repo_file("d05/apps/x/x.sh", 'X="gitea.asyla.org/asyla/x:v2"  # and gitea.asyla.org/asyla/x untagged\n')
         for skipped in ("tests/t.sh", "d03/apps/br/lab/compose.yml", "docs/a.yml", "d03/apps/br/README.md"):
@@ -521,7 +521,7 @@ class Scan(Case):
         self.assertEqual(lines[1:], [
             "gitea.asyla.org/asyla/x:v2\td05/apps/x/x.sh",
             f"gitea.asyla.org/personal/br:{'7' * 40}@{digest}\td03/apps/br/compose.yml",
-            f"gitea.asyla.org/personal/br@{digest}\td03/apps/br/compose.intake-rollback.yml",
+            f"gitea.asyla.org/personal/br@{digest}\td03/apps/br/compose.old.yml",
             "gitea.asyla.org/theorg/comms:deploy-1\td06/apps/comms/compose.yml",
             ""])
 

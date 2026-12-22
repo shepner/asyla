@@ -89,16 +89,15 @@ Caddy and from the Pi-holes. Nothing about it is in external-access.
   line takes a digest pin of its own, as the page's, and moves only by the holder's `deploy` (below).
 - After a rebuild or a `dbrestore`, run `dsf_intake_login.py --apply` again: dumps carry no roles or
   grants. `dbrestore` stops this service too, since it writes to `dsf`.
-- The captures are personal data. After an `intake-rollback` (below) its environment holds the login URL
-  and the key again: never `docker inspect` its Config.
+- The captures are personal data.
 
 Check from d03's Caddy container:
 - `GET http://breeding-research-intake-backend:8090/healthz` answers `{"status": "ok"}`.
 - `POST /v1/lookup` without a key answers 401. A 503 means it has no key. Its `/healthz` `secrets` reads `ready`
   once it has read both by its identity (`intake-verify` waits for that).
 
-Offline test: `scripts/tests/test_breeding_research_intake_rollback_sh.sh` (rollback, and that `up` gives
-the backend no value).
+Offline test: `scripts/tests/test_breeding_research_intake_no_values_sh.sh` (`up`, `refresh` and `restart`
+give the backend no value).
 
 ### The dog-info page
 
@@ -234,16 +233,8 @@ removes one.
 - Pins: a pin is moved by hand in both image lines, through breeding-research's ordered deploy. The
   scripts refuse an all-zero placeholder digest. The holder (`breeding_research_holder.py`) acts on both
   SPIFFE IDs, `.../intake-page` and `.../intake-backend`.
-- Rollback:
-
-  ```
-  cd ~/local/asyla && python3 core/tools/credentials.py exec BREEDING_RESEARCH_INTAKE_PASSWORD BREEDING_RESEARCH_INTAKE_BACKEND_KEY -- projects/asyla-hosts/scripts/app_switch.sh d03 breeding-research intake-rollback BREEDING_RESEARCH_INTAKE_PASSWORD BREEDING_RESEARCH_INTAKE_BACKEND_KEY
-  ```
-
-  It recreates only the backend and the page, on the old pins in `compose.intake-rollback.yml`, with the
-  two values. Afterwards revert the 5a commits and install them (`python3 tools/host_maintenance_run.py
-  --task scripts --hosts d03` from ~/local/asyla) before the next Tuesday 05:00 weekly refresh. If the
-  holder's `only` already ran, first `holder-image add` the old page id on d05.
+- Rollback: there is no switch for it. Going back to an earlier pin is a pin move like any other (both image
+  lines on master, then the holder's `deploy`), and works only while the registry still holds that image.
 - The Caddy side is in internal-access `hosts/d03`. Caddy joins `dsf-intake-edge` at 10.213.3.2. The page
   reaches Dex and OpenBao through it (`extra_hosts`), and Caddy refuses the page everything but those Dex
   and OpenBao calls.

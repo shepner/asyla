@@ -1,5 +1,5 @@
 #!/bin/bash
-# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME|up NAME]|image-id SERVICE|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check|intake-rollback]
+# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME|up NAME]|image-id SERVICE|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check]
 # Image: gitea.asyla.org/personal/breeding-research:latest (its CI publishes it from main and
 # rebuilds it weekly). up and restart pull it only when it is not on this host, so a running app
 # never moves to a new image by itself (host-maintenance's rollback re-tags the old image, then runs
@@ -17,8 +17,6 @@
 # anything, and only those two.
 # intake-networks, intake-firewall, intake-move and intake-confinement-check confine the dog-info page and its
 # backend (personal #2290; README.md, "The dog-info page's confinement"); each stands alone.
-# intake-rollback (alone; two values on stdin, scripts/app_switch.sh) puts those two back on their images from
-# before the backend read its secrets by SPIFFE (compose.intake-rollback.yml).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1190,106 +1188,6 @@ do_intake_move() {
   run_compose up -d --no-deps --pull never "$PG_SERVICE" "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE" </dev/null
 }
 
-# --- intake-rollback (personal #2290, Q3; README.md, "The dog-info page's confinement": Rollback) ----------
-# Puts intake-backend and intake-page alone back on their images from before the backend read its secrets by
-# SPIFFE (compose.intake-rollback.yml's two pins), the backend again with DSF_INTAKE_DATABASE_URL and
-# INTAKE_BACKEND_KEY in its environment. The two values come on stdin, one line each, in this order:
-# BREEDING_RESEARCH_INTAKE_PASSWORD, then BREEDING_RESEARCH_INTAKE_BACKEND_KEY (scripts/app_switch.sh writes
-# them; d03/host.toml switch_env "intake-rollback"). Checked as the old intake_login checked them (A-Za-z0-9._~-
-# only; the key at least 24 characters), but refused here (exit 3), not warned: a rollback without both is
-# no rollback. Each old pin is pulled and must have its digest as its id, then
-#   compose -f compose.yml -f compose.intake-rollback.yml up -d --no-deps --pull never intake-backend intake-page
-# with the two built values exported only in that subshell. No other service moves; never --remove-orphans.
-# The values are never printed, in an argv, a file, or this shell's environment. If the holder's `only` has
-# run for the new page pin, d05 accepts no other page image: `holder-image add` the old page id there first.
-INTAKE_ROLLBACK_FILE="$SCRIPT_DIR/compose.intake-rollback.yml"
-run_rollback_compose() {
-  docker compose -f "$COMPOSE_FILE" -f "$INTAKE_ROLLBACK_FILE" --project-directory "$SCRIPT_DIR" "$@"
-}
-
-# rollback_pin SERVICE: compose.intake-rollback.yml's image for SERVICE, which must be a real digest pin;
-# pulled, and its id here must be its digest. Prints the id.
-rollback_pin() {
-  local conf ref id
-  conf="$(run_rollback_compose config --format json "$1" </dev/null)" \
-    || { echo "[ERROR] intake-rollback: docker compose config with $INTAKE_ROLLBACK_FILE failed" >&2; return 1; }
-  ref="$(printf '%s' "$conf" | python3 -c '
-import json, sys
-print(json.load(sys.stdin).get("services", {}).get(sys.argv[1], {}).get("image", ""))' "$1")" || ref=""
-  conf=""
-  if [[ ! "$ref" =~ @(sha256:[0-9a-f]{64})$ ]] || [ "${BASH_REMATCH[1]}" = "$ZERO_DIGEST" ]; then
-    echo "[ERROR] intake-rollback: the rollback image for $1 (${ref:-none}) is not a real digest pin" >&2
-    return 1
-  fi
-  echo "[INFO] intake-rollback: pulling $ref ($1's image before the SPIFFE backend)" >&2
-  docker pull -q "$ref" >&2 </dev/null || { echo "[ERROR] intake-rollback: pulling $ref failed" >&2; return 1; }
-  id="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null </dev/null)" || id=""
-  if [ "$id" != "${BASH_REMATCH[1]}" ]; then
-    echo "[ERROR] intake-rollback: the image here for $ref has the id ${id:-none}, not its digest" >&2
-    return 1
-  fi
-  echo "$id"
-}
-
-do_intake_rollback() {
-  local rc=0 s
-  if [ -t 0 ]; then
-    echo "[ERROR] intake-rollback: refused: stdin is a terminal; it reads BREEDING_RESEARCH_INTAKE_PASSWORD's and BREEDING_RESEARCH_INTAKE_BACKEND_KEY's values as one line each on stdin (scripts/app_switch.sh writes them); nothing changed" >&2
-    return 3
-  fi
-  { set +x; } 2>/dev/null
-  set +a
-  unset -v pw key
-  local +x pw="" key=""
-  IFS= builtin read -r pw || true
-  IFS= builtin read -r key || true
-  exec </dev/null
-  if [[ -z $pw ]]; then
-    unset -v pw key
-    echo "[ERROR] intake-rollback: refused: no BREEDING_RESEARCH_INTAKE_PASSWORD value read on stdin (line 1); nothing changed" >&2
-    return 3
-  fi
-  if [[ -z $key ]]; then
-    unset -v pw key
-    echo "[ERROR] intake-rollback: refused: no BREEDING_RESEARCH_INTAKE_BACKEND_KEY value read on stdin (line 2); nothing changed" >&2
-    return 3
-  fi
-  case "$pw" in
-    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
-      unset -v pw key
-      echo "[ERROR] intake-rollback: refused: BREEDING_RESEARCH_INTAKE_PASSWORD has a character outside A-Za-z0-9._~- (the URL would need encoding); nothing changed" >&2
-      return 3 ;;
-  esac
-  case "$key" in
-    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
-      unset -v pw key
-      echo "[ERROR] intake-rollback: refused: BREEDING_RESEARCH_INTAKE_BACKEND_KEY has a character outside A-Za-z0-9._~-; nothing changed" >&2
-      return 3 ;;
-  esac
-  if [ "${#key}" -lt 24 ]; then
-    unset -v pw key
-    echo "[ERROR] intake-rollback: refused: BREEDING_RESEARCH_INTAKE_BACKEND_KEY is shorter than 24 characters; nothing changed" >&2
-    return 3
-  fi
-  for s in "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE"; do
-    rollback_pin "$s" >/dev/null || { unset -v pw key; echo "[ERROR] intake-rollback: nothing changed" >&2; return 1; }
-  done
-  ensure_intake_networks || { unset -v pw key; echo "[ERROR] intake-rollback: the networks are not as they should be; nothing changed" >&2; return 1; }
-  echo "[INFO] intake-rollback: recreating $INTAKE_BACKEND_SERVICE and $INTAKE_SERVICE alone on their images before the SPIFFE backend (--no-deps, --pull never); the backend's login and key from stdin (not printed)"
-  (
-    DSF_INTAKE_DATABASE_URL="postgresql://breeding_research_intake:$pw@$PG_CONTAINER:5432/dsf"
-    INTAKE_BACKEND_KEY="$key"
-    export DSF_INTAKE_DATABASE_URL INTAKE_BACKEND_KEY
-    run_rollback_compose up -d --no-deps --pull never "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE" </dev/null
-  ) || rc=$?
-  unset -v pw key
-  if [ "$rc" -ne 0 ]; then
-    echo "[ERROR] intake-rollback: docker compose up failed (exit $rc)" >&2
-    return 1
-  fi
-  echo "[INFO] intake-rollback: done. Next (README.md, Rollback): revert the 5a commits on master and install them (--task scripts) before the next Tuesday 05:00 weekly refresh, or it starts compose.yml's SPIFFE pins again"
-}
-
 # intake-confinement-check: from inside intake-page, what it must reach and what it must not. One PASS or
 # FAIL line per probe, with the probe's outcome only (connected, an HTTP status code, an exception's class
 # name): no response body, no value. Every connection and lookup has 3 s; a blocked one may time out.
@@ -1630,7 +1528,7 @@ run_cmd() {
 }
 
 usage() {
-  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs|image-id|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check|intake-rollback ..." >&2
+  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs|image-id|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check ..." >&2
   echo "       $0 dbrestore DB|FILE   (DB: $PG_DUMP_DIR/DB.dump; writes to the database the dump was made from; RESTORE_FORCE=1 replaces existing tables)" >&2
   echo "       $0 dbcheck [DB|FILE]   (restore-test every dump, or one, in a throwaway container)" >&2
   echo "       $0 dbmigrate | dbstatus   (apply | list the app image's schema migrations)" >&2
@@ -1645,7 +1543,6 @@ usage() {
   echo "       $0 intake-firewall   (alone: install or refresh $DSF_FW_NAME and its unit, start it, check it)" >&2
   echo "       $0 intake-move   (alone: postgres, intake-backend and intake-page onto their networks, the two on their digest pins; --no-deps, no pull)" >&2
   echo "       $0 intake-confinement-check   (alone: from inside intake-page and intake-backend, what each must and must not reach; PASS/FAIL per probe)" >&2
-  echo "       $0 intake-rollback   (alone, through app_switch.sh: intake-backend and intake-page back on compose.intake-rollback.yml's old pins, the backend's two values on stdin)" >&2
 }
 
 if [ $# -eq 0 ]; then
@@ -1671,14 +1568,12 @@ if [ "$1" = image-id ]; then
 fi
 # The dog-info page's confinement (personal #2290): each stands alone, too.
 case "$1" in
-  intake-verify | intake-up | intake-networks | intake-firewall | intake-move | intake-confinement-check | intake-rollback)
+  intake-verify | intake-up | intake-networks | intake-firewall | intake-move | intake-confinement-check)
     if [ $# -ne 1 ]; then
       echo "[ERROR] $1 stands alone (no other switch, no argument)" >&2
       exit 2
     fi
-    rc=0
-    "do_${1//-/_}" || rc=$?
-    [ "$rc" -eq 0 ] || { [ "$rc" -eq 3 ] && exit 3; exit 1; }
+    "do_${1//-/_}" || exit 1
     exit 0 ;;
 esac
 
