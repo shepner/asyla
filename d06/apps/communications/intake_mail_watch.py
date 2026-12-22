@@ -18,7 +18,7 @@ What `run` reads: GET http://127.0.0.1:9116/metrics, the relay's /metrics (compo
 (the dog-info page's backend, which sends the sign-in codes):
   mail_relay_messages_total{caller="breeding-research-intake",result="<result>"}     the count
   mail_relay_messages_created{caller="breeding-research-intake",result="<result>"}   when it started
-theOrg communications mail-relay/relay.py (Metrics, at the pinned image's commit 76fcb224): a Counter
+theOrg communications mail-relay/relay.py (Metrics, read at 76fcb224): a Counter
 "mail_relay_messages" with the labels caller and result, in the relay's own CollectorRegistry, so there is
 no process_start_time; the _created series is the restart marker. The relay makes every known caller's
 series at start, at 0, one per result in RESULTS: sent, upstream_temp, upstream_perm, auth_failed,

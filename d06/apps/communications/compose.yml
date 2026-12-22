@@ -214,16 +214,14 @@ services:
   # restart or reboot: a failure exits and the restart policy tries again. SPIRE gives that identity
   # to the container of compose project communications, service vector, and only to the image ids
   # d05's hostid/image-digests.json lists for it (relay_holder.py --service vector puts them
-  # there). So the image is pinned by digest, at theOrg communications 76fcb224 (origin/main; 4e83164e,
-  # PR 61's merge, until asyla #2395; theOrg's compose files changed since only to require
-  # LOKI_ADDRESS, set here; d04 keeps the pin on gitea: d04/apps/gitea/README.md, How a pinned image
-  # is kept), not by COMMS_TAG or an
+  # there). So the image is pinned by digest, next to its build's date-time tag (d04 keeps the pin on
+  # gitea: d04/apps/gitea/README.md, How a pinned image is kept), not by COMMS_TAG or an
   # override: one that followed a tag would change by itself and lose its identity. Back out
   # (README.md, Vector by SPIFFE identity): revert theOrg #1892's change to this block and to
   # communications.sh, and redeploy; the image before it, communications-vector:696e155, is
   # pullable only while master pins it or it is under 7 days old.
   vector:
-    image: gitea.asyla.org/theorg/communications-vector-spiffe:76fcb224b5e7cac332f6fb4ba25a96756f0c3618@sha256:d202dbc3adc1702bde741f9ec44874bf8948930ae69ea928a86bf688c5e30b62
+    image: gitea.asyla.org/theorg/communications-vector-spiffe:20261222212617@sha256:b1d18089a6a6d96084d8e2f0f0dffd4c2cce1f4e8966d9e3cdde0201ab7af09e
     # SecretSpec starts Vector as its child and forwards signals, but reaps no grandchildren: an
     # init process does (theOrg's compose.vector-spiffe.yml).
     init: true
@@ -272,8 +270,8 @@ services:
   # spiffe-communications-mail-relay, by itself after any restart or reboot, with no heal. SPIRE
   # gives that identity to the container of compose project communications, service mail-relay
   # (name: above), and only to the image ids d05's hostid/image-digests.json lists for it
-  # (relay_holder.py puts them there). So the image is pinned by digest, at theOrg communications
-  # 76fcb224 (publish-images run 40111; d04 keeps it on gitea: d04/apps/gitea/README.md, How a pinned
+  # (relay_holder.py puts them there). So the image is pinned by digest, next to its build's
+  # date-time tag (d04 keeps it on gitea: d04/apps/gitea/README.md, How a pinned
   # image is kept): one that followed a tag would change by itself and lose its identity. Then it makes its
   # own leaf from step-ca (key in memory, never stored), so no TLS or key mount. Its mounts are
   # step-ca's public root, which communications.sh up places and checks against its pin (the relay
@@ -283,7 +281,7 @@ services:
   # they were before asyla #1861, in one deploy; never the image alone, as an older image does not
   # know OPENBAO_IDENTITY.
   mail-relay:
-    image: gitea.asyla.org/theorg/communications-mail-relay:76fcb224b5e7cac332f6fb4ba25a96756f0c3618@sha256:b91e52fea33ac63e4c991c6271eea654da33a55444a53de9d03dcd245ca8f3db
+    image: gitea.asyla.org/theorg/communications-mail-relay:20261222212617@sha256:4439a2cd4d785edc9ea42305eb7d9bae8a904bc2a8cf36cccb49003aa4a6b749
     environment:
       # None of these is a secret (DEPLOY.md's table). There is no OPENBAO_WRAPPED_TOKEN (with one
       # set as well, the relay exits 2), no OPENBAO_BROKER_PORT and no MAIL_RELAY_TOKEN_ROLE: they

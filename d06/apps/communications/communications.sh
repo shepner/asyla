@@ -43,14 +43,12 @@ BACKUP_DIR="$DOCKER_D1/Communications/mirror"
 # copied from here, a copy owned by this user with the same owner-only modes.
 STAGE_DIR="$APP_ROOT/mirror-stage"
 
-# One tag for nats, chat-api, webhook-to-mq and backup: theOrg communications 76fcb224 (origin/main,
-# PRs 65-68; no source of these four changed since bb6554cd, PR 64's merge), read in the registry on
-# 2026-12-20 (asyla #2395: the registry had lost bb6554cd). A push to theOrg's main publishes the bare
-# sha; only a scheduled or hand-started publish adds -YYYYMMDD. A new tag here is the full commit;
-# d04's nightly prune-images keeps every build that master pins (d04/apps/gitea/README.md, How a
-# pinned image is kept). Pin another by hand with COMMS_TAG_OVERRIDE=<a published theOrg tag>, then
-# `backup update up verify` with it.
-COMMS_TAG="${COMMS_TAG_OVERRIDE:-76fcb224b5e7cac332f6fb4ba25a96756f0c3618}"
+# One tag for nats, chat-api, webhook-to-mq and backup: the UTC time of theOrg communications' build,
+# YYYYMMDDhhmmss. theOrg's Renovate opens the merge request that moves it (asyla #2466) and matches
+# the line below, so keep its form. d04's nightly prune-images keeps every build that master pins
+# (d04/apps/gitea/README.md, How a pinned image is kept). Pin another by hand with
+# COMMS_TAG_OVERRIDE=<a published theOrg tag>, then `backup update up verify` with it.
+COMMS_TAG="${COMMS_TAG_OVERRIDE:-20261222212617}"
 REGISTRY="gitea.asyla.org"
 # Where the theOrg images are named from. COMMS_REGISTRY_OVERRIDE is for a lab only (locally built
 # images under another prefix: README.md, Lab); the deploy never sets it.
@@ -61,14 +59,13 @@ SERVED_NAME="theorg.asyla.org"
 # gives its identity only to the image ids d05 lists for it, so it never moves by itself or by an
 # override. A new pin is a change of compose.yml and of d05's list (README.md, Mail relay).
 # vector's image is pinned by digest in compose.yml too, for the same reason (theOrg #1892: it signs
-# in to OpenBao by its SPIFFE identity for its Loki password): theOrg communications 76fcb224's
-# communications-vector-spiffe (4e83164e's until asyla #2395), Vector 0.56 behind observability's
-# read-only Docker proxy as 696e155 was (asyla #1844). There is no tag for it here and no override
-# (README.md, Vector by SPIFFE identity).
+# in to OpenBao by its SPIFFE identity for its Loki password): theOrg's communications-vector-spiffe,
+# behind observability's read-only Docker proxy (asyla #1844). There is no tag for it here and no
+# override (README.md, Vector by SPIFFE identity).
 # The container's name (compose.yml container_name), and the starts of the lines with which
 # theOrg's vector-secretspec/spiffe-entrypoint.sh (its die) and vector-entrypoint.sh (its
 # refusals: LOKI_TLS=system without an address or a password, any other LOKI_TLS, and a
-# LOKI_PUSH_PASSWORD with `"`, `\` or a control character) exit at 76fcb224. Both are extended
+# LOKI_PUSH_PASSWORD with `"`, `\` or a control character) exit, read at theOrg 76fcb224. Both are extended
 # regular expressions (grep -E). vector-entrypoint.sh's other lines, about the Docker API, are no
 # refusal and must not match (asyla #2463).
 VECTOR_CONTAINER="communications-vector-1"

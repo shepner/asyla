@@ -142,7 +142,7 @@ restore = false
 pull_token_env = "THEORG_REGISTRY_PULL_TOKEN"
 
 # theOrg's communications (d06/apps/communications, theOrg communications DEPLOY.md at beff7c55;
-# its images pinned to 76fcb224, COMMS_TAG in communications.sh). The theorg-registry pull token
+# its images pinned in communications.sh, COMMS_TAG, and compose.yml). The theorg-registry pull token
 # reaches it for the image pulls (COMMUNICATIONS_REGISTRY_PULL_TOKEN). The six values the start
 # needs are resolved from OpenBao (v2/communications/*, and chat's Keycloak client secret at
 # v2/identity-platform/keycloak-client-theorg-chat; its README.md, Secrets) and go only into

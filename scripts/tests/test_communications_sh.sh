@@ -14,7 +14,7 @@
 # mail relay (asyla #657; by its SPIFFE identity since asyla #1861): started once, last, with
 # --wait, its socket volume made only when absent (a failed create or a failed wait fails up), its
 # compose service (no token, broker port or token role; the SPIFFE settings; its image pinned by
-# digest at theOrg 76fcb224; the root file and the agent's socket directory as its only mounts, the
+# date-time tag and digest; the root file and the agent's socket directory as its only mounts, the
 # volume external; 2587 on 10.0.0.65 only, 9117 never published), no COMMS_RELAY_TAG left, the root
 # pin agreeing three ways, relay-status's word for stubbed docker output and relay-arm's stdin
 # reaching arm.py as uid 10002 (both kept for the back-out), `image-id`, verify's relay check
@@ -516,7 +516,6 @@ CS_SRC="$REPO/d06/apps/communications/communications.sh"
 APP_SRC="$REPO/d06/apps/communications"
 # The mail-relay service's block of compose.yml, comments dropped.
 RELAY_BLOCK="$(awk '/^  mail-relay:$/{f=1;print;next} f && /^  [a-z]|^[a-z]/{f=0} f' "$APP_SRC/compose.yml" | grep -vE '^ *#')"
-RELAY_PIN="76fcb224b5e7cac332f6fb4ba25a96756f0c3618"
 SOCK_VOL="workload-identity-agent-socket"
 # The line number in LOG of the first line holding $1 (empty when none).
 log_line() { grep -nF -- "$1" <<< "$LOG" | head -n 1 | cut -d: -f1; }
@@ -580,7 +579,8 @@ elif has "$OUT" "[ERROR] cannot create volume $SOCK_VOL; vector and the mail rel
 else bad "a socket volume that cannot be made starts no vector" "$OUT / $LOG"; fi
 
 # R2. The compose service: no token variable or value, broker port or token role; the SPIFFE
-# settings; the image pinned by digest at 76fcb224 (d04 keeps a pinned image on gitea: since asyla
+# settings; the image pinned by date-time tag and digest, the form and not the values, since
+# Renovate moves them (asyla #2466; d04 keeps a pinned image on gitea: since asyla
 # #2395 its nightly prune-images keeps every build that master pins);
 # COMMS_ROOT its only variable; the root file and the agent's socket directory, read-only, its only
 # mounts (no TLS or key); the volume external; the project named communications (SPIRE's selector);
@@ -599,10 +599,14 @@ if grep -qx '      - OPENBAO_IDENTITY=spiffe' <<< "$RELAY_BLOCK" \
     && [ "$(grep -c 'OPENBAO_' <<< "$RELAY_BLOCK")" = 3 ]; then
   ok "mail-relay: OPENBAO_IDENTITY=spiffe, OPENBAO_SPIFFE_ROLE=spiffe-communications-mail-relay"
 else bad "mail-relay: OPENBAO_IDENTITY=spiffe, OPENBAO_SPIFFE_ROLE=spiffe-communications-mail-relay" "$(grep OPENBAO_ <<< "$RELAY_BLOCK")"; fi
-if [[ "$img" =~ ^gitea\.asyla\.org/theorg/communications-mail-relay:([0-9a-f]{40})@sha256:[0-9a-f]{64}$ ]] \
-    && [ "${BASH_REMATCH[1]}" = "$RELAY_PIN" ] && [ "$img" = "$RELAY_IMG" ]; then
-  ok "mail-relay: image pinned by digest at theOrg $RELAY_PIN"
-else bad "mail-relay: image pinned by digest at theOrg $RELAY_PIN" "$img"; fi
+if [[ "$img" =~ ^gitea\.asyla\.org/theorg/communications-mail-relay:[0-9]{14}@sha256:[0-9a-f]{64}$ ]] \
+    && [ "$img" = "$RELAY_IMG" ]; then
+  ok "mail-relay: image pinned by date-time tag and digest"
+else bad "mail-relay: image pinned by date-time tag and digest" "$img"; fi
+# The other four images' tag. Renovate matches this line, so its form is fixed (asyla #2466).
+if [ "$(grep -cE '^COMMS_TAG="\$\{COMMS_TAG_OVERRIDE:-[0-9]{14}\}"$' "$CS_SRC")" = 1 ]; then
+  ok "COMMS_TAG is a date-time tag, in the form Renovate matches"
+else bad "COMMS_TAG is a date-time tag, in the form Renovate matches" "$(grep '^COMMS_TAG=' "$CS_SRC")"; fi
 if [ "$vols" = "      - \${COMMS_ROOT:?}/mail-relay-ca/root_ca.crt:/etc/mail-relay/ca/root_ca.crt:ro
       - $SOCK_VOL:/run/spire/agent/public:ro" ] \
     && ! grep -qE 'tls|key' <<< "$vols" && grep -qx '    restart: unless-stopped' <<< "$RELAY_BLOCK"; then
@@ -757,21 +761,20 @@ VC_ENV="$HEALTHY STUB_PROBE_RC=1" VC_METRICS="$M_OK" verify_case "a failed probe
 if has "$OUT" "[INFO] mail-relay healthy"; then bad "verify: a failed probe prints no [INFO] for the relay" "$OUT"
 else ok "verify: a failed probe prints no [INFO] for the relay"; fi
 
-# U2. vector's compose service by its SPIFFE identity (theOrg #1892): pinned by digest at theOrg
-# communications 76fcb224 (d04's nightly prune-images keeps every build that master pins, asyla #2395),
+# U2. vector's compose service by its SPIFFE identity (theOrg #1892): pinned by date-time tag
+# and digest, the form only (d04's nightly prune-images keeps every build that master pins, asyla #2395),
 # init, the gateway and OpenBao settings and no
 # password variable, COMMS_ROOT its only variable, the socket directory read-only; its name, label,
 # networks and health check as before. COMMS_VECTOR_TAG is gone.
 VECTOR_BLOCK="$(awk '/^  vector:$/{f=1;print;next} f && /^  [a-z]|^[a-z]/{f=0} f' "$APP_SRC/compose.yml" | grep -vE '^ *#')"
-VECTOR_PIN="76fcb224b5e7cac332f6fb4ba25a96756f0c3618"
 vimg="$(sed -n 's/^    image: //p' <<< "$VECTOR_BLOCK")"
 venv="$(awk '/^    environment:/{f=1;next} f && /^    [a-z]/{f=0} f' <<< "$VECTOR_BLOCK" | sed 's/^ *//' | sort)"
 vvols="$(awk '/^    volumes:/{f=1;next} f && /^    [a-z]/{f=0} f' <<< "$VECTOR_BLOCK")"
 vvars="$(grep -oE '\$\{[A-Z_]+' <<< "$VECTOR_BLOCK" | sort -u | tr '\n' ' ')"
-if [ "$vimg" = "gitea.asyla.org/theorg/communications-vector-spiffe:$VECTOR_PIN@sha256:d202dbc3adc1702bde741f9ec44874bf8948930ae69ea928a86bf688c5e30b62" ] \
+if [[ "$vimg" =~ ^gitea\.asyla\.org/theorg/communications-vector-spiffe:[0-9]{14}@sha256:[0-9a-f]{64}$ ]] \
     && [ "$vimg" = "$VECTOR_IMG" ]; then
-  ok "vector: image pinned by digest at theOrg $VECTOR_PIN"
-else bad "vector: image pinned by digest at theOrg $VECTOR_PIN" "$vimg"; fi
+  ok "vector: image pinned by date-time tag and digest"
+else bad "vector: image pinned by date-time tag and digest" "$vimg"; fi
 want_env="$(printf '%s\n' 'VECTOR_LOG: info' 'LOKI_ADDRESS: loki.asyla.org:443' 'LOKI_TLS: system' \
   'CHRONICLE_VECTOR_ADDRESS: 10.0.0.150:6000' 'DOCKER_HOST: tcp://docker-ro-proxy-1:2375' \
   'OPENBAO_ADDR: https://vault.asyla.org' 'OPENBAO_SPIFFE_ROLE: spiffe-communications-vector' \
