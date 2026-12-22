@@ -1,8 +1,7 @@
 # Keycloak on d05 gets KC_DB_PASSWORD from OpenBao by its SPIFFE identity, through SecretSpec,
 # instead of from compose environment (theOrg #1716, workload identity task 8). Written by asyla
-# from theOrg identity-platform deploy/d05/compose.keycloak-spiffe.yml at 2c9beed9 (identity-platform.sh's
-# pin then; at e2f17119, at cb177851 and at e9eb3598, its pin now, theOrg's file also drops
-# KC_BOOTSTRAP_ADMIN_*, as this one already did). identity-platform.sh names it after compose.yml on every compose call
+# from theOrg identity-platform deploy/d05/compose.keycloak-spiffe.yml at 2c9beed9 (from
+# e2f17119 on, theOrg's file also drops KC_BOOTSTRAP_ADMIN_*, as this one already did). identity-platform.sh names it after compose.yml on every compose call
 # (`-f compose.yml -f compose.keycloak-spiffe.yml`), so keycloak always runs this image. d05 runs
 # the workload-identity stack's SPIRE agent; that stack owns the socket volume (external below).
 # identity-platform.sh creates it empty when it is absent (before workload-identity's agent made it)
@@ -29,12 +28,9 @@
 #   them out: asyla has no read of them, and the M5 cutover restored a sealed database that already
 #   has its admin;
 # - the image is pinned by digest, as compose.yml pins the upstream keycloak, not by
-#   ${IDENTITY_PLATFORM_TAG}: its tag is its own, 2c9beed9, which IDENTITY_PLATFORM_TAG's move to
-#   e2f17119 left (the image's content is equal at both; a new digest needs keycloak_holder.py
-#   deploy first), and its move to cb177851 left too (keycloak-spiffe's sources unchanged). Its tag
-#   moved to e9eb3598 with IDENTITY_PLATFORM_TAG when 2c9beed9's build left the registry (asyla
-#   #2395; sources unchanged 2c9beed9..e9eb3598, a rebuild with a new digest, so keycloak_holder.py
-#   deploy). The digest is the one keycloak_holder.py checks against the image ID d05 reports.
+#   ${IDENTITY_PLATFORM_TAG}. The tag is theOrg's date-time tag, the build's UTC time, which Renovate
+#   moves (asyla #2466). The digest is the one keycloak_holder.py checks against the image ID d05
+#   reports, so a new digest is deployed with keycloak_holder.py (README.md, A new theOrg build).
 # OPENBAO_CACERT's default is empty, as in theOrg's file; asyla sets no KEYCLOAK_OPENBAO_CACERT:
 # vault.asyla.org's certificate is Let's Encrypt's, which the system store holds, so never the
 # theorg-ca root.
@@ -42,7 +38,7 @@ services:
   keycloak:
     # Its own name: under the upstream name a pull would start Keycloak without SecretSpec and
     # without its password.
-    image: gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:e9eb3598889a2cd0393c151762bcb827ef6e95ac@sha256:481aeb64d430b8cb176ce2bd7460939a46b5efd4f09e200cd8a1c4a334e5d6f2
+    image: gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:20261222212618@sha256:0f47dc1905f17d00fe9b3ee0ebc8f926a6a4a8773c8178988046475af3727c31
     # SecretSpec starts kc.sh as its child and forwards SIGTERM, SIGINT and SIGHUP, but reaps no
     # grandchildren: an init process does.
     init: true

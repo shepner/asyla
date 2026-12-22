@@ -7,8 +7,8 @@ container of compose project identity-platform, service keycloak, on d05, and on
 image whose id d05's hostid/image-digests.json lists for it. This script puts the id there. Run on
 the workstation, from ~/local/asyla (the values come from the credentials capability).
 
-For a new pin (compose.keycloak-spiffe.yml's keycloak image; README.md, Keycloak through
-SecretSpec) or the first move, the one command is deploy: add, the deploy, only. Its names are
+For a new pin (compose.keycloak-spiffe.yml's keycloak image; README.md, A new theOrg build) or the
+first move, the one command is deploy: add, the deploy, only. Its names are
 d05/host.toml [[app]] identity-platform pull_token_env and start_env (empty since theOrg #1891:
 up takes no value, so the pull token is the only one). The command:
 
@@ -98,7 +98,7 @@ VERIFY_OK = "[INFO] keycloak healthy, started through SecretSpec by its SPIFFE i
 
 OVERRIDE = HERE / "compose.keycloak-spiffe.yml"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-PIN_REF = re.compile(r"gitea\.asyla\.org/theorg/identity-platform-keycloak-spiffe:[0-9a-f]{40}@sha256:[0-9a-f]{64}")
+PIN_REF = re.compile(r"gitea\.asyla\.org/theorg/identity-platform-keycloak-spiffe:[0-9]{14}@sha256:[0-9a-f]{64}")
 
 
 class Stop(Exception):
@@ -124,7 +124,7 @@ def keycloak_image(compose: Path = OVERRIDE) -> str:
             break
     if not PIN_REF.fullmatch(image):
         raise Stop(compose.name, f"{compose}: the {SERVICE} image {image[:200]!r} is not "
-                                 "gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:<40 hex>@sha256:<64 hex>")
+                                 "gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:<14 digits>@sha256:<64 hex>")
     return image
 
 

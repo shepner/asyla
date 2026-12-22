@@ -561,22 +561,20 @@ sock_script="$(sed -nE 's/^SOCKET_VOLUME="(.*)"$/\1/p' "$SRC/identity-platform.s
 [ "$sock_script" = workload-identity-agent-socket ] \
   && ok "identity-platform.sh's SOCKET_VOLUME (ensure_volume's) is the override's volume" || bad "SOCKET_VOLUME" "[$sock_script]"
 O_IMG="$(sed -nE 's/^    image: (.*)$/\1/p' <<< "$OKC")"
-tag_script="$(sed -nE 's/^IDENTITY_PLATFORM_TAG="\$\{IDENTITY_PLATFORM_TAG_OVERRIDE:-([0-9a-f]{40}|deploy-[A-Za-z0-9_.-]+)\}"$/\1/p' "$SRC/identity-platform.sh")"
-# d04's prune_images.py keeps every build a host pins, whatever its tag (asyla #2395; Gitea has no
-# keep pattern any more), so a pin here needs only a full tag: the regexes below.
-# keycloak-spiffe's pin is its own (2c9beed9 while IDENTITY_PLATFORM_TAG moved to e2f17119, then cb177851;
-# e9eb3598 with it once 2c9beed9's build left the registry, asyla #2395; a new digest needs
-# keycloak_holder.py), and always by digest: SPIRE lists the image's id.
-[[ $O_IMG =~ ^gitea\.asyla\.org/theorg/identity-platform-keycloak-spiffe:([0-9a-f]{40}|deploy-[A-Za-z0-9_.-]+)@sha256:[0-9a-f]{64}$ ]] \
+tag_script="$(sed -nE 's/^IDENTITY_PLATFORM_TAG="\$\{IDENTITY_PLATFORM_TAG_OVERRIDE:-([0-9]{14})\}"$/\1/p' "$SRC/identity-platform.sh")"
+# The pins' form, not their values: Renovate moves them, by theOrg's date-time tag (asyla #2466).
+# keycloak-spiffe's pin is its own (a new digest needs keycloak_holder.py), and always by digest:
+# SPIRE lists the image's id.
+[[ $O_IMG =~ ^gitea\.asyla\.org/theorg/identity-platform-keycloak-spiffe:[0-9]{14}@sha256:[0-9a-f]{64}$ ]] \
   && [ -n "$tag_script" ] \
-  && ok "compose.keycloak-spiffe.yml: keycloak-spiffe pinned by tag and digest; the script's IDENTITY_PLATFORM_TAG default is a full commit or deploy- tag" \
+  && ok "compose.keycloak-spiffe.yml: keycloak-spiffe pinned by date-time tag and digest; the script's IDENTITY_PLATFORM_TAG default is a date-time tag" \
   || bad "override image pin" "[$O_IMG] [$tag_script]"
 grep -q 'IDENTITY_PLATFORM_TAG' <<< "$OKC" && bad "override image uses \${IDENTITY_PLATFORM_TAG}" || ok "compose.keycloak-spiffe.yml: the image names no \${IDENTITY_PLATFORM_TAG} (a hand pin cannot move it)"
 # keycloak-configure's pin is its own too (theOrg #1031), in compose.yml and, for check-mail-off's
 # image check, in the script: one text.
 CONF_IMG="$(sed -nE 's/^    image: (.*identity-platform-keycloak-configure:.*)$/\1/p' "$SRC/compose.yml")"
-[[ $CONF_IMG =~ ^gitea\.asyla\.org/theorg/identity-platform-keycloak-configure:[A-Za-z0-9_.-]+(@sha256:[0-9a-f]{64})?$ ]] \
-  && ok "compose.yml: keycloak-configure has its own pin (no \${IDENTITY_PLATFORM_TAG})" \
+[[ $CONF_IMG =~ ^gitea\.asyla\.org/theorg/identity-platform-keycloak-configure:[0-9]{14}@sha256:[0-9a-f]{64}$ ]] \
+  && ok "compose.yml: keycloak-configure has its own pin, date-time tag and digest (no \${IDENTITY_PLATFORM_TAG})" \
   || bad "keycloak-configure image pin" "[$CONF_IMG]"
 conf_script="$(sed -nE 's/^KEYCLOAK_CONFIGURE_IMAGE="(.*)"$/\1/p' "$SRC/identity-platform.sh")"
 [ -n "$CONF_IMG" ] && [ "${conf_script/#\$REGISTRY/gitea.asyla.org}" = "$CONF_IMG" ] \
@@ -864,8 +862,8 @@ STUB_MISSING=1 STUB_SET="$DB_NAME" run up; rc=$?
 STUB_MISSING=1 STUB_SET="$DB_NAME $PULL_NAME" run up; rc=$?
 [ "$rc" -eq 0 ] && grep -q HELPER_OK "$T/log" && ok "up with an image missing: pulls it through the helper, then starts" || bad "up pulls missing" "rc=$rc; $OUT"
 tags="$(awk '/^TAG / {print $2}' "$T/log" | sort -u)"
-[ "$tags" = "e9eb3598889a2cd0393c151762bcb827ef6e95ac" ] \
-  && ok "theOrg's images are pinned to merged main e9eb3598's full sha in every compose call" || bad "tag pin" "[$tags]"
+[ -n "$tag_script" ] && [ "$tags" = "$tag_script" ] \
+  && ok "every compose call gets the script's IDENTITY_PLATFORM_TAG default" || bad "tag pin" "[$tags] [$tag_script]"
 # The cutover bundle is at e9eb3598 (2c9beed9's build left the registry, asyla #2395; a pin, so
 # prune_images.py keeps it).
 cut_commit="$(sed -nE 's/^CUTOVER_BUNDLE_COMMIT="([0-9a-f]{40})"$/\1/p' "$SRC/identity-platform.sh")"
@@ -2217,7 +2215,7 @@ START_EXTRA="STUB_NO_OL=1" start_run start-openldap; rc=$?
 
 # dhparam.pem (asyla #654): every step a one-off of the pinned openldap image as root, no network,
 # openldap-tls at /certs; then the up.
-OL_IMG="gitea.asyla.org/theorg/identity-platform-openldap:e9eb3598889a2cd0393c151762bcb827ef6e95ac"
+OL_IMG="gitea.asyla.org/theorg/identity-platform-openldap:$tag_script"
 DH_PRE="docker run --rm --network none --user 0 -v $ROOT/openldap-tls:/certs --entrypoint"
 DH_CHECK="$DH_PRE openssl $OL_IMG dhparam -in /certs/dhparam.pem -noout"
 DH_RM="$DH_PRE rm $OL_IMG -f /certs/dhparam.pem.tmp"
@@ -2816,7 +2814,7 @@ mo_setup() {   # mo_setup realm|without-realm: ro_setup's markers (configured re
 mo_state() { ls -A "$ROOT/cutover-state" | grep -vxF .lock; cat "$ROOT/cutover-state/"* 2>/dev/null; }
 # Before the run, the image check: `docker image inspect` of compose.yml's keycloak-configure image.
 MO_INSPECT="docker image inspect $CONF_IMG"
-grep -qE ':[0-9a-f]{40}@sha256:[0-9a-f]{64}$' <<< "$MO_INSPECT" || bad "check-mail-off image name" "no keycloak-configure image read from compose.yml: $MO_INSPECT"
+grep -qE ':[0-9]{14}@sha256:[0-9a-f]{64}$' <<< "$MO_INSPECT" || bad "check-mail-off image name" "no keycloak-configure image read from compose.yml: $MO_INSPECT"
 mo_calls_ok() {   # mo_calls_ok MODE: that mode's calls; no secret name in any call's env; the run's stdin exactly one line
   local want n f
   if [ "$1" = realm ]; then

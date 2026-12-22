@@ -34,8 +34,8 @@ START = IDP["start_env"]
 NAMES = [TOKEN_ENV] + START + IDP.get("start_env_optional", [])
 SCRIPT = "~/scripts/d05/apps/identity-platform/identity-platform.sh"
 HOLDER = "WORKLOAD_IDENTITY_LOCK_WAIT=60 ~/scripts/d05/apps/workload-identity/workload-identity.sh"
-OVERRIDE_PIN = ("gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:e9eb3598889a2cd0393c151762bcb827ef6e95ac"
-                "@sha256:481aeb64d430b8cb176ce2bd7460939a46b5efd4f09e200cd8a1c4a334e5d6f2")
+# A stand-in of the right form: Renovate moves the real pin (asyla #2466).
+GOOD_PIN = "gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:20261222212618@sha256:" + "b" * 64
 
 
 def _no_contact(*a, **kw):
@@ -147,14 +147,18 @@ class KeycloakHolderTest(unittest.TestCase):
         self.assertEqual(kh.VERIFY_OK, "[INFO] keycloak healthy, started through SecretSpec by its SPIFFE identity")
 
     def test_pin_is_the_overrides_image(self):
-        self.assertEqual(self.pin, OVERRIDE_PIN)
+        # The form, not the value: Renovate moves the pin (asyla #2466).
+        self.assertRegex(self.pin, r"^gitea\.asyla\.org/theorg/identity-platform-keycloak-spiffe:[0-9]{14}"
+                                   r"@sha256:[0-9a-f]{64}$")
         images = re.findall(r"^    image: (\S+)$", kh.OVERRIDE.read_text(), re.MULTILINE)
         self.assertEqual(images, [self.pin])
-        self.assertEqual(self.id, "sha256:481aeb64d430b8cb176ce2bd7460939a46b5efd4f09e200cd8a1c4a334e5d6f2")
+        self.assertEqual(self.id, self.pin[-71:])
 
     def test_unpinned_override_stops(self):
         for image in ("gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:${IDENTITY_PLATFORM_TAG:?}",
                       "gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:latest",
+                      "gitea.asyla.org/theorg/identity-platform-keycloak-spiffe:" + "a" * 40 + "@sha256:" + "b" * 64,
+                      GOOD_PIN.split("@")[0],
                       "quay.io/keycloak/keycloak:26.8.2@sha256:" + "a" * 64):
             with self.subTest(image=image), tempfile.TemporaryDirectory() as d:
                 p = Path(d) / "compose.keycloak-spiffe.yml"
@@ -165,8 +169,8 @@ class KeycloakHolderTest(unittest.TestCase):
     def test_other_services_image_is_not_the_pin(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "compose.keycloak-spiffe.yml"
-            p.write_text(f"services:\n  openldap:\n    image: {OVERRIDE_PIN}\n  keycloak:\n    init: true\n"
-                         f"volumes:\n  x:\n    image: {OVERRIDE_PIN}\n")
+            p.write_text(f"services:\n  openldap:\n    image: {GOOD_PIN}\n  keycloak:\n    init: true\n"
+                         f"volumes:\n  x:\n    image: {GOOD_PIN}\n")
             with self.assertRaises(kh.Stop):
                 kh.keycloak_image(p)
 
