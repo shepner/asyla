@@ -284,6 +284,10 @@ services:
       # Managed, hostname dsf-intake.asyla.org, made 2026-12-20 by tools/store_hub_credential.py
       # --from-turnstile-widget (asyla hub). test_breeding_research_intake_confine_sh.sh fails on master on PENDING.
       - INTAKE_TURNSTILE_SITEKEY=0x4AAAAAAG5U-_bNFhpcsaBc
+      # AI replies a minute for all visitors together (breeding-research app/intake_guard.py EVERYONE_LIMITS, read
+      # at the start; default 6). The hourly cap, INTAKE_ALL_MODEL_CALLS_PER_HOUR, stays at its default 180.
+      # The operator, 2026-12-22: "raise the shared limit to 20 too" (personal #2445).
+      - INTAKE_ALL_MODEL_CALLS_PER_MINUTE=20
     # Dex and OpenBao through Caddy on dsf-intake-edge, never routed, and no external DNS for them.
     extra_hosts:
       - "dex.asyla.org:10.213.3.2"
