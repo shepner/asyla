@@ -16,7 +16,7 @@ carried here). `scripts/deploy.sh` and `oauth2-proxy/` are unchanged. theOrg's o
 does not run here.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
-  the collector, oauth2-proxy and the web pinned by theOrg's commit tag and registry digest, no
+  the collector, oauth2-proxy and the web pinned by theOrg's date-time tag and registry digest, no
   variables, no `pull_policy: always` on hub-data (the start pulls instead), the web on
   `10.0.0.65:3042` only.
 - `living-ops.sh`: `pull`, `images`, `up`, `down`, `verify`; switches combine (`pull up verify`),
@@ -57,9 +57,9 @@ and `leaf-status` in `switch_env` (`scripts/app_switch.sh`).
   any other publication. oauth2-proxy's settings in compose.yml are addresses and names only
   (`https://vault.asyla.org`, issuer `https://id.asyla.org/realms/theorg`, redirect
   `https://living-ops.asyla.org/oauth2/callback`).
-- `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls` at `c6e73e2`, each by
-  the digest theOrg's publish-images run 38150 gave for that tag (each read from the registry by tag
-  through d03's login, 2026-12-14); `hub-docs-seed:latest` for
+- `living-ops-collector`, `living-ops-oauth2-proxy` and `living-ops-nginx-tls`, each by the date-time
+  tag of theOrg's build (its UTC time, `YYYYMMDDhhmmss`, one for all three) and the registry's digest
+  for it (asyla #2466); `hub-docs-seed:latest` for
   hub-data, which `pull` takes anew on every deploy (DEPLOY.md's default) and `hub-refresh` between
   deploys. Pulls never log in and
   never write a credential: a throwaway `DOCKER_CONFIG` names only the helper, which hands Docker the
@@ -298,8 +298,6 @@ are `LIVING_OPS_HARNESS` and `GRAFANA_LOKI_UID` in `compose.yml`, and no credent
   in `scripts/tests/test_living_ops_sh.sh`), merge, install master on d06 (`build_host.py d06 build
   --only bootstrap --apply`), then `living_ops_holder.py deploy`. As with tickets, the install must
   come first. The collector removes `harness.json` and the page shows its examples again.
-- **Back to `f4a3654`:** revert the whole commit of this pin, not the three images alone: that
-  version's nginx has no `/harness.json` and sends it to sign-in (302), so this `verify` would fail.
 
 ## The route (asyla #1637)
 
@@ -308,15 +306,18 @@ People reach the page as `https://living-ops.asyla.org` through d03's Caddy: a r
 the name's CNAME. That is asyla #1637, a separate change, made only once `verify` passes here (the
 web serves behind sign-in). `verify` never uses it.
 
-## A new theOrg commit
+## A new theOrg build
 
-1. Read that commit's DEPLOY.md and `docker-compose.yml`; carry any change into `compose.yml` and
-   `living-ops.sh`.
-2. Pin the new collector, oauth2-proxy and web images in `compose.yml`: the 40-hex commit tag and
-   the digest the registry gives for it (a HEAD of the manifest with the pull token). The tests
-   check the form. Nothing to do in Gitea: d04 keeps every build that master pins
-   (`d04/apps/gitea/README.md`, How a pinned image is kept). A back-out image stays only while master
-   pins it or it is under 7 days old.
+theOrg's Renovate checks the registry every hour and opens one merge request here that moves the
+three pins together (theOrg #2404). It never merges.
+
+1. The tag is the build's UTC time, so what is new is theOrg living-ops' `main` between the two
+   times. The weekly rebuild has no new commits, only newer base images. If its `docker-compose.yml`, `scripts/deploy.sh`, `scripts/smoke.sh` or DEPLOY.md changed,
+   carry that into `compose.yml` and `living-ops.sh` in the same merge request.
+2. By hand instead: pin all three by the new date-time tag and the digest the registry gives for it
+   (a HEAD of the manifest with the pull token). The tests check the form. Nothing to do in Gitea:
+   d04 keeps every build that master pins (`d04/apps/gitea/README.md`, How a pinned image is kept). A
+   back-out image stays only while master pins it or it is under 7 days old.
 3. Merge, then install master on d06 (`build_host.py d06 build --only bootstrap --apply`).
 4. `living_ops_holder.py deploy` (above): it adds both new image ids on d05 first, deploys, and once
    verify passed runs `only`, which takes the old ids off d05's lists. A failed deploy leaves both
@@ -324,7 +325,7 @@ web serves behind sign-in). `verify` never uses it.
 
 ## Not yet true
 
-- `c6e73e2` runs on d06 since 2026-12-14 03:30Z (asyla #2238), and its harness feed read two real `qa`
+- `c6e73e2` was deployed on d06 on 2026-12-14 03:30Z (asyla #2238), and its harness feed read two real `qa`
   turns from Loki. Both were recorded before the deploy: a new turn appearing while the page is open has
   not been watched.
 - A non-member's 403 is not measured live: the operator has no Keycloak account outside

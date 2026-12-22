@@ -146,8 +146,8 @@ Pin the image in this repo and merge. The nightly pruner keeps every build that 
 - **Switch:** `GITEA_PRUNE_IMAGES` in `gitea.sh`. It is 1, live since 2026-12-20. Set to 0,
   `prune-images` deletes nothing.
 - **See what it would delete:** `gitea.sh prune-images-plan`. It only reads.
-- **Renovate:** it is expected to keep the pins current (theorg #2404, #2405). It proposes a build once it
-  is 3 days old, well inside the 7 days.
+- **Renovate:** it is expected to keep the pins current (theorg #2404, #2405). It runs every hour and
+  proposes a new build at its next run; its settings for this repo have no waiting time.
 - **No Gitea cleanup rules:** the three (theOrg, asyla, personal) were deleted on 2026-12-20 (asyla #2395).
   The old pin keeper, which made the `deploy-` tags, is gone too.
 - **History:** on 2026-12-20 the first run, under the old "newest 3 builds" rule and before pins were
