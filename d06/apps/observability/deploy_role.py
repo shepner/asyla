@@ -11,8 +11,8 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    theOrg image, so a newer `latest` replaces the one d06 has (a third-party image, pinned by
    version, only when missing). The installed script must list theOrg images of the tag this
    repo's observability.sh names (`latest`, or a theOrg sha a commit pins), each on its REGISTRY.
-   Exempt is an image this repo's compose.yml pins (REPO:<theOrg commit>@sha256:<digest>: those of
-   HOLDERS, asyla #1811, #1835, #1848, #1935): d06 must list exactly that reference, and `images` pulls it
+   Exempt is an image this repo's compose.yml pins (REPO:<theOrg's date-time tag>@sha256:<digest>: those
+   of HOLDERS, asyla #1811, #1835, #1848, #1935): d06 must list exactly that reference, and `images` pulls it
    only when it is missing. Any other pin, or none, is another scripts tree: exit 1, nothing minted.
 2. revision: the theOrg observability commit R the pulled images were built from. `observability.sh
    digests` on d06 (no token) gives the registry digest each theOrg image was pulled by (the same
@@ -23,14 +23,13 @@ Run on the workstation, from ~/local/asyla (asyla's hub token is the hub of the 
    read by digest must hash to it. Not the OCI revision label: theOrg's images do not set it, and
    loki's carries its base image's.
    A pinned image has no part in R. Its pinned digest must be among those d06 has it by, and that
-   digest's provenance must name one commit, the one in the pin's tag (Docker ignores the tag
-   beside a digest, so only this ties the two). Its commit is printed beside R: a pin left behind
-   shows in every deploy.
+   digest's provenance must name exactly one commit, which is printed beside R: a pin left behind
+   shows in every deploy. The pin's tag is only the build's UTC time, for Renovate (asyla #2466).
 3. the minting tool: theOrg observability's scripts/vault_identity.py and openbao.py at TOOL_REV
    (pinned here, not R: this code mints with asyla's hub token, so it runs only at a commit asyla
    reviewed), `git show` from the local clone (THEORG_CLONE) into a private temp dir (0700, code
    only, removed after), so the clone's own checkout is never moved. The clone is fetched first;
-   R, TOOL_REV and each pin's commit must be on its origin/main (`latest` is pushed from main
+   R, TOOL_REV and each pin's commit (step 2) must be on its origin/main (`latest` is pushed from main
    only), and the two files must be the same at R as at TOOL_REV, else exit 1, nothing minted:
    review theOrg's change and bump TOOL_REV.
 4. holder images, add: for each HOLDERS line (a service that signs in to OpenBao by its SPIFFE
@@ -110,9 +109,10 @@ image or d05. It starts the holder if it can, and never waits for it or fails be
   other image.
 - step 2: a pinned image whose provenance cannot be read (gone from the registry, not reachable, an
   answer that is not understood) is a WARNING that names it, and the run goes on. Nothing new is
-  trusted: its digest is in this repo's compose.yml, and d06 has the image by it. A provenance that
-  is read and does not name the commit in the pin's tag stops here too, and so does step 3 when that
-  commit is not on origin/main. The images that follow the tag are read as ever.
+  trusted: its digest is in this repo's compose.yml, and d06 has the image by it. Its commit is then
+  not known, so step 3 does not look at it. A provenance that is read and does not name exactly one
+  theOrg commit stops here too, and so does step 3 when that commit is not on origin/main. The images
+  that follow the tag are read as ever.
 - step 7: `verify` gets OBSERVABILITY_HEAL=1: it warns about a holder and fails for everything else.
   With a scripts tree on d06 from before a service became a holder, a heal brings the other tokens
   back but may be reported as failed: the old `up` leaves that service alone without its token, and
@@ -206,7 +206,7 @@ REGISTRY_LINE = re.compile(r'^REGISTRY="([a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?)"$'
 THEORG_REF = re.compile(r"(^|/)theorg/", re.I)   # an image reference of theOrg's
 IMAGE_LINE = re.compile(r"^\s+image:\s*[\"']?([^\s\"'#]+)", re.M)   # a service's image in compose.yml
 SERVICE_LINE = re.compile(r"^  ([a-z0-9][a-z0-9_.-]*):\s*(?:#.*)?$")      # a service's name in compose.yml
-PIN_REF = re.compile(r"[^\s@]+:([0-9a-f]{40})@(sha256:[0-9a-f]{64})")   # a pin: the theOrg commit, the index digest
+PIN_REF = re.compile(r"[^\s@]+:([0-9]{14})@(sha256:[0-9a-f]{64})")   # a pin: the build's UTC time, the index digest
 IMAGES_TIMEOUT = 1800   # s: `images` pulls every theOrg image
 DIGESTS_TIMEOUT = 120   # s: `digests` reads the local images only
 GIT_TIMEOUT = 120       # s: per git command on the theOrg clone (a fetch included)
@@ -300,16 +300,16 @@ def stack_registry(script: Path) -> str:
 
 def compose_pins(compose: Path, registry: str) -> list[str]:
     """The theOrg images this repo's compose.yml pins by digest, as it writes them. Each must be
-    REGISTRY/REPO:<40-hex theOrg commit>@sha256:<64 hex>, else Stop: the commit is what its
-    provenance is compared with. A commit or digest of zeros alone is a placeholder written before
-    theOrg published the image (asyla #1849): Stop, in a heal (--installed) too."""
+    REGISTRY/REPO:<14 digits>@sha256:<64 hex>, else Stop: the tag is theOrg's date-time tag. A tag or
+    digest of zeros alone is a placeholder written before theOrg published the image (asyla #1849):
+    Stop, in a heal (--installed) too."""
     pins = sorted({r for r in IMAGE_LINE.findall(compose.read_text()) if THEORG_REF.search(r) and "@" in r})
     for r in pins:
         if not (m := PIN_REF.fullmatch(r)) or split_ref(r)[0] != registry:
-            raise Stop(f"{compose}: {r[:300]} is not {registry}/REPO:<40-hex commit>@sha256:<64 hex>; nothing minted")
+            raise Stop(f"{compose}: {r[:300]} is not {registry}/REPO:<14 digits>@sha256:<64 hex>; nothing minted")
         if not m[1].strip("0") or not m[2].removeprefix("sha256:").strip("0"):
             raise Stop(f"{compose}: {r} is a placeholder pin (zeros), not a published theOrg image: write the"
-                       " commit and digest theOrg published (README.md); nothing minted")
+                       " tag and digest theOrg published (README.md); nothing minted")
     return pins
 
 
@@ -328,11 +328,6 @@ def wanted_images(images: dict[str, str], tag: str) -> set[str]:
     """The theOrg references compose.yml names (IMAGES, compose_images), as the host lists them: TAG in
     the place of ${OBSERVABILITY_TAG:?}. A pinned one is in it too."""
     return {i.replace("${OBSERVABILITY_TAG:?}", tag) for i in images.values() if THEORG_REF.search(i)}
-
-
-def pin_commit(pin: str) -> str:
-    """The theOrg commit in a pinned reference's tag."""
-    return PIN_REF.fullmatch(pin)[1]
 
 
 def kv_path(record: str) -> str:
@@ -427,14 +422,15 @@ def has_tool(tag: str) -> bool:
     return all(git("cat-file", "-e", f"{tag}:scripts/{f}", check=False).returncode == 0 for f in TOOL_FILES)
 
 
-def check_tool(rev: str, pins: list[str]) -> None:
+def check_tool(rev: str, pins: dict[str, str]) -> None:
     """After a fetch of origin: REV (the images' revision), TOOL_REV and the commit of each of PINS
-    are on the clone's origin/main (`latest` is pushed from main only), and the minting tool is the
-    same at REV as at TOOL_REV, the commit asyla reviewed. Mints nothing, writes nothing."""
+    (stack_revision's; "" is not checked) are on the clone's origin/main (`latest` is pushed from main
+    only), and the minting tool is the same at REV as at TOOL_REV, the commit asyla reviewed. Mints
+    nothing, writes nothing."""
     if git("fetch", "--quiet", "origin", check=False).returncode != 0:
         print(f"  WARNING: git fetch origin in {THEORG_CLONE} failed; using the clone as it is")
     for what, c in (("R", rev), ("TOOL_REV", TOOL_REV),
-                    *((f"the pin of {image_repo(p)},", pin_commit(p)) for p in pins)):
+                    *((f"the pin of {image_repo(p)}, built from", c) for p, c in pins.items() if c)):
         if git("cat-file", "-e", f"{c}^{{commit}}", check=False).returncode != 0:
             raise Stop(f"{what} {c[:12]} is not in {THEORG_CLONE}; nothing minted")
         if git("merge-base", "--is-ancestor", c, MAIN, check=False).returncode != 0:
@@ -450,7 +446,7 @@ def check_tool(rev: str, pins: list[str]) -> None:
         raise Stop(f"git diff TOOL_REV R in {THEORG_CLONE}: exit {d.returncode}; nothing minted")
 
 
-def unpack_tool(rev: str, pins: list[str], into: Path) -> None:
+def unpack_tool(rev: str, pins: dict[str, str], into: Path) -> None:
     """vault_identity.py and openbao.py at TOOL_REV into INTO (code only), once check_tool(REV, PINS)
     passed: the tool at R is the same, and only code asyla reviewed runs with its hub token."""
     check_tool(rev, pins)
@@ -770,13 +766,13 @@ def pin_revisions(reg: Registry, ref: str, digest: str, installed: bool) -> tupl
 
 
 def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins: list[str],
-                   installed: bool, wanted: set[str]) -> tuple[str, list[str]]:
-    """(R, the pins that hold). R is the one theOrg observability commit every pulled theOrg image that
+                   installed: bool, wanted: set[str]) -> tuple[str, dict[str, str]]:
+    """(R, {each pin that holds: the theOrg commit its provenance names, "" for one that cannot be
+    read}). R is the one theOrg observability commit every pulled theOrg image that
     follows TAG was built from (docstring, step 2): `digests` must list the theOrg images `images`
     pulled (PULLED), all on REGISTRY, and each digest's provenance must name exactly one commit, the
     same for all. A pinned TAG must be that commit. An image of PINS is read by its pinned digest only,
-    which the host must have it by, and must be built from the commit in its own tag, whatever the
-    others say. With INSTALLED one whose provenance cannot be read is a WARNING, and a pin that
+    which the host must have it by, and its commit may be another than the others'. With INSTALLED one whose provenance cannot be read is a WARNING, and a pin that
     installed_images left out of PULLED has no part here and is not in the answer (docstring,
     --installed). Nor has a reference of a pin's repository that is in neither PULLED nor WANTED
     (wanted_images). One in WANTED that is not a pin is never left out."""
@@ -791,7 +787,7 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins:
         raise Stop(f"`{APP}.sh digests` on {spec['host']} lists other theOrg images than `images` pulled "
                    f"({len(digests)} vs {len(pulled)}); nothing minted")
     secret = build_host.from_env(app_of(spec)["pull_token_env"], f"[[app]] {APP} pull_token_env")
-    reg, found, bad, not_read = Registry(registry, secret), {}, [], {}
+    reg, found, bad, not_read, pin_commits = Registry(registry, secret), {}, [], {}, {}
     try:
         for ref, ds in sorted(digests.items()):
             if not ds:
@@ -818,9 +814,7 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins:
             elif len(named) != 1:
                 bad.append(f"{image_name(ref)}: revisions {', '.join(sorted(r[:12] for r in named))}")
             elif pin:
-                if named != {pin[1]}:
-                    bad.append(f"{image_name(ref)}: the pinned digest was built from {named.pop()[:12]}, not from "
-                               "the commit in its tag")
+                pin_commits[ref] = named.pop()
             else:
                 found[ref] = named.pop()
     except (ValueError, KeyError, TypeError, AttributeError) as e:
@@ -838,15 +832,14 @@ def stack_revision(spec: dict, tag: str, registry: str, pulled: list[str], pins:
     print(f"  theOrg observability revision {rev} (the provenance of the {len(found)} pulled theOrg "
           f"images, each read by its registry digest)")
     for p in pins:
-        c = pin_commit(p)
         if p in not_read:
             print(f"  WARNING: {image_name(p)}: its provenance cannot be read: {not_read[p]}. The run goes on: "
                   f"compose.yml pins its digest, and {spec['host']} already has the image by it. If the registry lost "
                   f"it, {spec['host']}'s copy is the only one")
-        print(f"  {image_repo(p)} is pinned in compose.yml at theOrg observability {c} "
-              f"({'not confirmed: the WARNING above' if p in not_read else 'its provenance says so too'}): "
-              f"{'the same commit' if c == rev else 'another commit than the others'}")
-    return rev, pins
+            continue
+        print(f"  {image_name(p)} is pinned in compose.yml, built from theOrg observability {pin_commits[p]}: "
+              f"{'the same commit' if pin_commits[p] == rev else 'another commit than the others'}")
+    return rev, {p: pin_commits.get(p, "") for p in pins}
 
 
 def holder_script() -> str:
@@ -896,7 +889,7 @@ def holder_image(how: str, spiffe_id: str, image: str, limit: int) -> None:
         raise Stop(f"{what}: exit {r.returncode} (its lines are above)")
 
 
-def holders_not_held(images: dict[str, str], pins: list[str], held: list[str]) -> set[str]:
+def holders_not_held(images: dict[str, str], pins: list[str], held: dict[str, str]) -> set[str]:
     """The HOLDERS services whose image in compose.yml (IMAGES, compose_images) is one of PINS that is
     not in HELD: the host does not have the image this repo pins."""
     return {service for service, _ in HOLDERS if images.get(service) in set(pins) - set(held)}
@@ -1166,7 +1159,7 @@ def precheck_env(compose: Path, script: Path) -> dict[str, str]:
 
 
 def precheck_image(compose: Path, registry: str) -> str:
-    """compose.yml's vector image: a pin on REGISTRY (REPO:<commit>@sha256:<digest>), else Stop."""
+    """compose.yml's vector image: a pin on REGISTRY (REPO:<14 digits>@sha256:<digest>), else Stop."""
     image = compose_images(compose).get(PRECHECK_SERVICE, "")
     if not PIN_REF.fullmatch(image) or split_ref(image)[0] != registry:
         raise Stop(f"{compose}: {PRECHECK_SERVICE}'s image {image[:200]!r} is not a pin on {registry}: "
@@ -1340,10 +1333,10 @@ def show_plan(spec: dict, tag: str, registry: str, pins: list[str], identities: 
         print(f"   pinned in compose.yml, so not of that tag and not part of R: {p}: d06 must list exactly this, have "
               f"it by this digest"
               + (" (else a WARNING, and the run goes on without it: no steps 3 and 4 for it)" if installed else "")
-              + ", and its provenance must name the commit in the tag"
+              + ", and its provenance must name exactly one theOrg commit"
               + (" (one that cannot be read: a WARNING, the run goes on)" if installed else ""))
     print(f"3. git fetch origin in {THEORG_CLONE}; R and TOOL_REV {TOOL_REV[:12]} on its origin/main"
-          f"{' (each pin too)' if pins else ''}; "
+          f"{' (the commit of each pin too)' if pins else ''}; "
           f"scripts/{{{','.join(TOOL_FILES)}}} the same at R as at TOOL_REV; git show "
           f"TOOL_REV:scripts/{{{','.join(TOOL_FILES)}}} into a private temp dir (removed after)")
     lock = f"WORKLOAD_IDENTITY_LOCK_WAIT={HOLDER_LOCK_WAIT} {holder_script()} holder-image"
@@ -1478,7 +1471,7 @@ def main(argv: list[str] | None = None) -> int:
             only_holder_images(spec, added)
         print(f"{APP} started on {host} with {len(IDENTITIES)} vault identities and {len(HOLDERS)} SPIFFE "
               f"holder(s) at theOrg observability {rev}"
-              + "".join(f" ({image_repo(p)} pinned at {pin_commit(p)[:12]})" if p in held else
+              + "".join(f" ({image_repo(p)} pinned, built from {held[p][:12] or 'a commit not read: the WARNING above'})" if p in held else
                         f" ({image_repo(p)} not at its pin: the WARNING above)" for p in pins) + ", and verifies"
               + (f" (a heal: {', '.join(s for s, _ in HOLDERS)} only warns, and {HOLDER_HOST} keeps every image id it has)"
                  if args.installed and HOLDERS else ""))

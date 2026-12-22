@@ -292,7 +292,7 @@ d06 has; pushgateway and cadvisor, pinned by version, socket-proxy, pinned by di
 images were built from (`observability.sh digests`, then the registry's provenance attestation of
 each digest, every answer hash-checked against its digest; each digest must name exactly one commit,
 the images must agree, every theOrg image and the provenance source must be on `REGISTRY`, and R must
-be on the theOrg clone's `origin/main`; each pinned image is checked against the commit in its own tag, below),
+be on the theOrg clone's `origin/main`; each pinned image must name exactly one commit too, which may be another than R, below),
 then tells d05 the holders' images, then mints alert-relay's wrapped token with theOrg's tool at
 `TOOL_REV` (`deploy_role.py`; the tool runs with asyla's hub token, so it stays at a commit asyla
 reviewed while the images follow `latest`) and starts the stack (`build_host.py d06 build --only apps --app observability --apply`, which runs
@@ -390,8 +390,8 @@ Each of these is only a WARNING:
 - A holder runs another image than the pinned one.
 - The registry cannot give the pinned image's provenance. d06 has the image already, by the digest in `compose.yml`.
 
-One thing about a holder still stops a heal: the provenance names another commit than the pin, or the pin's commit is
-not on theOrg's `main`. Then the image is not what the pin says.
+One thing about a holder still stops a heal: the pinned image's provenance does not name exactly one theOrg commit, or
+that commit is not on theOrg's `main`. Then the image is not one that theOrg published from `main`.
 
 ### A holder without a login
 
@@ -445,7 +445,7 @@ again, for `verify` and step 8.
 ### The move of alert-relay (asyla #1849)
 
 alert-relay signs in by its SPIFFE identity, with no wrapped token, since the commits of asyla #1849 (asyla-hosts draft MR 13). Its
-pin is theOrg's 3572ad8, the merge of observability PR 403. Before it: the alert-path drill has passed
+first pin was theOrg's 3572ad8, the merge of observability PR 403. Before it: the alert-path drill has passed
 ([d05's Holders](../../../d05/apps/workload-identity/README.md#holders)). There is nothing to do in Gitea
 ([A new version of a pinned image](#a-new-version-of-a-pinned-image), step 4). In one sitting:
 
@@ -473,8 +473,8 @@ Open, not decided: the plan recommends the read-only Docker proxy first (asyla #
 
 Why: vector-1 pushed to `loki:3100` with no account. It now pushes through loki-gateway (`https://loki.asyla.org`) as the
 Loki account `vector-observability`, whose password it reads from OpenBao after signing in as `spiffe-observability-vector`
-(secrets-vault 9e401e41, #97). Its image was theOrg observability 14476a2c (PR 407), and is 5d0d4422 since asyla #2395
-(the registry lost 14476a2c), `observability-vector-spiffe`, pinned by digest in `compose.yml` like the other holders. Order, each step done before the next:
+(secrets-vault 9e401e41, #97). Its image is theOrg's `observability-vector-spiffe` (first published from observability
+14476a2c, PR 407), pinned by digest in `compose.yml` like the other holders. Order, each step done before the next:
 
 1. Asyla-hosts MR !28: record the account (`loki_accounts.py --registry loki`), merge, install the scripts on d06
    ([A merge is the decision to deploy](#a-merge-is-the-decision-to-deploy), step 2) and run `deploy_role.py`.
@@ -653,7 +653,7 @@ monitor: its `[[status]]` entry `alert-path-drill-d06` (`mail = true`) reads
 
 `theorg/alert_path_drill.sh` is theOrg observability's `scripts/alert_path_drill.sh`, vendored
 byte-identical: `alert_path_drill.sh` is theOrg's blob `6b4d23f8fd2e59aee1c5502d5c7fe7dda5e33eaf`
-(PR 403's merge commit 3572ad8, alert-relay's pin in `compose.yml` before 2026-12-15 (PR 419, 3671c67, is the pin now), the same blob as its head addb8b9; compare `git hash-object` with `git rev-parse <commit>:scripts/alert_path_drill.sh`
+(PR 403's merge commit 3572ad8, the same blob as its head addb8b9; compare `git hash-object` with `git rev-parse <commit>:scripts/alert_path_drill.sh`
 in theOrg observability). Its header is the manual. Update it only by copying a later theOrg commit's
 file whole, with the blob here; `bash scripts/tests/test_d06_alert_path_drill.sh` checks both.
 
@@ -1190,8 +1190,9 @@ command in Rollout, step 3; its vector goes back to the socket and `beff7c55`'s 
 A [holder](#spiffe-holders) does not follow `latest`. SPIRE gives its identity only to the image ids that d05 lists, so a `latest`
 that moved by itself would lose its login. theOrg asks for the pin (observability `DEPLOY.md`, "Emporia by SPIFFE"). It is
 an exception to the operator's rule of 2026-11-03 to follow `latest`. The pin is in `compose.yml` and nowhere else here:
-theOrg's commit as the tag, and the digest of the image's index. Docker reads only the digest. The deploy checks that the image
-was built from the commit in the tag, and prints that commit, so a pin that stayed behind shows.
+theOrg's date-time tag (the build's UTC time, `YYYYMMDDhhmmss`, which Renovate can order; asyla #2466), and the digest of the
+image's index. Docker reads only the digest. The deploy reads the commit the image was built from in its provenance, and prints
+it, so a pin that stayed behind shows.
 
 | Service | `REPOSITORY` | `PATHS` in theOrg's observability |
 | --- | --- | --- |
@@ -1208,39 +1209,40 @@ of them, and a new `latest` moves none of them. `deploy_role.py` takes one pin t
 references (repository, tag and digest), so a service of the same repository at `latest` (after a back-out) is not mixed up with the
 pin: when a heal goes on without the pin, it still checks the image at `latest`.
 
-vector's `PATHS` are what theOrg's `Dockerfile.vector` copies into its `spiffe` target (the same at 14476a2c and 5d0d4422): the Vector stage's
+vector's `PATHS` are what theOrg's `Dockerfile.vector` copies into its `spiffe` target (read at 14476a2c and 5d0d4422): the Vector stage's
 configs and entrypoint, and `vector-secretspec` (SecretSpec's profile and config, `spiffe-entrypoint.sh`).
-alert-relay's `PATHS` are what theOrg's `Dockerfile.alert-relay` copies (at 3572ad8). Its pin was, until 2026-12-15, the merge of observability PR 403;
-that image is an OCI index whose provenance names 3572ad8. Its pin is now the merge of observability PR 419, 3671c67 (asyla #1154: the Vikunja 500 retry); 3572ad8 is the one before it. `deploy_role.py` refuses a pin whose commit or digest is zeros, the
-placeholder that a change may carry before theOrg has published the image: a deploy and a heal stop then, with nothing minted.
+alert-relay's `PATHS` are what theOrg's `Dockerfile.alert-relay` copies (read at 3572ad8). `deploy_role.py` refuses a pin whose
+tag or digest is zeros, the placeholder that a change may carry before theOrg has published the image: a deploy and a heal stop then, with nothing minted.
 
-A new version, from the workstation, with the service's values from the table:
+theOrg's Renovate checks the registry every hour and opens one merge request here that moves all these pins together
+(theOrg #2404). It never merges. Steps 2 and 3 are for a pin written by hand. From the workstation, with the service's values
+from the table:
 
-1. Choose the commit: the newest on theOrg's `main` whose images are published. What changed for the service, newest first:
+1. See what is new. The tag is the build's UTC time, so it is what theOrg's `main` got between the old tag's time and the new
+   one's. The weekly rebuild has no new commits, only newer base images. Newest first, with the two times written as `2026-01-31T23:59:59Z` in place of `OLD` and `NEW`:
 
    ```sh
-   git -C ~/local/theOrg/projects/observability fetch origin && git -C ~/local/theOrg/projects/observability log --oneline -10 origin/main -- PATHS
-   git -C ~/local/theOrg/projects/observability rev-parse origin/main
+   git -C ~/local/theOrg/projects/observability fetch origin && git -C ~/local/theOrg/projects/observability log --first-parent --oneline --since=OLD --until=NEW origin/main -- PATHS
    ```
 
-2. Read its digest. Put the 40 digits of the commit in place of `COMMIT`. It is read-only and prints no secret, only the
-   whole reference, and then the commit that the image was built from. The two commits have to be the same:
+2. By hand only: read the digest. Put the new date-time tag in place of `TAG`. It is read-only and prints no secret, only the
+   whole reference, and then the commit that the image was built from:
 
    ```sh
    cd ~/local/asyla && python3 core/tools/credentials.py exec THEORG_REGISTRY_PULL_TOKEN -- python3 -c '
    import hashlib, os, sys
    sys.path.insert(0, "projects/asyla-hosts/d06/apps/observability")
    import deploy_role as d
-   commit, repo, host = sys.argv[1], sys.argv[2], "gitea.asyla.org"
+   tag, repo, host = sys.argv[1], sys.argv[2], "gitea.asyla.org"
    reg = d.Registry(host, os.environ["THEORG_REGISTRY_PULL_TOKEN"])
-   status, _, body = d.http_get(f"https://{host}/v2/{repo}/manifests/{commit}",
+   status, _, body = d.http_get(f"https://{host}/v2/{repo}/manifests/{tag}",
                                 {"Authorization": "Bearer " + reg.bearer(repo), "Accept": d.INDEX_ACCEPT})
    if status != 200: sys.exit(f"HTTP {status}: no image with this tag")
    digest = "sha256:" + hashlib.sha256(body).hexdigest()
-   print(f"{host}/{repo}:{commit}@{digest}", "built from", *d.revisions_of(reg, repo, digest), sep="\n")' COMMIT REPOSITORY
+   print(f"{host}/{repo}:{tag}@{digest}", "built from", *d.revisions_of(reg, repo, digest), sep="\n")' TAG REPOSITORY
    ```
 
-3. Put that reference in `compose.yml`, at the service (for a gateway, at all three).
+3. By hand only: put that reference in `compose.yml`, at the service (for a gateway, at all three).
 4. Nothing to do in Gitea: d04 keeps an image that master pins by digest
    ([How a pinned image is kept](../../../d04/apps/gitea/README.md#how-a-pinned-image-is-kept)). Merge within a week of the image's
    publish: d04 deletes an image that no pin names once it is 7 days old.
