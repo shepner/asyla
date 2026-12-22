@@ -136,16 +136,16 @@ services:
   # mode and OpenBao's address are set here.
   # Its image line takes a registry digest pin, not BREEDING_RESEARCH_IMAGE, and like intake-page's it moves
   # only through breeding_research_holder.py deploy (d05 must list its image id first).
-  # Pin: breeding-research main 39f52e4f (a code send's true outcome, sent, not sent or may have been sent,
-  # and a Turnstile verify fault fails closed: PR #82, with PR #81's AKC scripts; CI run 40998; personal #2379),
+  # Pin: breeding-research main 13e2f50b (the first testers' feedback: End chat, the dog's sex from AKC's records
+  # with migration 0021, condolences when a dog has died: PR #83; CI run 41568; personal #2445),
   # the OCI index digest read from the registry. Same tag and digest as intake-page's.
-  # Before it: 69f998dd@sha256:a44eb4ca... (the bot check, PRs #78-#80); 7a189658@sha256:aa32e9bc... (the launch, PRs #75 and #76); 3d45c732@sha256:4488ac10... (PR #74, test chat #118); 405ec999@sha256:cfece5ca... (PR #69,
+  # Before it: 39f52e4f@sha256:d286411c... (a code send's true outcome, Turnstile fail-closed, PR #82); 69f998dd@sha256:a44eb4ca... (the bot check, PRs #78-#80); 7a189658@sha256:aa32e9bc... (the launch, PRs #75 and #76); 3d45c732@sha256:4488ac10... (PR #74, test chat #118); 405ec999@sha256:cfece5ca... (PR #69,
   # test-chat fixes); 4317f444@sha256:85d5810b... (the email
   # codes, personal #2290 phase C); ad7ff052@sha256:8b3a751b... (the SPIFFE deploy).
   # A pin moves only through breeding-research's ordered deploy. image-id, images and the holder refuse a zero digest.
   # Rollback to the env-injected image: compose.intake-rollback.yml (breeding-research.sh intake-rollback).
   intake-backend:
-    image: gitea.asyla.org/personal/breeding-research:39f52e4ff4ac755c5661bc410876555508742af3@sha256:d286411c343c1031359154d5e9e667856d0e8cba1f0f3e2e85c6c083ef38ea06
+    image: gitea.asyla.org/personal/breeding-research:13e2f50b5f250a532dbde626a25ee3a8ab386748@sha256:52403f1d4806ef58d8a76633ee02e1e152d756ac3a782048da6b96aab2cc5157
     container_name: breeding-research-intake-backend
     command: ["uvicorn", "app.intake_backend:app", "--host", "0.0.0.0", "--port", "8090"]
     restart: unless-stopped
@@ -246,9 +246,9 @@ services:
   # page").
   # It writes to no database itself, so dbrestore does not stop it.
   intake-page:
-    # Pin: breeding-research 39f52e4f, the code send's outcome and Turnstile fail-closed, PR #82 (as intake-backend's).
+    # Pin: breeding-research 13e2f50b, the first testers' feedback, PR #83 (as intake-backend's).
     # A pin moves only through breeding-research's ordered deploy.
-    image: gitea.asyla.org/personal/breeding-research:39f52e4ff4ac755c5661bc410876555508742af3@sha256:d286411c343c1031359154d5e9e667856d0e8cba1f0f3e2e85c6c083ef38ea06
+    image: gitea.asyla.org/personal/breeding-research:13e2f50b5f250a532dbde626a25ee3a8ab386748@sha256:52403f1d4806ef58d8a76633ee02e1e152d756ac3a782048da6b96aab2cc5157
     container_name: breeding-research-intake-page
     command: ["python", "-m", "app.intake_serve", "--host", "0.0.0.0", "--port", "8081"]
     restart: unless-stopped
