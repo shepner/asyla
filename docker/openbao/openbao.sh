@@ -100,6 +100,19 @@
 #                  parent is writable); prints its path, size and sha256.
 #                  Refuses unless the node answers unsealed. A snapshot is restored only on test01
 #                  (the drill's dr-snapshot-restore step), never onto a running node.
+#                  A DEST_DIR under /mnt/nas/ must lie inside a share's docker folder
+#                  (/mnt/nas/data1/docker/...), and that folder must be a mount point (else a missing
+#                  NFS mount would fill the local disk) that this user can write (a replica mounts
+#                  it read-only): refused otherwise. There the folders up to DEST_DIR are made, 700.
+#                  Written as this user (docker, uid 1003 on every host), never through sudo.
+#   snapshot-keep DEST_DIR KEEP [TOKEN_FILE|-]  snapshot, then keeps the newest KEEP (1-999) files
+#                  openbao-<node>-<UTC time>.snap in DEST_DIR, ordered by the time in the name
+#                  whichever node wrote them, and removes the older ones, one line each. Nothing else
+#                  there is touched (a .part, another name). A bad KEEP is refused before any read.
+#                  The nightly job (theOrg #947): snapshot-keep /mnt/nas/data1/docker/openbao/snapshots
+#                  7 - on a standby, the token on stdin. KEEP comes before the token file, which is
+#                  last as for every switch; a switch of its own, as app_switch.sh's switch_args fix
+#                  one argument count per switch.
 # The rollback (secrets-vault docs/production-cutover.md), per node: down, then
 #   cutover-revoke  Remove the flag cutover-ok, so up refuses again (it starts nothing). Refuses while
 #                  an openbao container exists, running or stopped ("run down first"). No flag:
@@ -123,7 +136,7 @@
 #
 # Test-only overrides (scripts/tests/test_openbao_sh.sh and a test01 rehearsal; never set on d04 to
 # d06): OPENBAO_ETC_DIR and OPENBAO_ROOT_DIR move those two folders (compose.yml names the real
-# ones); OPENBAO_NODES_CONF names another nodes.conf and OPENBAO_NODE another node name than
+# ones), OPENBAO_NAS_DIR the NFS mounts' folder (/mnt/nas); OPENBAO_NODES_CONF names another nodes.conf and OPENBAO_NODE another node name than
 # `hostname -s`, so a host that is no node can stand in for one.
 
 set -euo pipefail
@@ -136,6 +149,8 @@ COMPOSE="$SCRIPT_DIR/compose.yml"
 
 ETC_DIR="${OPENBAO_ETC_DIR:-/etc/asyla/openbao}"
 ROOT_DIR="${OPENBAO_ROOT_DIR:-/mnt/docker/openbao}"
+# The NAS shares (build/setup/nfs.sh): nas01's data1 and data2 docker folders at NAS_DIR/<share>/docker.
+NAS_DIR="${OPENBAO_NAS_DIR:-/mnt/nas}"
 SEAL_KEY="$ETC_DIR/seal.key"
 TLS_DIR="$ETC_DIR/tls"
 TLS_KEY="$TLS_DIR/key.pem"
@@ -588,14 +603,60 @@ do_fingerprint() {
   SECRET=""
 }
 
-do_snapshot() {
-  local dest="$1" file st bytes sum
-  is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
-  [ -e "$FLAG" ] || deny "not cut over (no $FLAG)"
+# snapshot_dest DEST_DIR: refuses a folder snapshot must not write to; makes it where it may (the
+# header: under NAS_DIR only inside a mounted, writable share's docker folder).
+snapshot_dest() {
+  local dest="$1" rest root p
   plain_abs_path "$dest" || deny "DEST_DIR $dest is not an absolute path"
   case "$dest/" in "$DATA_DIR"/*|"$CONFIG_DIR"/*|"$ETC_DIR"/*) deny "DEST_DIR $dest is inside data/, config/ or $ETC_DIR" ;; esac
-  if ! [ -e "$dest" ] && [ -d "$(dirname "$dest")" ] && [ -w "$(dirname "$dest")" ]; then mkdir -m 700 "$dest"; fi
+  case "$dest/" in
+    "$NAS_DIR"/*)
+      rest="${dest#"$NAS_DIR"/}"
+      root="$NAS_DIR/${rest%%/*}/docker"
+      case "$dest" in "$root"/?*) ;; *) deny "DEST_DIR $dest is not inside a NAS share's docker folder ($NAS_DIR/data1/docker/...)" ;; esac
+      mountpoint -q "$root" 2>/dev/null || deny "$root is not mounted (nas01's NFS share): no snapshot onto the local disk"
+      # The deepest folder that exists: on a read-only mount (a replica) none is writable.
+      p="$dest"
+      while ! [ -e "$p" ]; do p="$(dirname "$p")"; done
+      [ -d "$p" ] && [ -w "$p" ] || deny "$p is read-only or not writable by $(id -un) (a replica mounts the NAS read-only)"
+      [ -e "$dest" ] || (umask 077 && mkdir -p "$dest") || deny "could not make DEST_DIR $dest" ;;
+    *)
+      if ! [ -e "$dest" ] && [ -d "$(dirname "$dest")" ] && [ -w "$(dirname "$dest")" ]; then mkdir -m 700 "$dest"; fi ;;
+  esac
   [ -d "$dest" ] && [ -w "$dest" ] || deny "DEST_DIR $dest is not a directory this user can write"
+}
+
+# prune_snapshots DEST_DIR KEEP JUST_WRITTEN: keeps the newest KEEP openbao-<node>-<UTC time>.snap
+# files by the time in the name (any node's), removes the rest; never JUST_WRITTEN, a .part, a link
+# or a name of another form.
+prune_snapshots() {
+  local dest="$1" keep="$2" just="$3" f b total=0 removed=0
+  local -a found=()
+  for f in "$dest"/openbao-*.snap; do
+    [ -f "$f" ] && ! [ -L "$f" ] || continue
+    b="${f##*/}"
+    [[ "$b" =~ ^openbao-[a-z][a-z0-9-]*-([0-9]{8}T[0-9]{6}Z)\.snap$ ]] || continue
+    found+=("${BASH_REMATCH[1]} $b")
+    total=$((total + 1))
+  done
+  while read -r _ b; do
+    [ -n "$b" ] && [ "$dest/$b" != "$just" ] || continue
+    rm -f -- "$dest/$b" || { echo "snapshot: FAIL: could not remove $dest/$b"; exit 1; }
+    echo "snapshot: removed $dest/$b"
+    removed=$((removed + 1))
+  done < <(printf '%s\n' ${found[@]+"${found[@]}"} | LC_ALL=C sort -r | awk -v k="$keep" 'NR > k')
+  echo "snapshot: keep $keep: $((total - removed)) kept, $removed removed in $dest"
+}
+
+do_snapshot() {
+  local dest="$1" keep="" file st bytes sum
+  if [ "$#" -ge 3 ]; then
+    [[ "$3" =~ ^[1-9][0-9]{0,2}$ ]] || deny "KEEP $3 is not a whole number from 1 to 999"
+    keep="$3"
+  fi
+  is_node || deny "$NODE is not an OpenBao node (nodes.conf)"
+  [ -e "$FLAG" ] || deny "not cut over (no $FLAG)"
+  snapshot_dest "$dest"
   read_secret "the token" "${2:--}"
   make_bundle
   st="$(seal_state)"
@@ -616,6 +677,7 @@ do_snapshot() {
   bytes="$(wc -c < "$file" | tr -d ' ')"
   sum="$( (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | awk '{print $1}')"
   echo "snapshot: ok: $file ($bytes bytes, mode 600, sha256 $sum); restore it only on test01"
+  [ -z "$keep" ] || prune_snapshots "$dest" "$keep" "$file"
 }
 
 do_verify() {
@@ -755,14 +817,15 @@ do_reset_failed_migrate() {
 USAGE="usage: openbao.sh tls-init|cutover-allow|up|verify|config [shamir|migrate]|status|logs|down|restart
        openbao.sh migrate-in SRC_DIR | up-shamir | seal-migrate [KEY_FILE|-] | seal-restart | seal-confirm
        openbao.sh fingerprint node|https://HOST [TOKEN_FILE|-] | snapshot DEST_DIR [TOKEN_FILE|-]
+       openbao.sh snapshot-keep DEST_DIR KEEP [TOKEN_FILE|-]
        openbao.sh cutover-revoke | reset-failed-migrate"
 [ "$#" -ge 1 ] || die "$USAGE"
 sw="$1"
 shift
 # Each switch's argument count; every other switch takes none.
 case "$sw:$#" in
-  migrate-in:1|seal-migrate:[01]|fingerprint:[12]|snapshot:[12]|config:[01]) ;;
-  migrate-in:*|seal-migrate:*|fingerprint:*|snapshot:*|config:*) die "$USAGE" ;;
+  migrate-in:1|seal-migrate:[01]|fingerprint:[12]|snapshot:[12]|snapshot-keep:[23]|config:[01]) ;;
+  migrate-in:*|seal-migrate:*|fingerprint:*|snapshot:*|snapshot-keep:*|config:*) die "$USAGE" ;;
   *:0) ;;
   *) die "$USAGE" ;;
 esac
@@ -778,6 +841,7 @@ case "$sw" in
   seal-confirm)   do_seal_confirm ;;
   fingerprint)   do_fingerprint "$1" "${2:--}" ;;
   snapshot)       do_snapshot "$1" "${2:--}" ;;
+  snapshot-keep)  do_snapshot "$1" "${3:--}" "$2" ;;
   config)
     is_node || die "$NODE is not an OpenBao node ($NODES_CONF)"
     case "${1:-}" in

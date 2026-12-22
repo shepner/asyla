@@ -85,14 +85,16 @@ switch_env = { "oidc-plan" = ["GITEA_OIDC_CLIENT_SECRET"], "oidc-apply" = ["GITE
 # rollback: down, then cutover-revoke (up refuses again), and reset-failed-migrate on a node whose
 # migration failed (refused where seal-migrate-done marks the live vault). None takes a value.
 # seal-restart and seal-confirm are seal-migrate's two halves without the key (the migrate unseal
-# between them comes from where the key is held); they name no VAR.
+# between them comes from where the key is held); they name no VAR. snapshot-keep is the nightly
+# snapshot to nas01 (theOrg #947; host-maintenance runs it over ssh on a standby, its own token on
+# stdin): switch_args pins its folder, /mnt/nas/data1/docker/openbao/snapshots, and KEEP 7.
 [[app]]
 name = "openbao"
 start = ["up"]
 verify = ["verify"]
 restore = false
-switch_env = { "tls-init" = [], "cutover-allow" = [], "verify" = [], "status" = [], "config" = [], "migrate-in" = [], "up-shamir" = [], "seal-migrate" = ["OPENBAO_RECOVERY_KEY"], "seal-restart" = [], "seal-confirm" = [], "fingerprint" = ["OPENBAO_ROOT_TOKEN"], "snapshot" = ["OPENBAO_ROOT_TOKEN"], "restart" = [], "down" = [], "cutover-revoke" = [], "reset-failed-migrate" = [] }
-switch_args = { "migrate-in" = ['^/mnt/docker/openbao/migrate-source$'], "fingerprint" = ['^(node|https://vault\.asyla\.org)$'], "snapshot" = ['^/mnt/docker/openbao/snapshots$'] }
+switch_env = { "tls-init" = [], "cutover-allow" = [], "verify" = [], "status" = [], "config" = [], "migrate-in" = [], "up-shamir" = [], "seal-migrate" = ["OPENBAO_RECOVERY_KEY"], "seal-restart" = [], "seal-confirm" = [], "fingerprint" = ["OPENBAO_ROOT_TOKEN"], "snapshot" = ["OPENBAO_ROOT_TOKEN"], "snapshot-keep" = ["OPENBAO_ROOT_TOKEN"], "restart" = [], "down" = [], "cutover-revoke" = [], "reset-failed-migrate" = [] }
+switch_args = { "migrate-in" = ['^/mnt/docker/openbao/migrate-source$'], "fingerprint" = ['^(node|https://vault\.asyla\.org)$'], "snapshot" = ['^/mnt/docker/openbao/snapshots$'], "snapshot-keep" = ['^/mnt/nas/data1/docker/openbao/snapshots$', '^7$'] }
 
 [[external]]
 name = "internal-access"

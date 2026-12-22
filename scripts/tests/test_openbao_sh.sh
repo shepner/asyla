@@ -6,7 +6,8 @@
 # node_ids are unique; the seal key and TLS key are outside /mnt/docker; the ports bind the host's
 # address only; the container runs as 62100; nodes.conf agrees with each host.toml; verify; the
 # cutover window's steps (seal-restart and seal-confirm read no key); restart, down, cutover-revoke and reset-failed-migrate (refused on the
-# node that holds the live vault).
+# node that holds the live vault); snapshot-keep (theOrg #947): KEEP checked before any read, an
+# unmounted or read-only NAS share refused, the newest KEEP kept by the time in the name.
 # Runs from a temp copy of the tree with stub hostname, sudo, docker and curl first on PATH and the
 # real openssl (tls-init). No root, no Docker; nothing here reaches a host.
 #
@@ -112,6 +113,8 @@ case "$url" in
 esac
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/sleep"
+# mountpoint -q DIR: a mount point only when DIR is one of $STUB_MOUNTS (space-separated).
+printf '#!/bin/bash\n[ "$1" = -q ] && shift\nfor m in ${STUB_MOUNTS:-}; do [ "$m" = "$1" ] && exit 0; done\nexit 1\n' > "$T/bin/mountpoint"
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" STUB_LOG="$T/stub.log" STUB_STDIN="$T/stub.stdin" STUB_API="$T/api"
 ALL="$T/all-output"   # every output of every run, for the never-printed check
@@ -584,6 +587,72 @@ if [ "$rc" -eq 0 ] && [ -s "$snap" ] && grep -q "^snapshot: ok: $snap (.* bytes,
    && [ "$(cat "$STUB_STDIN")" = "X-Vault-Token: $TOKEN_PHRASE" ]; then
   ok "snapshot: GET sys/storage/raft/snapshot to DEST_DIR (made 700), file mode 600, token header on stdin"
 else bad "snapshot" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
+! grep -q 'removed\|keep' "$T/out" && ok "snapshot without KEEP removes nothing" || bad "snapshot without KEEP" "$(tr '\n' ' ' < "$T/out")"
+
+# --- snapshot-keep: the nightly snapshot to nas01 (theOrg #947) ---------------------------------------
+# A stand-in NAS: mountpoint answers 0 only for the folders in $STUB_MOUNTS.
+NAS="$T/nas"; mkdir -p "$NAS/data1/docker"; export OPENBAO_NAS_DIR="$NAS"
+ND="$NAS/data1/docker/openbao/snapshots"
+no_fetch() { ! grep -q 'curl' "$STUB_LOG" && ! [ -s "$STUB_STDIN" ]; }
+: > "$STUB_STDIN"
+for k in 0 x 1000 07; do
+  runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$ND" "$k"
+  if [ "$rc" -eq 2 ] && grep -q "^refused: KEEP $k is not a whole number" "$T/out" && no_fetch; then
+    ok "snapshot-keep refuses KEEP $k before any read"
+  else bad "snapshot-keep KEEP $k" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
+done
+runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$ND"
+[ "$rc" -eq 1 ] && grep -q 'usage:' "$T/out" && no_fetch && ok "snapshot-keep without KEEP: usage" || bad "snapshot-keep without KEEP" "rc=$rc"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot "$ND" - 7
+[ "$rc" -eq 1 ] && grep -q 'usage:' "$T/out" && no_fetch && ok "snapshot takes no KEEP: usage" || bad "snapshot with three ARGs" "rc=$rc"
+unset STUB_MOUNTS
+runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$ND" 7
+expect_denied "snapshot-keep to a NAS share that is not mounted refuses" "data1/docker is not mounted"
+no_fetch && ! [ -e "$NAS/data1/docker/openbao" ] && ok "an unmounted NAS share: nothing read, no folder made" || bad "unmounted NAS share" "$(ls "$NAS/data1/docker")"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot "$ND"
+expect_denied "snapshot to an unmounted NAS share refuses too" "not mounted"
+export STUB_MOUNTS="$NAS/data1/docker"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$NAS/data1/elsewhere" 7
+expect_denied "snapshot-keep outside a share's docker folder refuses" "not inside a NAS share's docker folder"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$NAS/data1/docker" 7
+expect_denied "snapshot-keep into the share's docker folder itself refuses" "not inside a NAS share's docker folder"
+chmod 555 "$NAS/data1/docker"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$ND" 7
+expect_denied "snapshot-keep to a read-only share (a replica) refuses" "read-only"
+no_fetch && ok "a read-only share: nothing read" || bad "read-only share fetched"
+chmod 755 "$NAS/data1/docker"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$ND" 7
+m() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+if [ "$rc" -eq 0 ] && [ "$(ls "$ND"/openbao-d05-*.snap | wc -l | tr -d ' ')" = 1 ] && [ "$(m "$NAS/data1/docker/openbao")" = 700 ] \
+   && [ "$(m "$ND")" = 700 ] && grep -q "^snapshot: ok: $ND/openbao-d05-" "$T/out" && grep -q '^snapshot: keep 7: 1 kept, 0 removed' "$T/out"; then
+  ok "snapshot-keep to a mounted share makes openbao/snapshots (700 each) and keeps the one file"
+else bad "snapshot-keep first run" "rc=$rc $(tr '\n' ' ' < "$T/out")"; fi
+# Older snapshots from all three nodes (node order is not time order), and what must stay: a .part,
+# another file, a name without a time.
+rm -f "$ND"/openbao-d05-*.snap
+for f in d06-20201201T010000Z d04-20201202T010000Z d05-20201203T010000Z d06-20201204T010000Z \
+         d05-20201205T010000Z d06-20201206T010000Z d04-20201207T010000Z d06-20201208T010000Z; do
+  printf 'old\n' > "$ND/openbao-$f.snap"
+done
+printf 'x\n' > "$ND/openbao-d04-20200101T000000Z.snap.part"
+printf 'x\n' > "$ND/notes.txt"
+printf 'x\n' > "$ND/openbao-old.snap"
+: > "$STUB_STDIN"
+runx d05 "$E5" "$R5" "$T/token.in" snapshot-keep "$ND" 3
+new="$(ls "$ND"/openbao-d05-2*.snap 2>/dev/null | grep -v 2020 | head -n 1)"
+left="$(cd "$ND" && ls | LC_ALL=C sort | tr '\n' ' ')"
+want="notes.txt openbao-d04-20200101T000000Z.snap.part openbao-d04-20201207T010000Z.snap $(basename "$new") openbao-d06-20201208T010000Z.snap openbao-old.snap "
+want="$(printf '%s\n' $want | LC_ALL=C sort | tr '\n' ' ')"
+if [ "$rc" -eq 0 ] && [ -n "$new" ] && [ "$left" = "$want" ] && [ "$(grep -c '^snapshot: removed ' "$T/out")" = 6 ] \
+   && grep -q '^snapshot: keep 3: 3 kept, 6 removed' "$T/out" && grep -q "^snapshot: removed $ND/openbao-d06-20201201T010000Z.snap$" "$T/out" \
+   && [ "$(cat "$STUB_STDIN")" = "X-Vault-Token: $TOKEN_PHRASE" ]; then
+  ok "snapshot-keep 3: keeps the newest three by time across nodes; .part, other files and undated names stay"
+else bad "snapshot-keep prune" "rc=$rc left=[$left] want=[$want] $(tr '\n' ' ' < "$T/out")"; fi
+# Without KEEP the same folder is left as it is.
+runx d05 "$E5" "$R5" "$T/token.in" snapshot "$ND"
+[ "$rc" -eq 0 ] && ! grep -q 'removed\|keep' "$T/out" && [ "$(ls "$ND"/openbao-*.snap | wc -l | tr -d ' ')" -ge 4 ] \
+  && ok "snapshot (no KEEP) to the share removes nothing" || bad "snapshot no KEEP on the share" "rc=$rc $(tr '\n' ' ' < "$T/out")"
+unset STUB_MOUNTS OPENBAO_NAS_DIR
 unset STUB_SEAL_STATUS
 
 # --- restart -------------------------------------------------------------------------------------------
@@ -756,27 +825,32 @@ for h, addr in nodes.items():
         env, args = apps[0]["switch_env"], apps[0].get("switch_args", {})
         # The cutover window's switches; only the three that read a secret name a VAR (one stdin line).
         want_vars = {"seal-migrate": ["OPENBAO_RECOVERY_KEY"], "fingerprint": ["OPENBAO_ROOT_TOKEN"],
-                     "snapshot": ["OPENBAO_ROOT_TOKEN"]}
+                     "snapshot": ["OPENBAO_ROOT_TOKEN"], "snapshot-keep": ["OPENBAO_ROOT_TOKEN"]}
         missing = {"migrate-in", "up-shamir", "seal-migrate", "seal-restart", "seal-confirm", "fingerprint", "snapshot",
-                   "restart", "down", "cutover-revoke", "reset-failed-migrate"} - set(env)
+                   "snapshot-keep", "restart", "down", "cutover-revoke", "reset-failed-migrate"} - set(env)
         if missing:
             bad.append(f"{h}: switch_env lacks {sorted(missing)}")
         for sw, names in env.items():
             if names != want_vars.get(sw, []):
                 bad.append(f"{h}: switch_env {sw} = {names}, want {want_vars.get(sw, [])}")
-        # switch_args: one anchored pattern each, admitting the window's paths and targets only.
-        cases = {"migrate-in": (["/mnt/docker/openbao/migrate-source"], ["/mnt/docker/openbao/data", "/tmp/x"]),
-                 "fingerprint": (["node", "https://vault.asyla.org"], ["https://vault.asyla.org.evil", "http://vault.asyla.org", "d04"]),
-                 "snapshot": (["/mnt/docker/openbao/snapshots"], ["/mnt/docker/openbao/data", "/mnt/docker/openbao/config"])}
+        # switch_args: one anchored pattern per ARG, admitting the window's paths and targets only;
+        # snapshot-keep's are the nas01 folder and KEEP 7 (theOrg #947).
+        cases = {"migrate-in": [(["/mnt/docker/openbao/migrate-source"], ["/mnt/docker/openbao/data", "/tmp/x"])],
+                 "fingerprint": [(["node", "https://vault.asyla.org"], ["https://vault.asyla.org.evil", "http://vault.asyla.org", "d04"])],
+                 "snapshot": [(["/mnt/docker/openbao/snapshots"], ["/mnt/docker/openbao/data", "/mnt/docker/openbao/config"])],
+                 "snapshot-keep": [(["/mnt/nas/data1/docker/openbao/snapshots"],
+                                    ["/mnt/docker/openbao/snapshots", "/mnt/nas/data1/docker", "/mnt/nas/data1/docker/openbao/snapshots/x"]),
+                                   (["7"], ["0", "70", "-", "6"])]}
         if set(args) != set(cases):
             bad.append(f"{h}: switch_args names {sorted(args)}, want {sorted(cases)}")
-        for sw, (yes, no) in cases.items():
+        for sw, want in cases.items():
             pats = args.get(sw, [])
-            if len(pats) != 1 or not (pats[0].startswith("^") and pats[0].endswith("$")):
+            if len(pats) != len(want) or not all(p.startswith("^") and p.endswith("$") for p in pats):
                 bad.append(f"{h}: switch_args {sw} {pats}")
                 continue
-            if not all(re.fullmatch(pats[0], a) for a in yes) or any(re.fullmatch(pats[0], a) for a in no):
-                bad.append(f"{h}: switch_args {sw} pattern {pats[0]} admits the wrong ARGs")
+            for p, (yes, no) in zip(pats, want):
+                if not all(re.fullmatch(p, a) for a in yes) or any(re.fullmatch(p, a) for a in no):
+                    bad.append(f"{h}: switch_args {sw} pattern {p} admits the wrong ARGs")
 specs = [tomllib.load(open(f"{repo}/{h}/host.toml", "rb")) for h in sorted(nodes)]
 blocks = [[a for a in s.get("app", []) if a["name"] == "openbao"] for s in specs]
 if any(b != blocks[0] for b in blocks):
