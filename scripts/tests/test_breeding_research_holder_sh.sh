@@ -25,7 +25,7 @@ has() { grep -qF -- "$2" <<< "$1"; }
 mkdir -p "$T/home/scripts/docker" "$T/bin" "$T/app/lib" "$T/dl" "$T/d1"
 cp "$REPO/docker/backup_lib.sh" "$T/home/scripts/docker/"
 printf 'DOCKER_DL=%s\nDOCKER_D1=%s\n' "$T/dl" "$T/d1" > "$T/home/scripts/docker/common.env"
-cp "$APP_SRC/compose.yml" "$APP_SRC/breeding-research.sh" "$T/app/"
+cp "$APP_SRC/compose.yml" "$APP_SRC/breeding-research.sh" "$APP_SRC/intake-sheet-check.sh" "$T/app/"
 cp "$APP_SRC/lib/docker-native-build.sh" "$T/app/lib/"
 
 # intake-backend's pin is the one whose digest is all d's: its id, State, image and /healthz have their own
@@ -45,6 +45,11 @@ case "$*" in
     dsf-intake-vault) echo "bridge true br-dsf-vault 10.213.3.32/29 10.213.3.33 10.213.3.36/30" ;;
     dsf-intake-mail) echo "bridge false br-dsf-mail 10.213.3.40/29 10.213.3.41 10.213.3.44/30" ;;
     dsf-intake-tunnel) echo "bridge true br-dsf-tunnel 10.213.3.48/29 10.213.3.49 10.213.3.52/30" ;;
+    # The Sheets job's (asyla #2472).
+    dsf-sheet-vault) echo "bridge true br-dsf-svault 10.213.3.56/29 10.213.3.57 10.213.3.60/30" ;;
+    dsf-sheet-db) echo "bridge true br-dsf-sdb 10.213.3.64/29 10.213.3.65 10.213.3.68/30" ;;
+    dsf-sheet-relay) echo "bridge true br-dsf-srelay 10.213.3.72/29 10.213.3.73 10.213.3.76/30" ;;
+    dsf-sheet-out) echo "bridge false br-dsf-sout 10.213.3.80/29 10.213.3.81 10.213.3.84/30" ;;
     *) exit 1 ;;
   esac ;;
   *" config --images") printf '%b' "${STUB_IMAGES:-}" ;;
@@ -186,6 +191,19 @@ if run_br STUB_CONF="$GOOD_CONF" -- image-id intake-backend && [ "$OUT" = "$BDIG
   ok "image-id intake-backend prints its own pinned image's id, its pin's digest"
 else bad "image-id intake-backend" "$OUT | $ERR | $LOG"; fi
 
+# The Sheets job (asyla #2472; breeding_research_holder.py sheet-deploy).
+SDIGEST="sha256:$(printf 'e%.0s' $(seq 64))"
+SPIN="gitea.asyla.org/personal/breeding-research:$(printf 'f%.0s' $(seq 40))@$SDIGEST"
+if run_br STUB_CONF="{\"services\":{\"intake-sheet\":{\"image\":\"$SPIN\"}}}" STUB_ID="$SDIGEST" -- image-id intake-sheet \
+    && [ "$OUT" = "$SDIGEST" ] && has "$LOG" "docker image inspect -f {{.Id}} $SPIN"; then
+  ok "image-id intake-sheet prints its own pinned image's id, its pin's digest"
+else bad "image-id intake-sheet" "$OUT | $ERR | $LOG"; fi
+
+if run_br STUB_CONF="$GOOD_CONF" STUB_IMAGES="$BPIN\n$PIN\n$SPIN\n" -- images \
+    && [ "$OUT" = "$(printf '%s\n%s\n%s' "$BPIN" "$PIN" "$SPIN")" ] && has "$LOG" "docker pull -q $SPIN"; then
+  ok "images pulls intake-sheet's pin when it is missing, and lists it"
+else bad "images with intake-sheet's pin" "$OUT | $ERR | $LOG"; fi
+
 if run_br STUB_CONF="$(conf gitea.asyla.org/personal/breeding-research:latest spiffe)" STUB_ID="$DIGEST" -- image-id intake-page; then
   bad "an unpinned image is refused"
 elif has "$ERR" "is not pinned by digest" && [ -z "$OUT" ] && ! has "$LOG" "image inspect"; then
@@ -235,10 +253,10 @@ if run_br STUB_CONF="$GOOD_CONF" STUB_ID="$DIGEST" -- intake-up \
 else bad "intake-up" "$OUT | $ERR | $LOG"; fi
 
 # No start value and no other service: no BREEDING_RESEARCH_PG_PASSWORD here (env -i), and nothing but the
-# two pins' checks, the seven dsf-intake network checks (personal #2290, #2379; their -f format is net_state's,
-# shown here as FMT) and that one up reaches docker (no ps for a password, no pull, no other service).
+# two pins' checks, the seven dsf-intake and four dsf-sheet network checks (personal #2290, #2379, asyla #2472;
+# their -f format is net_state's, shown here as FMT) and that one up reaches docker (no ps for a password, no pull, no other service).
 if run_br STUB_CONF="$GOOD_CONF" STUB_ID="$DIGEST" -- intake-up \
-    && [ "$(sed -E 's/^docker network inspect -f .* (dsf-intake-[a-z]+)$/docker network inspect -f FMT \1/' <<< "$LOG")" \
+    && [ "$(sed -E 's/^docker network inspect -f .* (dsf-(intake|sheet)-[a-z]+)$/docker network inspect -f FMT \1/' <<< "$LOG")" \
          = "$(printf '%s\n' "docker compose -f compose.yml config --format json intake-backend" \
                 "docker image inspect -f {{.Id}} $BPIN" \
                 "docker compose -f compose.yml config --format json intake-page" \
@@ -247,6 +265,8 @@ if run_br STUB_CONF="$GOOD_CONF" STUB_ID="$DIGEST" -- intake-up \
                 "docker network inspect -f FMT dsf-intake-db" "docker network inspect -f FMT dsf-intake-egress" \
                 "docker network inspect -f FMT dsf-intake-vault" "docker network inspect -f FMT dsf-intake-mail" \
                 "docker network inspect -f FMT dsf-intake-tunnel" \
+                "docker network inspect -f FMT dsf-sheet-vault" "docker network inspect -f FMT dsf-sheet-db" \
+                "docker network inspect -f FMT dsf-sheet-relay" "docker network inspect -f FMT dsf-sheet-out" \
                 "$UP_LINE")" ] \
     && ! has "$ERR" "BREEDING_RESEARCH_PG_PASSWORD"; then
   ok "intake-up needs no start value: no pg_password, no pull, nothing else run"

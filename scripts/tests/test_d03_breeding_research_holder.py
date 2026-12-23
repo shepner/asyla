@@ -743,18 +743,17 @@ class BreedingResearchHolderTest(unittest.TestCase):
     def test_sheet_ok_line_and_switches_are_breeding_research_shs(self):
         self.assertEqual(bh_.SHEET_VERIFY_OK, SHEET_OK)
         app = REPO / "d03/apps/breeding-research"
-        check = app / "intake-sheet-check.sh"
-        if not check.exists():
-            self.skipTest("intake-sheet-check.sh is not here yet")
-        self.assertIn(SHEET_OK, check.read_text().replace("$SHEET_SERVICE", "intake-sheet")
-                      .replace("${SHEET_SERVICE}", "intake-sheet"))
+        check = (app / "intake-sheet-check.sh").read_text()
+        self.assertIn(f'VERIFY_SHEET_OK="{SHEET_OK}"', check)
+        self.assertIn('echo "$VERIFY_SHEET_OK"\n', check)
         text = (app / "breeding-research.sh").read_text()
-        for switch in ("sheet-up", "sheet-verify"):
-            self.assertRegex(text, rf"(?m)^\s+{switch}\)")
+        for switch in ("sheet-up", "sheet-verify"):   # in the case that runs do_<switch>
+            self.assertRegex(text, rf"(?m)^  [a-z |-]*\b{switch}\b[a-z |-]*\)$")
+        wait = int(re.search(r'INTAKE_WAIT_S="\$\{BREEDING_RESEARCH_INTAKE_WAIT_S:-(\d+)\}"', text).group(1))
+        alarm = int(re.search(r"signal\.alarm\(([1-9]\d*)\)", check).group(1))
+        self.assertGreater(bh_.SHEET_VERIFY_TIMEOUT, wait + alarm + 60)
 
     def test_real_compose_pins_intake_sheet(self):
-        if not bh_.service_lines("intake-sheet", self.real_compose):
-            self.skipTest("compose.yml has no intake-sheet yet")
         self.assertRegex(bh_.pin("intake-sheet", self.real_compose), bh_.PIN_REF)
 
     def test_sheet_deploy(self):
