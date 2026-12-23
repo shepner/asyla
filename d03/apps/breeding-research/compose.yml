@@ -41,10 +41,27 @@ networks:
   dsf-intake-mail:
     name: dsf-intake-mail
     external: true
+  # The dog-info Sheets job's own four (asyla #2472), made as the six above; intake-page and intake-backend
+  # are on none of them, so they cannot reach it.
+  # vault: Caddy .58, job .59. db: job .66, postgres .67. relay: job .74, relay .75 (all internal).
+  # out: the relay .82 alone, routed (bridge br-dsf-sout): the firewall lets only port 443 of public addresses
+  # through.
+  dsf-sheet-vault:
+    name: dsf-sheet-vault
+    external: true
+  dsf-sheet-db:
+    name: dsf-sheet-db
+    external: true
+  dsf-sheet-relay:
+    name: dsf-sheet-relay
+    external: true
+  dsf-sheet-out:
+    name: dsf-sheet-out
+    external: true
 
 volumes:
-  # workload-identity-agent's (the SPIRE agent's) socket volume, for intake-page (asyla #2272) and
-  # intake-backend (personal #2290); that stack
+  # workload-identity-agent's (the SPIRE agent's) socket volume, for intake-page (asyla #2272),
+  # intake-backend (personal #2290) and intake-sheet (asyla #2472); that stack
   # creates it, and d03/host.toml deploys it before this app. Never made here: an empty one would give the
   # page no identity and hide that the agent is missing. Absent, compose refuses to start.
   workload-identity-agent-socket:
@@ -73,11 +90,14 @@ services:
       start_period: 20s
     cpus: 1
     mem_limit: 1g
-    # The main app and the jobs on breeding_research_net; intake-backend alone on dsf-intake-db.
+    # The main app and the jobs on breeding_research_net; intake-backend alone on dsf-intake-db; intake-sheet
+    # alone on dsf-sheet-db.
     networks:
       breeding_research_net: {}
       dsf-intake-db:
         ipv4_address: 10.213.3.19
+      dsf-sheet-db:
+        ipv4_address: 10.213.3.67
 
   breeding-research:
     image: ${BREEDING_RESEARCH_IMAGE:-gitea.asyla.org/personal/breeding-research:latest}
@@ -445,6 +465,108 @@ services:
     mem_limit: 256m
     networks:
       - breeding_research_net
+
+  # The dog-info Sheets job (asyla #2472): job_runner.py's intake_sheet, switched off (INTAKE_SHEET=off).
+  # Not named job-intake_sheet: SPIRE selects on this service name, and the holder's `service` allows no
+  # underscore. Confined: it reaches OpenBao only through Caddy (dsf-sheet-vault), postgres (dsf-sheet-db) and
+  # Google's three API hosts only through intake-sheet-relay (dsf-sheet-relay); it has no route out.
+  # No secret here: it reads its database password and Google's from OpenBao by its SPIFFE identity.
+  # No depends_on: starting it must never recreate postgres.
+  intake-sheet:
+    # Pin: of its own, as intake-page's; d05 gives the identity only for an image id it lists.
+    image: gitea.asyla.org/personal/breeding-research:479ef391b9a7dccb2859ee987d2549fb75d88ead@sha256:ebbf302836898aaea1202b663eddcc1f62b7a9347f413c3e30ef9e5b10a8e50c
+    container_name: breeding-research-intake_sheet
+    command: ["python", "scripts/job_runner.py", "intake_sheet"]
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import os, time; assert time.time() - os.path.getmtime("/data/jobs/intake_sheet/status.json") < 600']
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    user: "${DOCKER_UID:-1003}:${DOCKER_GID:-1000}"
+    environment:
+      - TZ=${LOCAL_TZ:-America/Chicago}
+      - JOBS_DIR=/data/jobs
+      # None of these is a secret, and none is name-only: the job takes nothing from the caller's environment.
+      - INTAKE_SHEET=off
+      - INTAKE_SHEET_SECRETS=spiffe
+      - OPENBAO_ADDR=https://vault.asyla.org
+    # OpenBao is Caddy on dsf-sheet-vault; Google's hosts are the relay, which passes the TLS on unopened.
+    extra_hosts:
+      - "vault.asyla.org:10.213.3.58"
+      - "oauth2.googleapis.com:10.213.3.75"
+      - "www.googleapis.com:10.213.3.75"
+      - "sheets.googleapis.com:10.213.3.75"
+    # No external DNS, as intake-page: dsf-sheet-relay's gateway, where DSF-INTAKE-HOST drops the lookups.
+    dns:
+      - 10.213.3.73
+    volumes:
+      # Its own folder alone, not the other jobs'. Made before the start, or Docker makes it as root.
+      - ${DOCKER_DL:-/mnt/docker}/breeding-research/jobs/intake_sheet:/data/jobs/intake_sheet:rw
+      # The SPIRE agent's Workload API socket, read-only, as intake-page's.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
+    read_only: true
+    # Counts against mem_limit.
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    cpus: 1
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      dsf-sheet-vault:
+        ipv4_address: 10.213.3.59
+      dsf-sheet-db:
+        ipv4_address: 10.213.3.66
+      dsf-sheet-relay:
+        ipv4_address: 10.213.3.74
+
+  # intake-sheet's only way to Google (asyla #2472): nginx passes a TLS connection on by the host name in its
+  # hello, for three names, and closes the rest (intake-sheet-relay.conf). It holds no key and decrypts nothing.
+  # The firewall is installed before this first starts.
+  intake-sheet-relay:
+    image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    container_name: breeding-research-intake-sheet-relay
+    # nginx itself, not the image's entrypoint: its scripts edit files in /etc/nginx, which is read-only here.
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    restart: unless-stopped
+    # The config's loopback listener answers "ok": nginx's worker runs, and nothing outside is asked.
+    healthcheck:
+      test: ["CMD-SHELL", "nc -w 3 127.0.0.1 8081 </dev/null | grep -qx ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    user: "101:101"   # the image's nginx user
+    environment:
+      - TZ=${LOCAL_TZ:-America/Chicago}
+    volumes:
+      - ./intake-sheet-relay.conf:/etc/nginx/nginx.conf:ro
+    read_only: true
+    tmpfs: ["/tmp:size=4m,mode=1777"]   # the pid file
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    cpus: 0.5
+    mem_limit: 64m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # No dns line: the relay alone looks names up, through Docker's resolver.
+    networks:
+      dsf-sheet-relay:
+        ipv4_address: 10.213.3.75
+      dsf-sheet-out:
+        ipv4_address: 10.213.3.82
 
   # AKC littermate recheck, daily (the breeding-research repo's scripts/akc_littermates_daily.py and
   # docs/akc-littermates-d03.md): a headed Google Chrome on Xvfb with one persistent AKC profile in
