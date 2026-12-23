@@ -153,8 +153,13 @@ WANT_CHAIN="$(printf '%s\n' \
   "-A DSF-INTAKE -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN" \
   "-A DSF-INTAKE -d 10.0.0.150/32 -i br-dsf-egress -p tcp -m tcp --dport 8790 -m conntrack --ctstate NEW -j RETURN" \
   "$RELAY_RULE" \
+  "-A DSF-INTAKE -d 10.0.0.0/8 -i br-dsf-sout -j DROP" "-A DSF-INTAKE -d 172.16.0.0/12 -i br-dsf-sout -j DROP" \
+  "-A DSF-INTAKE -d 192.168.0.0/16 -i br-dsf-sout -j DROP" "-A DSF-INTAKE -d 100.64.0.0/10 -i br-dsf-sout -j DROP" \
+  "-A DSF-INTAKE -d 169.254.0.0/16 -i br-dsf-sout -j DROP" "-A DSF-INTAKE -d 127.0.0.0/8 -i br-dsf-sout -j DROP" \
+  "-A DSF-INTAKE -i br-dsf-sout -p tcp -m tcp --dport 443 -m conntrack --ctstate NEW -j RETURN" \
   "-A DSF-INTAKE -j DROP")"
-JUMPS="$(printf '%s\n' "$J_IN" "$J_OUT" "$J_MAIL_IN" "$J_MAIL_OUT")"
+JUMPS="$(printf '%s\n' "$J_IN" "$J_OUT" "$J_MAIL_IN" "$J_MAIL_OUT" \
+  "-A DOCKER-USER -i br-dsf-sout -j DSF-INTAKE" "-A DOCKER-USER -o br-dsf-sout -j DSF-INTAKE")"
 WANT_HOST="$(printf '%s\n' "-A DSF-INTAKE-HOST -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN" "-A DSF-INTAKE-HOST -j DROP")"
 docker_up() {   # d03 as Docker and metrics-firewall leave it
   rm -f "$T/chains/"*
@@ -274,7 +279,11 @@ rm -f "$T/systemctl-fails"; run_br -- intake-firewall >/dev/null
 
 # ---- intake-networks
 net_line() { cat "$T/nets/$1"; }
-if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")" = 7 ] \
+if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")" = 11 ] \
+    && [ "$(net_line dsf-sheet-vault)" = "bridge true br-dsf-svault 10.213.3.56/29 10.213.3.57 10.213.3.60/30" ] \
+    && [ "$(net_line dsf-sheet-db)" = "bridge true br-dsf-sdb 10.213.3.64/29 10.213.3.65 10.213.3.68/30" ] \
+    && [ "$(net_line dsf-sheet-relay)" = "bridge true br-dsf-srelay 10.213.3.72/29 10.213.3.73 10.213.3.76/30" ] \
+    && [ "$(net_line dsf-sheet-out)" = "bridge false br-dsf-sout 10.213.3.80/29 10.213.3.81 10.213.3.84/30" ] \
     && [ "$(net_line dsf-intake-edge)" = "bridge true br-dsf-edge 10.213.3.0/29 10.213.3.1 10.213.3.4/30" ] \
     && [ "$(net_line dsf-intake-backend)" = "bridge true br-dsf-back 10.213.3.8/29 10.213.3.9 10.213.3.12/30" ] \
     && [ "$(net_line dsf-intake-db)" = "bridge true br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" ] \
@@ -287,12 +296,12 @@ if run_br -- intake-networks && [ "$(grep -c 'docker network create' <<< "$LOG")
     && has "$LOG" "docker network create --driver bridge --subnet 10.213.3.40/29 --gateway 10.213.3.41 --ip-range 10.213.3.44/30 -o com.docker.network.bridge.name=br-dsf-mail dsf-intake-mail" \
     && [ "$(net_line dsf-intake-tunnel)" = "bridge true br-dsf-tunnel 10.213.3.48/29 10.213.3.49 10.213.3.52/30" ] \
     && has "$LOG" "docker network create --driver bridge --internal --subnet 10.213.3.48/29 --gateway 10.213.3.49 --ip-range 10.213.3.52/30 -o com.docker.network.bridge.name=br-dsf-tunnel dsf-intake-tunnel"; then
-  ok "intake-networks: makes the seven networks, as the plan's table; only egress and mail are not internal"
+  ok "intake-networks: makes the seven dsf-intake and four dsf-sheet networks, as the plans' tables; only egress, mail and sheet-out are not internal"
 else bad "intake-networks makes them" "$OUT | $ERR | $LOG"; fi
 NETS_OK="$(cd "$T/nets" && cat ./*)"
 
-if run_br -- intake-networks && ! has "$LOG" "network create" && [ "$(grep -c '\[INFO\] network dsf-intake-' <<< "$OUT")" = 7 ]; then
-  ok "intake-networks again: seven equal networks accepted, nothing made"
+if run_br -- intake-networks && ! has "$LOG" "network create" && [ "$(grep -cE '\[INFO\] network dsf-(intake|sheet)-' <<< "$OUT")" = 11 ]; then
+  ok "intake-networks again: eleven equal networks accepted, nothing made"
 else bad "intake-networks again" "$OUT | $ERR | $LOG"; fi
 
 echo "bridge false br-dsf-db 10.213.3.16/29 10.213.3.17 10.213.3.20/30" > "$T/nets/dsf-intake-db"

@@ -3,7 +3,7 @@
 two holders (intake-page, then intake-backend); it refuses an unpinned image, the zero placeholder pin and
 an image id that is not its pin's digest; the plan for add, only and deploy, what each step sends where and
 in which order, and each Stop; only's verify needs each bot check's OK line (asyla #2410) whenever compose.yml
-sets that service's Turnstile key. No SSH and no network: build_host.ssh is replaced by a stand-in that answers
+sets that service's Turnstile key; and sheet-deploy, intake-sheet's alone (asyla #2472). No SSH and no network: build_host.ssh is replaced by a stand-in that answers
 per command and records each call; deploy's start is `breeding-research.sh intake-up` over that same
 stand-in (no build_host.py, no value); any subprocess.run fails the test. compose.yml is a temporary one
 with fixture pins (COMPOSE patched). The harness is test_d06_living_ops_holder.py's.
@@ -38,7 +38,14 @@ BIID = "sha256:" + "d" * 64                    # the backend pin's digest
 WANT = "gitea.asyla.org/personal/breeding-research:" + "c" * 40 + "@" + IID
 BWANT = "gitea.asyla.org/personal/breeding-research@" + BIID   # no tag, as compose.yml's backend line
 ZERO = "sha256:" + "0" * 64
-OK = bh_.VERIFY_OKS["intake-page"]
+# sheet-deploy's (asyla #2472): the Sheets job, in compose.yml only where a test adds it (SHEET_TEXT).
+SSID = "spiffe://theorg.asyla.org/d03/breeding-research/intake-sheet"
+SIID = "sha256:" + "e" * 64
+SWANT = "gitea.asyla.org/personal/breeding-research:" + "f" * 40 + "@" + SIID
+SHEET_TEXT = f"  intake-sheet:\n    # the dog-info Sheets job\n    image: {SWANT}\nvolumes:\n"
+SHEET_OK = "[INFO] intake-sheet logged in to OpenBao by its SPIFFE identity and its database password is there"
+SHEET_UP_OUT = "[INFO] intake-sheet and its relay started\n"
+OK =bh_.VERIFY_OKS["intake-page"]
 BOK = bh_.VERIFY_OKS["intake-backend"]
 OK_LINE = f"{OK} (saving ready; started 2026-12-15T12:00:00Z; image {IID})"
 BOK_LINE = f"{BOK} (secrets ready; started 2026-12-15T12:00:00Z; image {BIID})"
@@ -150,8 +157,8 @@ class BreedingResearchHolderTest(unittest.TestCase):
         self.assertEqual((bh_.HOST, bh_.APP, bh_.SERVICES, bh_.HOLDER_HOST, bh_.HOLDER_APP),
                          ("d03", "breeding-research", ("intake-page", "intake-backend"), "d05",
                           "workload-identity"))
-        self.assertEqual(bh_.SPIFFE_IDS, {"intake-page": SID, "intake-backend": BSID})
-        self.assertEqual(list(bh_.SPIFFE_IDS), list(bh_.SERVICES))
+        self.assertEqual(bh_.SHEET, "intake-sheet")
+        self.assertEqual(bh_.SPIFFE_IDS, {"intake-page": SID, "intake-backend": BSID, "intake-sheet": SSID})
         self.assertEqual(bh_.HOLDER_LOCK_WAIT, 60)
         self.assertEqual(bh_.HOLDER_TIMEOUT, {"add": 285, "only": 90})
         self.assertEqual((bh_.IMAGES_TIMEOUT, bh_.IMAGE_ID_TIMEOUT, bh_.INTAKE_UP_TIMEOUT, bh_.VERIFY_TIMEOUT),
@@ -161,7 +168,7 @@ class BreedingResearchHolderTest(unittest.TestCase):
 
     def test_spiffe_ids_are_d05s(self):
         roles = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())
-        for svc, sid in ((("intake-page", SID), ("intake-backend", BSID))):
+        for svc, sid in (("intake-page", SID), ("intake-backend", BSID), ("intake-sheet", SSID)):
             with self.subTest(service=svc):
                 mine = [h for h in roles["holders"]
                         if (h["host"], h["stack"], h["service"]) == ("d03", "breeding-research", svc)]
@@ -713,6 +720,138 @@ class BreedingResearchHolderTest(unittest.TestCase):
                 self.assertEqual(calls[-1][1], f"{SCRIPT} intake-verify")
                 self.assertNotIn(" holder-image only ", " ".join(c[1] for c in calls))
                 self.assertIn("nothing went to d05", self.one_error(err, "verify"))
+
+    # ---- sheet-deploy (asyla #2472)
+    SHEET_CALLS = [
+        ("d03", f"{SCRIPT} images", None, False, 900),
+        ("d03", f"{SCRIPT} image-id intake-sheet", None, False, 60),
+        ("d05", f"{D05} holder-image add {SSID} {SIID}", None, True, 285),
+        ("d03", f"{SCRIPT} sheet-up", None, False, 300),
+        ("d03", f"{SCRIPT} sheet-verify", None, False, 480),
+        ("d05", f"{D05} holder-image only {SSID} {SIID}", None, True, 90)]
+
+    def sheet_main(self, change=None, argv=("sheet-deploy",)):
+        """main(ARGV) with intake-sheet in compose.yml; every step answers well but for CHANGE's."""
+        self.compose.write_text(compose_text(WANT).replace("volumes:\n", SHEET_TEXT))
+        answers = {" images": (0, f"postgres:17\n{BWANT}\n{WANT}\n{SWANT}\n", ""),
+                   " image-id intake-sheet": (0, SIID + "\n", ""), " holder-image add ": (0, "", ""),
+                   " sheet-up": (0, SHEET_UP_OUT, ""), " sheet-verify": (0, SHEET_OK + "\n", ""),
+                   " holder-image only ": (0, "", "")}
+        answers.update(change or {})
+        return self.run_main(list(argv), answers, env={})
+
+    def test_sheet_ok_line_and_switches_are_breeding_research_shs(self):
+        self.assertEqual(bh_.SHEET_VERIFY_OK, SHEET_OK)
+        app = REPO / "d03/apps/breeding-research"
+        check = (app / "intake-sheet-check.sh").read_text()
+        self.assertIn(f'VERIFY_SHEET_OK="{SHEET_OK}"', check)
+        self.assertIn('echo "$VERIFY_SHEET_OK"\n', check)
+        text = (app / "breeding-research.sh").read_text()
+        for switch in ("sheet-up", "sheet-verify"):   # in the case that runs do_<switch>
+            self.assertRegex(text, rf"(?m)^  [a-z |-]*\b{switch}\b[a-z |-]*\)$")
+        wait = int(re.search(r'INTAKE_WAIT_S="\$\{BREEDING_RESEARCH_INTAKE_WAIT_S:-(\d+)\}"', text).group(1))
+        alarm = int(re.search(r"signal\.alarm\(([1-9]\d*)\)", check).group(1))
+        self.assertGreater(bh_.SHEET_VERIFY_TIMEOUT, wait + alarm + 60)
+
+    def test_real_compose_pins_intake_sheet(self):
+        self.assertRegex(bh_.pin("intake-sheet", self.real_compose), bh_.PIN_REF)
+
+    def test_sheet_deploy(self):
+        rc, out, err, calls = self.sheet_main()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(calls, self.SHEET_CALLS)
+        self.assertIn("4 image(s) ready on d03, the intake-sheet pin among them", out)
+        self.assertIn(SHEET_UP_OUT, out)
+        self.assertIn(SHEET_OK, out.splitlines())
+        self.assertIn(f"[INFO] d05 accepts {SIID} for the intake-sheet too", out)
+        self.assertIn(f"[INFO] d05 accepts only {SIID} for the intake-sheet", out)
+        self.assertNotIn("[ERROR]", err)
+
+    def test_sheet_deploy_dry_run(self):
+        rc, out, err, calls = self.sheet_main(argv=("sheet-deploy", "--dry-run"))
+        self.assertEqual((rc, calls), (0, []), err)
+        self.assertTrue(out.startswith("breeding_research_holder.py sheet-deploy: intake-sheet on d03\n"
+                                       f"  intake-sheet: {SSID}, image {SWANT}\n"), out)
+        steps = self.steps(out)
+        self.assertEqual(len(steps), len(self.SHEET_CALLS), out)
+        for line, (host, command, *_) in zip(steps, self.SHEET_CALLS):
+            self.assertIn(f"{host}: " + command.replace(f" {SIID}", " <intake-sheet id>"), line)
+        self.assertIn(f"it must list {SWANT}", steps[0])
+        self.assertIn(SIID, steps[1])
+        self.assertIn(repr(SHEET_OK), steps[4])
+        self.assertIn("DRY RUN: nothing contacted", out)
+
+    def test_sheet_deploy_failed_step_stops_the_rest(self):
+        # Per step: its marker, the calls made by then, the [ERROR] line's start, what it says is left.
+        nothing = "intake-sheet on d03 and d05's list are as they were"
+        still = "holder-image only did not run: d05 still accepts every image it lists for intake-sheet"
+        for marker, n, step, left in (
+                (" images", 1, "images", nothing),
+                (" image-id intake-sheet", 2, "image-id", nothing),
+                (" holder-image add ", 3, "holder-image add intake-sheet", "intake-sheet on d03 is as it was"),
+                (" sheet-up", 4, "sheet-up", still),
+                (" sheet-verify", 5, "sheet-verify", still),
+                (" holder-image only ", 6, "holder-image only intake-sheet", "d05 may still accept its older images")):
+            for answer, why in (((1, "", "its own line\n"), "exit 1"),
+                                ((subprocess.TimeoutExpired, "", ""), "no end on d0")):
+                with self.subTest(step=step, why=why):
+                    rc, out, err, calls = self.sheet_main({marker: answer})
+                    self.assertEqual((rc, calls), (1, self.SHEET_CALLS[:n]))
+                    line = self.one_error(err, step)
+                    self.assertIn(why, line)
+                    self.assertIn(left, line)
+
+    def test_sheet_deploy_old_tree_on_d03(self):
+        for marker, n in ((" images", 1), (" image-id intake-sheet", 2), (" sheet-up", 4), (" sheet-verify", 5)):
+            with self.subTest(step=marker):
+                rc, out, err, calls = self.sheet_main({marker: (1, "", "Usage: breeding-research.sh build|...\n")})
+                self.assertEqual((rc, len(calls)), (1, n))
+                line = self.one_error(err, marker.split()[0])
+                self.assertIn("build_host.py d03 build --only bootstrap --apply", line)
+                self.assertEqual("nothing went to d05" in line, n < 3, line)
+
+    def test_sheet_deploy_images_without_the_exact_pin(self):
+        for listed in (f"{WANT}\n{BWANT}\n", f"{SWANT}x\n", f"x {SWANT}\n", SWANT.replace("f" * 40, "c" * 40) + "\n"):
+            with self.subTest(listed=listed):
+                rc, out, err, calls = self.sheet_main({" images": (0, listed, "")})
+                self.assertEqual((rc, len(calls)), (1, 1))
+                self.assertIn("does not list this repo's intake-sheet", self.one_error(err, "images"))
+
+    def test_sheet_deploy_image_id_not_the_pins_digest(self):
+        rc, out, err, calls = self.sheet_main({" image-id intake-sheet": (0, IID + "\n", "")})
+        self.assertEqual((rc, len(calls)), (1, 2))
+        self.assertIn(f"{IID} is not the intake-sheet pin's digest {SIID}", self.one_error(err, "image-id"))
+
+    def test_sheet_deploy_verify_needs_the_ok_line_whole_on_stdout(self):
+        for out_text, err_text in (("", ""), (f"  {SHEET_OK}\n", ""), (f"{SHEET_OK} not\n", ""), ("", f"{SHEET_OK}\n")):
+            with self.subTest(out=out_text, err=err_text):
+                rc, out, err, calls = self.sheet_main({" sheet-verify": (0, out_text, err_text)})
+                self.assertEqual((rc, len(calls)), (1, 5))
+                line = self.one_error(err, "sheet-verify")
+                self.assertIn(repr(SHEET_OK), line)
+                self.assertIn("holder-image only did not run", line)
+
+    def test_sheet_deploy_needs_its_own_pin_only(self):
+        for image in ("gitea.asyla.org/personal/breeding-research:latest",
+                      "gitea.asyla.org/personal/breeding-research@" + ZERO):
+            with self.subTest(image=image):
+                self.compose.write_text(compose_text(WANT).replace(
+                    "volumes:\n", SHEET_TEXT.replace(SWANT, image)))
+                rc, out, err, calls = self.run_main(["sheet-deploy"], {})
+                self.assertEqual((rc, calls), (1, []))
+                self.assertIn("the intake-sheet image", self.one_error(err, "compose.yml"))
+        self.compose.write_text(compose_text(None, None).replace("volumes:\n", SHEET_TEXT))
+        self.assertEqual(self.run_main(["sheet-deploy", "--dry-run"], {})[0], 0)   # the others' pins are not read
+
+    def test_the_other_forms_never_touch_intake_sheet(self):
+        for how in ("add", "only", "deploy"):
+            with self.subTest(how=how):
+                self.compose.write_text(compose_text(WANT))
+                plain = self.run_main([how], self.ok_answers(how), env={})
+                self.compose.write_text(compose_text(WANT).replace("volumes:\n", SHEET_TEXT))
+                self.assertEqual(self.run_main([how], self.ok_answers(how), env={}), plain)
+                self.assertEqual(plain[0], 0, plain[2])
+                self.assertNotIn("intake-sheet", plain[1] + str(plain[3]))
 
 
 if __name__ == "__main__":

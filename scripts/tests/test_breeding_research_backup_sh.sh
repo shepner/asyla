@@ -57,16 +57,20 @@ case "$*" in
     dsf-intake-vault) echo "bridge true br-dsf-vault 10.213.3.32/29 10.213.3.33 10.213.3.36/30" ;;
     dsf-intake-mail) echo "bridge false br-dsf-mail 10.213.3.40/29 10.213.3.41 10.213.3.44/30" ;;
     dsf-intake-tunnel) echo "bridge true br-dsf-tunnel 10.213.3.48/29 10.213.3.49 10.213.3.52/30" ;;
+    dsf-sheet-vault) echo "bridge true br-dsf-svault 10.213.3.56/29 10.213.3.57 10.213.3.60/30" ;;
+    dsf-sheet-db) echo "bridge true br-dsf-sdb 10.213.3.64/29 10.213.3.65 10.213.3.68/30" ;;
+    dsf-sheet-relay) echo "bridge true br-dsf-srelay 10.213.3.72/29 10.213.3.73 10.213.3.76/30" ;;
+    dsf-sheet-out) echo "bridge false br-dsf-sout 10.213.3.80/29 10.213.3.81 10.213.3.84/30" ;;
     *) exit 1 ;;
   esac ;;
   *"ps -q --status running postgres") if [ -e "$S/running" ]; then echo pg1; fi ;;
   *"ps -q --status running breeding-research") if [ -e "$S/app-running" ]; then echo app1; fi ;;
-  *"ps -q --status running job-"*) if [ -e "$S/$sql-running" ]; then echo "$sql-id"; fi ;;
+  *"ps -q --status running job-"* | *"ps -q --status running intake-sheet"*) if [ -e "$S/$sql-running" ]; then echo "$sql-id"; fi ;;
   *"config --services") [ ! -e "$S/fail-services" ] || exit 1
     echo postgres; echo breeding-research; cat "$S/jobs" 2>/dev/null; exit 0 ;;
   *" stop "*) if [ -e "$S/fail-stop-$sql" ]; then echo "stub: cannot stop $sql" >&2; exit 1; fi
-    case "$sql" in breeding-research) rm -f "$S/app-running" ;; job-*) rm -f "$S/$sql-running" ;; *) exit 9 ;; esac ;;
-  *" start job-"*) touch "$S/$sql-running" ;;
+    case "$sql" in breeding-research) rm -f "$S/app-running" ;; job-* | intake-sheet) rm -f "$S/$sql-running" ;; *) exit 9 ;; esac ;;
+  *" start job-"* | *" start intake-sheet") touch "$S/$sql-running" ;;
   "inspect -f"*) echo "POSTGRES_PASSWORD=stub" ;;
   *"config --images") echo "postgres:stub" ;;
   "image inspect"*) ;;
@@ -285,6 +289,18 @@ if ! FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "stop breeding-research,s
     && as_before && [ "$(cat "$S/live/dsf/dogs")" = 9 ]; then
   ok "a job that does not stop: exit 1, the app is started again, nothing restored"
 else bad "a job that does not stop: ${STEPS:-}" "$OUT"; fi
+# The dog-info Sheets job (asyla #2472) writes to dsf too: intake-sheet is stopped and started as a job-* is.
+# Its relay has no database: it stays as it is.
+with_sheet() { fresh; printf 'intake-sheet\nintake-sheet-relay\n' > "$S/jobs"; touch "$S/intake-sheet-relay-running"; br backup; rows dsf dogs 9; }
+with_sheet; touch "$S/intake-sheet-running"
+if FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "stop breeding-research,stop intake-sheet,restore,start breeding-research,start intake-sheet," ] \
+    && restored && [ -e "$S/intake-sheet-running" ]; then
+  ok "dbrestore stops a running intake-sheet and starts it again, and leaves its relay alone"
+else bad "dbrestore with intake-sheet running: ${STEPS:-}" "$OUT"; fi
+with_sheet
+if FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "stop breeding-research,restore,start breeding-research," ] && [ ! -e "$S/intake-sheet-running" ]; then
+  ok "dbrestore leaves a stopped intake-sheet stopped"
+else bad "dbrestore with intake-sheet stopped: ${STEPS:-}" "$OUT"; fi
 
 # 10. A restored host: both are loaded before the app starts.
 lost_host() { fresh; br backup; rm -rf "$S" "$APP"; mkdir -p "$S" "$APP/pg-data"; cp -R "$MIRROR/pgdump" "$DUMPS"; }

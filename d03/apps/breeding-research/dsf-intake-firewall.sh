@@ -16,9 +16,12 @@
 #     10.0.0.150:8790.
 #   dsf-intake-mail (bridge br-dsf-mail, intake-backend alone; #2290 phase C): theOrg's mail relay on d06,
 #     10.0.0.65:2587 (SMTP submission, STARTTLS and AUTH).
-# Neither bridge reaches the other's destination: each RETURN names its bridge (-i). Nothing that comes in
-# on any of the six dsf-intake bridges (br-dsf-+) reaches d03 itself (INPUT): sshd, DNS and the rest. The
-# other four networks are internal: Docker gives them no route out at all.
+# A third, dsf-sheet-out (bridge br-dsf-sout, intake-sheet-relay alone; asyla #2472), goes to Google, whose
+#   addresses change: a new TCP connection to port 443 of any address that is not private (the LAN, Docker,
+#   the VPN, link-local, loopback). Which host names it passes is the relay's own rule (intake-sheet-relay.conf).
+# No bridge reaches another's destination: each RETURN names its bridge (-i). Nothing that comes in on any
+# dsf-intake or dsf-sheet bridge (br-dsf-+) reaches d03 itself (INPUT): sshd, DNS and the rest. The other
+# networks (four dsf-intake, three dsf-sheet) are internal: Docker gives them no route out at all.
 #
 # The jumps are appended, never put first: workload-identity's metrics-firewall checks that its jump is
 # DOCKER-USER's first rule. RETURN, not ACCEPT, as there: what is not dropped goes on to Docker's rules.
@@ -32,14 +35,20 @@ BROKER_PORT=8790
 MAIL=br-dsf-mail
 RELAY=10.0.0.65
 RELAY_PORT=2587
+SHEET=br-dsf-sout
+PRIVATE=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8)
 USER_JUMPS=("-A DOCKER-USER -i $EGRESS -j $CHAIN" "-A DOCKER-USER -o $EGRESS -j $CHAIN"
-  "-A DOCKER-USER -i $MAIL -j $CHAIN" "-A DOCKER-USER -o $MAIL -j $CHAIN")
+  "-A DOCKER-USER -i $MAIL -j $CHAIN" "-A DOCKER-USER -o $MAIL -j $CHAIN"
+  "-A DOCKER-USER -i $SHEET -j $CHAIN" "-A DOCKER-USER -o $SHEET -j $CHAIN")
 INPUT_JUMP="-A INPUT -i br-dsf-+ -j $HOST_CHAIN"
 
 rules() {        # DSF-INTAKE, as `iptables -S` prints it
+  local net
   echo "-A $CHAIN -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN"
   echo "-A $CHAIN -d $BROKER/32 -i $EGRESS -p tcp -m tcp --dport $BROKER_PORT -m conntrack --ctstate NEW -j RETURN"
   echo "-A $CHAIN -d $RELAY/32 -i $MAIL -p tcp -m tcp --dport $RELAY_PORT -m conntrack --ctstate NEW -j RETURN"
+  for net in "${PRIVATE[@]}"; do echo "-A $CHAIN -d $net -i $SHEET -j DROP"; done
+  echo "-A $CHAIN -i $SHEET -p tcp -m tcp --dport 443 -m conntrack --ctstate NEW -j RETURN"
   echo "-A $CHAIN -j DROP"
 }
 
