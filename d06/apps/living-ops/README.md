@@ -195,6 +195,10 @@ copy (about a second, the volume is emptied first) can miss files; the next one 
   happened to `/hub`. With no token, no volume, no lock, a failed or late pull, or an image without a
   revision, `/hub` is as it was. After a failed copy it may be incomplete: `docker logs
   living-ops-hub-data-1` has the reason; run the job again, or deploy.
+- **No ContainerDown for it.** hub-data carries the label `observability.throwaway`, which theOrg's
+  container alerts skip: it exits when its copy is done (asyla #2473). A failed nightly copy is the
+  failed CI job, which host-maintenance's monitor files as the ticket `gitlab:hub-refresh:scripts`; a
+  failed copy at a deploy fails `up`.
 - **Longest run.** 120 s for the lock, 240 s for the pull (10 s more to kill it) and 180 s for the
   copy: 550 s, plus a few short docker calls. The CI job gives the ssh command 600 s.
 - **Turn it off** by removing the job's first rule (`schedule` and `scripts`) in host-maintenance's
