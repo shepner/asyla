@@ -946,10 +946,11 @@ do_intake_up() {
 # id WANT; sets the caller's `started`. Reads the container's State and image id only, never its Config
 # (which holds its environment).
 intake_healthy_on() {
-  local st status health got
+  local st status health got starts=up recreates=intake-up
+  case "$1" in "$SHEET_SERVICE" | "$SHEET_RELAY_SERVICE") starts=sheet-up recreates=sheet-up ;; esac
   while :; do
     st="$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$2" </dev/null 2>/dev/null)" || {
-      echo "[ERROR] $1: no container $2 (up starts it)" >&2
+      echo "[ERROR] $1: no container $2 ($starts starts it)" >&2
       return 1
     }
     status="" started="" health=""
@@ -963,7 +964,7 @@ intake_healthy_on() {
   done
   got="$(docker inspect -f '{{.Image}}' "$2" </dev/null 2>/dev/null)" || got=""
   if [ "$got" != "$3" ]; then
-    echo "[ERROR] $1 runs the image ${got:-unknown}, not compose.yml's $3: intake-up recreates it" >&2
+    echo "[ERROR] $1 runs the image ${got:-unknown}, not compose.yml's $3: $recreates recreates it" >&2
     return 1
   fi
   echo "[INFO] $1 healthy on compose.yml's image $3 (started $started)"
@@ -1230,9 +1231,11 @@ SHEET_PG_IP="10.213.3.67"
 SHEET_CADDY_IP="10.213.3.58"
 
 # CONTAINER's address on NETWORK; "-" when it is not on it or does not exist. Only the network fields are read:
-# the container's Config holds its environment.
+# the container's Config holds its environment. For no such container docker prints an empty line and fails.
 container_ip_on() {
-  docker inspect -f "{{with index .NetworkSettings.Networks \"$2\"}}{{if .IPAddress}}{{.IPAddress}}{{else}}no address{{end}}{{else}}-{{end}}" "$1" 2>/dev/null </dev/null || echo "-"
+  local ip
+  ip="$(docker inspect -f "{{with index .NetworkSettings.Networks \"$2\"}}{{if .IPAddress}}{{.IPAddress}}{{else}}no address{{end}}{{else}}-{{end}}" "$1" 2>/dev/null </dev/null)" || ip="-"
+  echo "$ip"
 }
 
 sheet_up_refused() {
@@ -1643,9 +1646,11 @@ usage() {
 
 # do_sheet_check and do_sheet_verify. Without the file, or with a broken one, only those two switches fail.
 SHEET_CHECK_FILE="$SCRIPT_DIR/intake-sheet-check.sh"
+# Parsed first (bash -n): a syntax error in a sourced file can end this script (seen with bash 3.2 and set -e).
 if [ -f "$SHEET_CHECK_FILE" ]; then
   # shellcheck source=intake-sheet-check.sh
-  . "$SHEET_CHECK_FILE" || echo "[WARN] $SHEET_CHECK_FILE cannot be read: no sheet-check or sheet-verify" >&2
+  { bash -n "$SHEET_CHECK_FILE" && . "$SHEET_CHECK_FILE"; } \
+    || echo "[WARN] $SHEET_CHECK_FILE cannot be read: no sheet-check or sheet-verify" >&2
 fi
 
 if [ $# -eq 0 ]; then
