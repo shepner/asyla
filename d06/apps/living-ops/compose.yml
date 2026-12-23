@@ -14,6 +14,7 @@
 #     pull_compose), so a pull by compose `up` itself would have no login. The start is `pull up`
 #     (d06/host.toml), and `pull` takes hub-docs-seed:latest anew on every deploy, as
 #     `pull_policy: always` did;
+#   - hub-data has the label observability.throwaway, so ContainerDown leaves it out (asyla #2473);
 #   - no variables: GRAFANA_URL, GRAFANA_PROMETHEUS_UID, GRAFANA_LOKI_UID, VIKUNJA_URL, the
 #     collector's and oauth2-proxy's OPENBAO_ADDR, LIVING_OPS_OIDC_ISSUER, and the web's address and
 #     port are written out (LIVING_OPS_GRAFANA_URL, LIVING_OPS_GRAFANA_PROMETHEUS_UID,
@@ -48,9 +49,14 @@ services:
   # collector reads its structure from there (theOrg #1691). Pulled on every deploy by `pull`; a
   # failed copy then keeps the collector from starting (depends_on below). living-ops.sh hub-refresh
   # pulls and runs this service alone again, and the running collector is not restarted.
+  # The label: theOrg's container alerts skip a container that has it (observability
+  # alerts/containers.yml), and an exited hub-data is this service done, not down. A failed copy
+  # still shows: the deploy fails, or the nightly job does (README.md, Nightly hub-data refresh).
   hub-data:
     image: gitea.asyla.org/theorg/hub-docs-seed:latest
     container_name: living-ops-hub-data-1
+    labels:
+      observability.throwaway: one-shot
     environment:
       SEED_ROOT: /hub-data
       SEED_REPLACE: "true"

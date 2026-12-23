@@ -248,6 +248,12 @@ if awk '/^  living-ops-tls-certs:$/ {f=1; next} f && /^  [a-z]/ {exit} f && /^  
   ok "living-ops-tls-certs is external; oauth2-proxy's OpenBao, issuer and redirect are theOrg's d06 values (launcher's default role)"
 else bad "compose.yml's TLS volume and oauth2-proxy settings"; fi
 
+# The one-shot hub-data alone is left out of theOrg's container alerts (asyla #2473).
+if [ "$(awk '/^  [a-z]/ {s=$1} /^ +observability\.throwaway: one-shot$/ {print s}' "$APP_DIR/compose.yml")" = "hub-data:" ] \
+    && [ "$(grep -cE '^ +-? ?"?observability\.throwaway' "$APP_DIR/compose.yml")" = 1 ]; then
+  ok "hub-data, and no other service, carries observability.throwaway: ContainerDown skips it"
+else bad "observability.throwaway on hub-data only" "$(grep -n 'observability\.throwaway' "$APP_DIR/compose.yml")"; fi
+
 # The collector's ticket settings (theOrg #1638), in its own block: the project number quoted, no token anywhere.
 COLL_BLOCK="$(awk '/^  collector:$/ {f=1; next} f && /^  [a-z]/ {exit} f' "$APP_DIR/compose.yml")"
 if grep -qxF '    stop_grace_period: 120s' <<< "$COLL_BLOCK" \
