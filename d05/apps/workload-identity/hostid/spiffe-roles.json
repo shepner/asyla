@@ -43,6 +43,21 @@
         "token_explicit_max_ttl": "5m",
         "token_type": "service"
       },
+      "spiffe-breeding-research-intake-sheet": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d03/breeding-research/intake-sheet",
+        "token_policies": [
+          "breeding-research-d03-intake-sheet"
+        ],
+        "token_ttl": "5m",
+        "token_max_ttl": "5m",
+        "token_explicit_max_ttl": "5m",
+        "token_type": "service"
+      },
       "spiffe-communications-mail-relay": {
         "role_type": "jwt",
         "user_claim": "sub",
@@ -243,12 +258,29 @@
       "policy": "breeding-research-d03-intake-page"
     },
     {
+      "host": "d03",
+      "stack": "breeding-research",
+      "service": "intake-sheet",
+      "spiffe_id": "spiffe://theorg.asyla.org/d03/breeding-research/intake-sheet",
+      "role": "spiffe-breeding-research-intake-sheet",
+      "policy": "breeding-research-d03-intake-sheet"
+    },
+    {
       "host": "d05",
       "stack": "identity-platform",
       "service": "keycloak",
       "spiffe_id": "spiffe://theorg.asyla.org/d05/identity-platform/keycloak",
       "role": "spiffe-identity-platform-keycloak",
       "policy": "identity-platform-d05-keycloak"
+    },
+    {
+      "host": "d05",
+      "stack": "workload-identity",
+      "service": "oidc-writer",
+      "spiffe_id": "spiffe://theorg.asyla.org/d05/workload-identity/oidc-writer",
+      "role": null,
+      "policy": null,
+      "project": "workload-identity-writer"
     },
     {
       "host": "d06",
