@@ -199,7 +199,10 @@ traffic from the tunnel to Caddy. `breeding-research.sh` makes all seven, and th
   covers `br-dsf-tunnel`.
 - The firewall is `dsf-intake-firewall.sh` (`apply`, `check`, `remove`), installed as
   `/usr/local/sbin/dsf-intake-firewall` and run by `dsf-intake-firewall.service` before each start of
-  Docker. From `br-dsf-egress` it lets through only new TCP to theOrg's model broker (10.0.0.150:8790),
+  Docker, after workload-identity's `metrics-firewall`, which makes the same DOCKER-USER chain. Side by side
+  one of the two could fail: on 2026-12-23 a reboot left these rules out for 28 hours (asyla #2505).
+  `dsf_intake_watch.py` now checks them every 5 minutes (below).
+  From `br-dsf-egress` it lets through only new TCP to theOrg's model broker (10.0.0.150:8790),
   and from `br-dsf-mail` only new TCP to the mail relay (10.0.0.65:2587), and the answers; it drops the
   internet, the LAN, d06's other ports, d03's published ports and DNS. From the Sheets job's `br-dsf-sout` it
   lets through only new TCP to port 443 of public addresses (never the private, CGNAT, link-local or
@@ -231,7 +234,7 @@ traffic from the tunnel to Caddy. `breeding-research.sh` makes all seven, and th
     it prints one PASS or FAIL line per probe.
 - Both the backend and the page run on compose.yml's digest pins, never on d03's local `:latest` (d03's
   CI tags `:latest` here before its tests, so it can be an untested build). `intake-up` recreates the two
-  together, `--no-deps --pull never`, and nothing else.
+  together, `--no-deps --pull never`, and nothing else. It refuses while the firewall is not in place.
 - Pins: a pin is moved by hand in both image lines, through breeding-research's ordered deploy. The
   scripts refuse an all-zero placeholder digest. The holder (`breeding_research_holder.py`) acts on both
   SPIFFE IDs, `.../intake-page` and `.../intake-backend`; a third, `.../intake-sheet`, has a pin of its own,
@@ -337,7 +340,12 @@ Offline tests: `scripts/tests/test_breeding_research_sheet_up_sh.sh`, `test_inta
 `dsf_intake_watch.py` counts the page's refusals in Docker's logs and writes
 `/mnt/docker/dsf-intake-watch/status.json`. host-maintenance's monitor reads that file (`[[status]]
 dsf-intake-watch` in its `config/maintenance.toml`, stale after 20 minutes) and makes a ticket of each
-problem. Every problem is a `warn`, never mail: a refusal is a work item, not an action needed now.
+problem. A refusal is a `warn`, never mail: a work item, not an action needed now.
+
+It also runs `dsf-intake-firewall check` (asyla #2505). A missing rule, or a check that cannot run, is its one
+`urgent` problem, `firewall` (an urgent ticket): without the rules the public page can reach the LAN. The check
+covers the Sheets job and its relay as well (all bridges are `br-dsf-*`). Put the rules back with
+`breeding-research.sh intake-firewall`; the watch itself changes nothing.
 
 What it reads, in the last 60 minutes of `docker logs` (stdout and stderr) of:
 
@@ -349,6 +357,7 @@ What it reads, in the last 60 minutes of `docker logs` (stdout and stderr) of:
 
 | Problem | When | Why that line |
 | --- | --- | --- |
+| `firewall` (urgent) | `dsf-intake-firewall check` fails, times out or cannot start | the page, its backend or the Sheets job may reach the LAN, the internet or d03 itself |
 | `logs:<container>` | its `docker logs` failed: an exit code, no such container, or over 120 s | its refusals are not counted |
 | `tarpit-refusing` | any over-hard-limit line | normal use never reaches hard (480, twice soft) |
 | `tarpit-table-full` | any table-full line | new clients are refused outright |

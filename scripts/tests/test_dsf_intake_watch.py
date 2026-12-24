@@ -37,6 +37,8 @@ _spec = importlib.util.spec_from_file_location("dsf_intake_watch", APP / "dsf_in
 dw = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(dw)
 dw.DOCKER = ["/nonexistent/docker"]   # never the real CLI; each test that runs gives its stand-in
+REAL_FIREWALL = dw.FIREWALL
+dw.FIREWALL = [sys.executable, "-c", ""]   # never sudo; a check that passes, but in class Firewall
 
 T = dt.datetime(2026, 12, 19, 18, 0, tzinfo=dt.timezone.utc)
 dw.now = lambda: T
@@ -220,6 +222,54 @@ class Problems(unittest.TestCase):
                                        "tarpit-delaying", "limit-global-refused", "limit-global-delaying",
                                        "limit-refused"])
         self.assertEqual({p["severity"] for p in found}, {"warn"})
+
+
+class Firewall(unittest.TestCase):
+    """`dsf-intake-firewall check` in each run (asyla #2505): its failure is the one urgent problem."""
+
+    def problem(self, code, **kw):
+        return dw.firewall_problem([sys.executable, "-c", code], **kw)
+
+    def test_the_command_is_the_installed_check(self):
+        self.assertEqual(REAL_FIREWALL, ["sudo", "-n", "/usr/local/sbin/dsf-intake-firewall", "check"])
+
+    def test_a_clean_check_is_no_problem(self):
+        self.assertEqual(self.problem(""), [])
+
+    def test_every_other_end_is_urgent(self):
+        say = "the chain DSF-INTAKE is missing or not as it should be"
+        cases = {
+            "missing": (self.problem(f"import sys; print({say!r}); sys.exit(1)"), say),
+            "stderr": (self.problem("import sys; sys.exit('sudo: a password is required')"), "a password is required"),
+            "silent": (self.problem("import sys; sys.exit(3)"), "exit 3"),
+            "slow": (self.problem("import time; time.sleep(30)", timeout=1), "timed out after 1 s"),
+            "none": (dw.firewall_problem(["/nonexistent/sudo"]), "did not start (FileNotFoundError)"),
+        }
+        for name, (got, why) in cases.items():
+            with self.subTest(name):
+                (p,) = got
+                self.assertEqual((p["key"], p["severity"]), ("firewall", "urgent"))
+                self.assertIn(why, p["message"])
+                self.assertIn("breeding-research.sh intake-firewall", p["message"])
+                self.assertIsNone(IP.search(p["message"]))
+
+    def test_run_writes_it_first_and_the_monitor_reads_it_as_urgent(self):
+        docker, clean = Docker(self), dw.FIREWALL
+        dw.FIREWALL = [sys.executable, "-c", "import sys; print('INPUT does not have the rule'); sys.exit(1)"]
+        try:
+            data, onfile, _ = docker.run(spec([OVER]))
+        finally:
+            dw.FIREWALL = clean
+        self.assertEqual(onfile, data)
+        self.assertEqual([(p["key"], p["severity"]) for p in data["problems"]],
+                         [("firewall", "urgent"), ("tarpit-refusing", "warn")])
+        maint = _maint()
+        if maint is None:
+            self.skipTest("no host-maintenance clone next to this one")
+        maint.now = lambda: T.astimezone() + dt.timedelta(minutes=4)
+        entry = {"name": "dsf-intake-watch", "host": "d03", "path": dw.STATUS, "max_age_minutes": 20}
+        got = maint.status_problems({"status": [entry]}, "d03", {"status": {"dsf-intake-watch": data}}, False)
+        self.assertEqual(got["status:dsf-intake-watch:firewall"][0], "urgent")
 
 
 class Run(unittest.TestCase):

@@ -36,7 +36,11 @@ stub iptables <<'X'
 c="$T/chains/$2"
 case "$1" in
   -S) [ -e "$c" ] || { echo "iptables: No chain/target/match by that name." >&2; exit 1; }; echo "-N $2"; cat "$c" ;;
-  -N) echo "iptables $*" >> "$STUB_LOG"; [ ! -e "$c" ] && : > "$c" ;;
+  # $T/n-race: another unit makes the chain just before this -N, with that file's rules (asyla #2505).
+  -N) echo "iptables $*" >> "$STUB_LOG"
+    [ ! -e "$T/n-fails" ] || exit 1
+    [ ! -e "$T/n-race" ] || { cp "$T/n-race" "$c"; echo "iptables: Chain already exists." >&2; exit 1; }
+    [ ! -e "$c" ] && : > "$c" ;;
   -A) echo "iptables $*" >> "$STUB_LOG"; [ -e "$c" ] || exit 1; chain="$2"; shift 2; echo "-A $chain $*" >> "$c" ;;
   -D) echo "iptables $*" >> "$STUB_LOG"; sed "$3d" "$c" > "$c.new" && mv "$c.new" "$c" ;;
   -F) echo "iptables $*" >> "$STUB_LOG"; : > "$c" ;;
@@ -223,6 +227,14 @@ sed -i.bak '/-o br-dsf-egress/d' "$T/chains/DOCKER-USER"; rm -f "$T/chains/"*.ba
 if ! fw check && has "$OUT" "-o br-dsf-egress" && fw apply && same_rules && fw check && [ -z "$OUT" ]; then ok "a missing jump: check says it, apply puts it back"
 else bad "a missing jump" "$OUT | $(state)"; fi
 jumps_in_order
+# The Sheets job (asyla #2472): its relay's bridge has its own jumps, and INPUT's covers the job's bridges.
+sed -i.bak '/-i br-dsf-sout -j DSF-INTAKE$/d' "$T/chains/DOCKER-USER"; rm -f "$T/chains/"*.bak
+if ! fw check && has "$OUT" "-i br-dsf-sout" && fw apply && same_rules; then ok "check: the Sheets relay's missing jump is an error; apply puts it back"
+else bad "the Sheets relay's missing jump" "$OUT | $(state)"; fi
+jumps_in_order
+: > "$T/chains/INPUT"
+if ! fw check && has "$OUT" "INPUT does not have the rule" && fw apply && [ "$(state)" = "$APPLIED" ]; then ok "check: INPUT's missing jump (d03 itself, every br-dsf-* bridge) is an error; apply puts it back"
+else bad "INPUT's missing jump" "$OUT | $(state)"; fi
 
 echo "-A DSF-INTAKE -j ACCEPT" >> "$T/chains/DSF-INTAKE"
 if ! fw check && has "$OUT" "DSF-INTAKE is missing or not as it should be" && fw apply && [ "$(state)" = "$APPLIED" ]; then
@@ -235,6 +247,24 @@ if fw apply && [ "$(cat "$T/chains/DOCKER-USER")" = "$JUMPS" ] && ! fw check \
     && has "$OUT" "FORWARD does not go through DOCKER-USER"; then
   ok "before Docker: apply makes DOCKER-USER with the jumps; check wants FORWARD through DOCKER-USER"
 else bad "before Docker" "$OUT | $(state)"; fi
+
+# The boot of 2026-12-23 (asyla #2505): metrics-firewall makes DOCKER-USER between our look and our -N.
+boot() { rm -f "$T/chains/"*; : > "$T/chains/INPUT"; : > "$T/chains/FORWARD"; }
+boot; echo "$WI" > "$T/n-race"
+if fw apply && has "$LOG" "iptables -N DOCKER-USER" && [ "$(cat "$T/chains/DOCKER-USER")" = "$(printf '%s\n' "$WI" "$JUMPS")" ] \
+    && [ "$(cat "$T/chains/DSF-INTAKE")" = "$WANT_CHAIN" ] && [ "$(cat "$T/chains/INPUT")" = "$J_HOST" ]; then
+  ok "before Docker, DOCKER-USER made by another unit in between: apply goes on, every rule is in, WI-METRICS first"
+else bad "the race for DOCKER-USER" "$OUT | $(state)"; fi
+rm -f "$T/n-race"; boot; touch "$T/n-fails"
+if ! fw apply && [ ! -e "$T/chains/DSF-INTAKE" ]; then ok "apply: DOCKER-USER cannot be made at all, exit 1"
+else bad "DOCKER-USER cannot be made" "$OUT | $(state)"; fi
+rm -f "$T/n-fails"
+unit="$(cat "$APP_SRC/dsf-intake-firewall.service")"
+wi_unit="$(sed -n 's/^FIREWALL_NAME=//p' "$REPO/d03/apps/workload-identity-agent/lib.sh").service"
+if grep -qxF "Before=docker.service" <<< "$unit" && grep -qxF "After=$wi_unit" <<< "$unit" \
+    && ! grep -qE '^(Requires|BindsTo|Requisite)=' <<< "$unit"; then
+  ok "the unit starts after $wi_unit and before Docker, and does not depend on it"
+else bad "the unit's order" "$unit"; fi
 
 docker_up; fw apply
 if fw remove && [ ! -e "$T/chains/DSF-INTAKE" ] && [ ! -e "$T/chains/DSF-INTAKE-HOST" ] \
@@ -434,6 +464,12 @@ if run_br -- intake-up && [ "$(grep -c '^UP$' <<< "$LOG")" = 1 ] \
     && has "$LOG" "docker image inspect -f {{.Id}} $BREF" && has "$LOG" "docker image inspect -f {{.Id}} $PREF"; then
   ok "intake-up: both pins here, then intake-backend and intake-page recreated together (--no-deps --pull never)"
 else bad "intake-up with both pins" "$OUT | $ERR | $LOG"; fi
+mv "$T/chains/DSF-INTAKE" "$T/fw-chain"
+if run_br -- intake-up; then bad "intake-up without the firewall"
+elif has "$ERR" "[ERROR] intake-up: the firewall is not in place: the chain DSF-INTAKE is missing" && no_up; then
+  ok "intake-up refuses while the firewall is not in place; nothing started"
+else bad "intake-up without the firewall" "$OUT | $ERR | $LOG"; fi
+mv "$T/fw-chain" "$T/chains/DSF-INTAKE"
 if run_br -- images && has "$LOG" "docker pull -q $BREF" && has "$LOG" "docker pull -q $PREF"; then
   ok "images pulls both pins, always"
 else bad "images with both pins" "$ERR | $LOG"; fi

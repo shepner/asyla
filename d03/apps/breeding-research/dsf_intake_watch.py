@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""dsf-intake watch (asyla #2380): the dog-info page's refusals, counted from Docker's logs, into the status
-file that host-maintenance's monitor reads ([[status]] dsf-intake-watch, config/maintenance.toml). One switch:
+"""dsf-intake watch (asyla #2380): the dog-info page's refusals, counted from Docker's logs, and whether its
+firewall is in place (asyla #2505), into the status file that host-maintenance's monitor reads ([[status]]
+dsf-intake-watch, config/maintenance.toml). One switch:
 
-  run      what dsf-intake-watch.timer does every 5 minutes: count the last WINDOW minutes, write status.json.
+  run      what dsf-intake-watch.timer does every 5 minutes: check the firewall, count the last WINDOW minutes,
+           write status.json.
            Safe by hand at any time
   status   the timer and the last status.json. Changes nothing
   install  install and start the timer, once the operator has approved its schedule for d03. Nothing else
            installs it. Idempotent: a unit is written only when it differs
   remove   stop and remove the timer
 
-It runs as the user docker (the docker group may read `docker logs`), needs only Python's standard library and
-the docker CLI, and handles no secret.
+It runs as the user docker (the docker group may read `docker logs`; its sudo needs no password), needs only
+Python's standard library, the docker CLI and the installed firewall script, and handles no secret.
 
 What `run` counts, in `docker logs --since WINDOW` of each container (stdout and stderr):
   caddy-internal-d03 (internal-access hosts/d03; the dsf_tarpit handler, projects/caddy dsftarpit/dsftarpit.go
@@ -29,7 +31,13 @@ What `run` counts, in `docker logs --since WINDOW` of each container (stdout and
   the per-address scopes, at the threshold (THRESHOLD_ONLY). A scope not in SCOPES still counts: as "global_other" when it starts with global,
   else as "other", so a new scope never vanishes.
 
-The problems it writes, all "warn" (a work item, never mail; operator: urgent only for action needed now):
+The one "urgent" problem it writes:
+  firewall               `dsf-intake-firewall check` (dsf-intake-firewall.sh, the installed copy) says that a rule
+                         is missing, or cannot run. Without the rules the page, its backend and the Sheets job's
+                         relay reach the internet and the LAN, and they and the Sheets job reach d03 itself.
+                         It changes nothing: `breeding-research.sh intake-firewall` puts the rules back
+
+The others, all "warn" (a work item, never mail; operator: urgent only for action needed now):
   logs:<container>       docker logs of that container failed (exit code, no such container, timed out)
   tarpit-refusing        any over_hard
   tarpit-table-full      any table_full
@@ -69,6 +77,8 @@ DELAY_MAX = 5            # delay-band entries in the window before a warn (norma
 REFUSED_MAX = 20
 LOGS_TIMEOUT = 120       # seconds for one container's `docker logs`
 DOCKER = ["docker"]      # the docker CLI (the tests put a stand-in here)
+FIREWALL = ["sudo", "-n", "/usr/local/sbin/dsf-intake-firewall", "check"]   # changes nothing (a stand-in in the tests)
+FIREWALL_TIMEOUT = 60    # seconds; its iptables calls wait up to 10 s each for the lock
 CADDY = "caddy-internal-d03"
 INTAKE = ("breeding-research-intake-page",)
 HERE = Path(__file__).resolve().parent
@@ -194,6 +204,26 @@ def problems_of(counts: Counter, failed: dict, minutes: int, delay_max: int = DE
     return out
 
 
+def firewall_problem(cmd: list[str], timeout: int = FIREWALL_TIMEOUT) -> list[dict]:
+    """[] when the firewall's check passes, else the one urgent problem. It covers every br-dsf-* bridge: the page's,
+    the backend's and those of the Sheets job and its relay."""
+    try:
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                           timeout=timeout)
+    except subprocess.TimeoutExpired:
+        why = f"its check timed out after {timeout} s"
+    except OSError as e:
+        why = f"its check did not start ({type(e).__name__})"
+    else:
+        if p.returncode == 0:
+            return []
+        said = (p.stdout.strip() or p.stderr.strip()).splitlines()
+        why = said[-1][:200] if said else f"its check ended with exit {p.returncode}"
+    return [{"key": "firewall", "severity": "urgent",
+             "message": f"dsf-intake firewall not in place on {HOST}: {why}. The public dog-info page, its backend and the "
+                        "Sheets job may reach the LAN, the internet or d03. Put it back: breeding-research.sh intake-firewall"}]
+
+
 def now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
@@ -209,6 +239,7 @@ def run(status: Path, minutes: int = WINDOW_MINUTES, docker: list[str] | None = 
         delay_max: int = DELAY_MAX, refused_max: int = REFUSED_MAX, timeout: int = LOGS_TIMEOUT) -> dict:
     """Count, judge, write `status` ({"time", "problems", ...}, the form the monitor reads). Returns it."""
     docker = docker or DOCKER
+    firewall = firewall_problem(FIREWALL)
     counts, failed = Counter(), {}
     for container, kind in [(CADDY, "caddy"), *((c, "intake") for c in INTAKE)]:
         got, why = read_logs(container, kind, minutes, docker, timeout)
@@ -218,7 +249,7 @@ def run(status: Path, minutes: int = WINDOW_MINUTES, docker: list[str] | None = 
             counts.update(got)
     data = {"time": now().isoformat(timespec="seconds"), "checker": NAME, "window_minutes": minutes,
             "counts": {k: counts[k] for k in sorted(counts)},
-            "problems": problems_of(counts, failed, minutes, delay_max, refused_max)}
+            "problems": firewall + problems_of(counts, failed, minutes, delay_max, refused_max)}
     write_json(status, data)
     return data
 
@@ -298,7 +329,7 @@ def main(argv=None) -> int:
                 sh(["sudo", "systemctl", "disable", "--now", f"{NAME}.timer"])
             sh(["sudo", "rm", "-f", *(str(SYSTEMD_DIR / u) for u in UNITS)])
             sh(["sudo", "systemctl", "daemon-reload"])
-            print(f"{NAME}.timer is not installed. Nothing counts the page's refusals now")
+            print(f"{NAME}.timer is not installed. Nothing counts the page's refusals or checks its firewall now")
     except subprocess.CalledProcessError as e:
         print(f"[ERROR] {args.switch}: {' '.join(e.cmd[:3])} failed (exit {e.returncode})", file=sys.stderr)
         return 1

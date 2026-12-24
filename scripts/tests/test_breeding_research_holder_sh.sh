@@ -27,6 +27,15 @@ cp "$REPO/docker/backup_lib.sh" "$T/home/scripts/docker/"
 printf 'DOCKER_DL=%s\nDOCKER_D1=%s\n' "$T/dl" "$T/d1" > "$T/home/scripts/docker/common.env"
 cp "$APP_SRC/compose.yml" "$APP_SRC/breeding-research.sh" "$APP_SRC/intake-sheet-check.sh" "$T/app/"
 cp "$APP_SRC/lib/docker-native-build.sh" "$T/app/lib/"
+# intake-up wants the firewall in place (asyla #2505): installed as this repo's, enabled, its check clean. The
+# check itself is test_breeding_research_intake_confine_sh.sh's.
+mkdir -p "$T/root/usr/local/sbin" "$T/root/etc/systemd/system"
+cp "$APP_SRC/dsf-intake-firewall.sh" "$APP_SRC/dsf-intake-firewall.service" "$T/app/"
+cp "$APP_SRC/dsf-intake-firewall.sh" "$T/root/usr/local/sbin/dsf-intake-firewall"
+cp "$APP_SRC/dsf-intake-firewall.service" "$T/root/etc/systemd/system/"
+printf '#!/bin/bash\n[ "$*" = "is-enabled --quiet dsf-intake-firewall.service" ]\n' > "$T/bin/systemctl"
+printf '#!/bin/bash\n[ "$*" = "%s check" ]\n' "$T/root/usr/local/sbin/dsf-intake-firewall" > "$T/bin/sudo"
+chmod 755 "$T/bin/systemctl" "$T/bin/sudo"
 
 # intake-backend's pin is the one whose digest is all d's: its id, State, image and /healthz have their own
 # STUB_B* answers, good by default (unset); set to "" for none.
@@ -130,7 +139,7 @@ run_br() {
   shift
   : > "$T/log"
   rm -f "$T/log.bts" "$T/log.pts"
-  OUT="$(env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" STUB_LOG="$T/log" \
+  OUT="$(env -i PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T/home" BREEDING_RESEARCH_TEST_SYSROOT="$T/root" STUB_LOG="$T/log" \
     BREEDING_RESEARCH_INTAKE_WAIT_S=0 BREEDING_RESEARCH_TURNSTILE_WAIT_S=0 ${envs[@]+"${envs[@]}"} bash "$T/app/breeding-research.sh" "$@" \
     </dev/null 2>"$T/err")"
   rc=$?

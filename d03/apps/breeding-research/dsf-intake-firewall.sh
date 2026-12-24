@@ -107,8 +107,10 @@ ensure_jump() {
 
 apply() {
   local j
-  # At a boot Docker has not made DOCKER-USER yet. It keeps one that is there.
-  iptables -w 10 -S DOCKER-USER >/dev/null 2>&1 || iptables -w 10 -N DOCKER-USER || return 1
+  # At a boot Docker has not made DOCKER-USER yet. It keeps one that is there. When -N fails, look again:
+  # another unit can have made it in between (metrics-firewall did, 2026-12-23: no rules for 28 hours, #2505).
+  iptables -w 10 -S DOCKER-USER >/dev/null 2>&1 || iptables -w 10 -N DOCKER-USER ||
+    iptables -w 10 -S DOCKER-USER >/dev/null || return 1
   # One transaction: it empties and fills our two chains and touches no other.
   { echo "*filter"; echo ":$CHAIN - [0:0]"; echo ":$HOST_CHAIN - [0:0]"; rules; host_rules; echo "COMMIT"; } |
     iptables-restore -w 10 --noflush || return 1

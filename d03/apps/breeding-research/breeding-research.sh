@@ -927,7 +927,7 @@ do_image_id() {
 # (POSTGRES_PASSWORD, DATABASE_URL, ...) only for those services, so pg_password does not run and the
 # holder sends nothing over stdin.
 do_intake_up() {
-  local s
+  local s why
   for s in "$INTAKE_BACKEND_SERVICE" "$INTAKE_SERVICE"; do
     pinned_image_id "$s" >/dev/null || {
       echo "[ERROR] intake-up: not starting $INTAKE_BACKEND_SERVICE or $INTAKE_SERVICE" >&2
@@ -935,6 +935,11 @@ do_intake_up() {
     }
   done
   ensure_intake_networks || {
+    echo "[ERROR] intake-up: not starting $INTAKE_BACKEND_SERVICE or $INTAKE_SERVICE" >&2
+    return 1
+  }
+  why="$(intake_firewall_check 2>&1)" || {
+    echo "[ERROR] intake-up: the firewall is not in place: $why (intake-firewall installs it)" >&2
     echo "[ERROR] intake-up: not starting $INTAKE_BACKEND_SERVICE or $INTAKE_SERVICE" >&2
     return 1
   }

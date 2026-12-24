@@ -1,10 +1,14 @@
 # The firewall of the dog-info page's networks (personal #2290), put in before each start of Docker, so it is
 # there before any container. breeding-research.sh intake-firewall installs it as is. No RemainAfterExit,
 # so that a restart of Docker runs it again. If it fails, Docker starts all the same (Wants=):
-# `breeding-research.sh intake-firewall` and `systemctl --failed` show it.
+# `breeding-research.sh intake-firewall` and `systemctl --failed` show it, and dsf_intake_watch.py makes it
+# an urgent problem (a ticket) at its next run.
+# After= workload-identity's unit: both run before Docker and both make DOCKER-USER when it is missing, so
+# side by side one of them can fail (asyla #2505). Only an order: this one runs also without that one.
 [Unit]
 Description=dsf-intake: firewall for the dog-info page's networks (breeding-research, d03)
 Before=docker.service
+After=workload-identity-metrics-firewall.service
 
 [Service]
 Type=oneshot
