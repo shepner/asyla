@@ -102,7 +102,7 @@ check("job: healthcheck as job-intake_purge, on its own status file", job["healt
       json.loads(json.dumps(purge["healthcheck"]).replace("intake_purge", "intake_sheet")))
 # Exactly these: so no name-only entry (null here) and no DSF_DATABASE_URL.
 check("job: environment", job["environment"],
-      {"TZ": "America/Chicago", "JOBS_DIR": "/data/jobs", "INTAKE_SHEET": "off", "INTAKE_SHEET_SECRETS": "spiffe",
+      {"TZ": "America/Chicago", "JOBS_DIR": "/data/jobs", "INTAKE_SHEET": "on", "INTAKE_SHEET_SECRETS": "spiffe",
        "OPENBAO_ADDR": "https://vault.asyla.org"})
 check("control: a name-only entry shows as null", services["postgres"]["environment"]["POSTGRES_PASSWORD"], None)
 check("job: env_file, secrets, configs", [job.get(k) for k in ("env_file", "secrets", "configs")], [None] * 3)

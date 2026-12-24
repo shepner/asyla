@@ -282,9 +282,10 @@ Offline test: `scripts/tests/test_breeding_research_intake_confine_sh.sh`; the b
 #### The dog-info Sheets job (asyla #2472)
 
 `intake-sheet` (container `breeding-research-intake_sheet`, job name `intake_sheet`) is `job_runner.py`'s
-`intake_sheet` job, on a digest pin of its own. **It is off**: compose.yml has `INTAKE_SHEET=off`, and Google's
-three records in OpenBao are empty. It reads its database password, and Google's records once it is on, from OpenBao
-by its SPIFFE identity; no secret is in compose, in its environment, or sent at a start. It is confined to Caddy (for
+`intake_sheet` job, on a digest pin of its own. **It is on** since 2026-12-24 (the operator's yes, personal
+#2467): compose.yml has `INTAKE_SHEET=on`. To switch it off: `INTAKE_SHEET=off` there, on d03, then `sheet-up`; what is in
+Google stays, and nothing deletes old copies while it is off. It reads its database password and Google's three records
+from OpenBao by its SPIFFE identity; no secret is in compose, in its environment, or sent at a start. It is confined to Caddy (for
 OpenBao), Postgres, and Google through `intake-sheet-relay`. The page and the backend are on none of its four networks:
 
 | network | bridge | internal | subnet | members |

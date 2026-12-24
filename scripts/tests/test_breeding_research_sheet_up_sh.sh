@@ -197,6 +197,7 @@ else bad "a join that fails" "$OUT | $ERR | $LOG"; fi
 for caddy in "-" 10.213.3.60 none; do
   fresh; echo "$caddy" > "$T/caddy_ip"; [ "$caddy" != none ] || rm "$T/caddy_ip"
   shown="$caddy"; [ "$caddy" != none ] || shown="-"
+  sed -i.bak "s/- INTAKE_SHEET=on/- INTAKE_SHEET=off/" "$T/app/compose.yml"
   if run_br -- sheet-up && [ "$(ups)" = "$UP" ] && [ "$(wc -l <<< "$ERR" | tr -d ' ')" = 1 ] && has "$ERR" "[WARN] sheet-up: caddy-internal-d03" \
       && has "$ERR" "(there: $shown)"; then ok "Caddy at '$caddy' on dsf-sheet-vault, the job off: one warning line, started"
   else bad "Caddy at '$caddy', the job off" "$OUT | $ERR | $LOG"; fi
@@ -205,8 +206,8 @@ for caddy in "-" 10.213.3.60 none; do
     ok "Caddy at '$caddy' on dsf-sheet-vault, the job on: refused"
   else bad "Caddy at '$caddy', the job on" "$OUT | $ERR | $LOG"; fi
 done
-fresh; sed -i.bak "s/- INTAKE_SHEET=off/- INTAKE_SHEET=on/" "$T/app/compose.yml"
-if run_br -- sheet-up && [ -z "$ERR" ] && [ "$(ups)" = "$UP" ]; then ok "the job on and Caddy at .58: started, no warning"
+fresh  # the real compose.yml has it on
+if grep -q -- "- INTAKE_SHEET=on" "$T/app/compose.yml" && run_br -- sheet-up && [ -z "$ERR" ] && [ "$(ups)" = "$UP" ]; then ok "the job on and Caddy at .58: started, no warning"
 else bad "the job on and Caddy there" "$OUT | $ERR | $LOG"; fi
 
 # ---- jobs
