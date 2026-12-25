@@ -475,10 +475,10 @@ services:
   # No depends_on: starting it must never recreate postgres.
   intake-sheet:
     # Pin: of its own, as intake-page's; d05 gives the identity only for an image id it lists.
-    # breeding-research main d70cd172 (Decisions into inbox, database matches, PRs #88 and #91; CI run 42336;
-    # personal #2467). Before it: 479ef391@sha256:ebbf3028..., which must stay off: migration 0024 took its
-    # database right away (intake_mark_handled).
-    image: gitea.asyla.org/personal/breeding-research:d70cd1720d6e9a87812d4dd5652e0ee061ccc3a9@sha256:410c76f2b8447963d0bf5b9409bbb3fcc7b25b28b5483209314ed9c8045c4c43
+    # breeding-research main 0878d44a (the Sheets' warnings and grey rule on whole columns, PR #93; CI run 42506;
+    # personal #2467). Before it, and the way back: d70cd172@sha256:410c76f2.... Older ones must stay off:
+    # migration 0024 took their database right away (intake_mark_handled).
+    image: gitea.asyla.org/personal/breeding-research:0878d44a5c5e19d7f9c43eb8341d1afa6d0dc77f@sha256:fb59006cd6c21baaca47ce21b919a3440e406b51321b83d3731f5056e227cfb0
     container_name: breeding-research-intake_sheet
     command: ["python", "scripts/job_runner.py", "intake_sheet"]
     restart: unless-stopped
