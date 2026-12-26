@@ -173,6 +173,7 @@ case "$url" in
   https://living-ops.asyla.org/) printf '%s' "${STUB_ANS_ROOT-302 /oauth2/start}" ;;
   https://living-ops.asyla.org/data.json) printf '%s' "${STUB_ANS_DATA-401 }" ;;
   https://living-ops.asyla.org/harness.json) printf '%s' "${STUB_ANS_HARNESS-401 }" ;;
+  https://living-ops.asyla.org/history.json) printf '%s' "${STUB_ANS_HISTORY-401 }" ;;
   https://living-ops.asyla.org/oauth2/start) printf '%s' "${STUB_ANS_START-302 $STUB_SIGNIN}" ;;
   *) echo "UNEXPECTED curl $url" >> "$STUB_LOG"; exit 99 ;;
 esac
@@ -198,7 +199,7 @@ cp "$T/logs-miss" "$T/logs-recovered"
 echo "2026-12-07 14:01:02,000 INFO JWT-SVID for Grafana fetched again" >> "$T/logs-recovered"
 cp "$T/logs-recovered" "$T/logs-missed-again"
 echo "2026-12-07 14:05:02,000 WARNING no JWT-SVID for Grafana: SVID fetch: TimeoutError" >> "$T/logs-missed-again"
-# theOrg oauth2-proxy/launcher.py at c6e73e2 (unchanged since 97cc077): its format and its line once it has the secrets.
+# theOrg oauth2-proxy/launcher.py at aaf40a5d (unchanged since 97cc077): its format and its line once it has the secrets.
 printf '%s\n' "2026-12-07 14:00:06,000 living-ops-oauth2-proxy launcher: secrets read from OpenBao as role spiffe-living-ops-oauth2-proxy; starting oauth2-proxy with its config on stdin" > "$T/proxy-good"
 printf '%s\n' "2026-12-07 14:00:06,000 living-ops-oauth2-proxy launcher: no secrets yet, trying again (every 60 s at most): OpenBao auth/spiffe/login (role spiffe-living-ops-oauth2-proxy): HTTP 403" > "$T/proxy-none"
 
@@ -268,9 +269,17 @@ else bad "the collector's ticket settings" "$COLL_BLOCK"; fi
 # The collector's live Staff harness settings (theOrg #2171, asyla #2238) and the memory they need.
 if grep -qxF '      LIVING_OPS_HARNESS: live' <<< "$COLL_BLOCK" \
     && grep -qxF '      GRAFANA_LOKI_UID: loki-reporting' <<< "$COLL_BLOCK" \
-    && grep -qxF '    mem_limit: 192m' <<< "$COLL_BLOCK"; then
-  ok "the collector reads Staff's harness lines from Grafana's loki-reporting, with 192m"
+    && grep -qxF '    mem_limit: 256m' <<< "$COLL_BLOCK"; then
+  ok "the collector reads Staff's harness lines from Grafana's loki-reporting, with 256m"
 else bad "the collector's harness settings" "$COLL_BLOCK"; fi
+
+# The collector's health check is theOrg's own (theOrg #1949); recorded history stays off (theOrg #2521).
+if grep -qxF '      test: ["CMD", "python3", "collector/health.py", "/data"]' <<< "$COLL_BLOCK"; then
+  ok "the collector's health check is theOrg's collector/health.py"
+else bad "the collector's health check" "$COLL_BLOCK"; fi
+if ! grep -qE '^ +LIVING_OPS_HISTORY:' "$APP_DIR/compose.yml"; then
+  ok "recorded history is off: compose.yml does not set LIVING_OPS_HISTORY"
+else bad "recorded history is off" "$COLL_BLOCK"; fi
 
 # ---- up
 if run_lo up STUB_NO_SOCKET=1; then bad "up without the socket volume is refused"
@@ -458,8 +467,9 @@ if run_lo verify && has "$OUT" "$VERIFY_OK" && has "$OUT" "$VERIFY_PROXY_OK" && 
     && has "$OUT" "[INFO] https://living-ops.asyla.org/ without a session: 302 to /oauth2/start" \
     && has "$OUT" "[INFO] https://living-ops.asyla.org/data.json without a session: 401" \
     && has "$OUT" "[INFO] https://living-ops.asyla.org/harness.json without a session: 401" \
+    && has "$OUT" "[INFO] https://living-ops.asyla.org/history.json without a session: 401" \
     && has "$OUT" "[INFO] https://living-ops.asyla.org/oauth2/start: 302 to https://id.asyla.org/realms/theorg/protocol/openid-connect/auth" \
-    && [ "$(count "$LOG" "curl connect-to=living-ops.asyla.org:443:10.0.0.65:3042 fmt=%{http_code} %header{location} url=https://living-ops.asyla.org/")" = 4 ] \
+    && [ "$(count "$LOG" "curl connect-to=living-ops.asyla.org:443:10.0.0.65:3042 fmt=%{http_code} %header{location} url=https://living-ops.asyla.org/")" = 5 ] \
     && ! has "$OUT" "$STATEMARK" && ! has "$OUT" "[WARN]" && ! has "$OUT" "[ERROR]"; then
   ok "verify passes: collector, oauth2-proxy, web on 10.0.0.65:3042 only, the gate shut against the leaf's root; the Location never printed"
 else bad "verify passes" "$OUT // $LOG"; fi
@@ -518,11 +528,12 @@ vfail "" "/ served without a session" "/ without a session answered status '200'
 vfail "" "/ redirected elsewhere" "want 302 to /oauth2/start" STUB_ANS_ROOT="302 https://elsewhere.example/"
 vfail "" "/data.json served without a session" "/data.json without a session answered status '200' (want 401)" STUB_ANS_DATA="200 "
 vfail "" "/harness.json served without a session" "/harness.json without a session answered status '200' (want 401)" STUB_ANS_HARNESS="200 "
+vfail "" "/history.json served without a session" "/history.json without a session answered status '200' (want 401)" STUB_ANS_HISTORY="200 "
 vfail "" "/oauth2/start to another issuer" "/oauth2/start answered status '302', not 302 to https://id.asyla.org/realms/theorg/protocol/openid-connect/auth" \
   STUB_ANS_START="302 https://id.example.org/realms/theorg/protocol/openid-connect/auth?state=$STATEMARK"
 vfail "" "/oauth2/start failing (no config)" "/oauth2/start answered status '500'" STUB_ANS_START="500 "
 if run_lo verify STUB_ANS_DATA="200 "; then bad "one open path fails verify"
-elif [ "$(count "$OUT" "[INFO] https://living-ops.asyla.org/")" = 3 ] && has "$OUT" "$VERIFY_OK" && has "$OUT" "$VERIFY_PROXY_OK"; then
+elif [ "$(count "$OUT" "[INFO] https://living-ops.asyla.org/")" = 4 ] && has "$OUT" "$VERIFY_OK" && has "$OUT" "$VERIFY_PROXY_OK"; then
   ok "each gate check runs and reports on its own"
 else bad "each gate check runs and reports on its own" "$OUT"; fi
 

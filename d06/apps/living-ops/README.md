@@ -5,14 +5,15 @@ from Vikunja, by its SPIFFE identity and writes `data.json` every 60 s, the one-
 of the hub's files it reads its structure from, `oauth2-proxy`, which reads its two secrets from
 OpenBao by its own SPIFFE identity and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
-`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `c6e73e2`
-(`c6e73e24bed48cec7e7d67404e961f7a008d8edf`, living-ops PR #20's merge, the live Staff harness feed),
+`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `aaf40a5d`
+(`aaf40a5d21084b5fb9b4670737c9b2b1b6791ace`, living-ops PR #28's merge: recorded history, off here),
 for asyla #1948, #2192, #2209 and #2238 (theOrg's hand-offs, theOrg #1947, #1635, #1638 and #2171).
-From `f4a3654` (the Staff harness debugger, deployed 2026-12-13 15:59Z), the pin before it, that
-commit adds the collector's read of Staff's turns (below, Live Staff harness) and the page that plays
-them. `docker-compose.yml` gains the collector's two harness settings and 192m of memory instead of
-128m, nginx serves `/harness.json` behind the session, and `scripts/smoke.sh` checks that (all
-carried here). `scripts/deploy.sh` and `oauth2-proxy/` are unchanged. theOrg's own `deploy.sh`
+From `c0628f5` (tag `20261222212356`), the pin before it, that commit changes the page, gives the
+collector its own health check (`collector/health.py`, theOrg #1949) and 256m of memory instead of
+192m, has nginx serve `/history.json` behind the session, and has `scripts/smoke.sh` check that (all
+carried here). `scripts/deploy.sh` is unchanged, and of `oauth2-proxy/` only the pins of its Python
+packages changed. Recorded history (`LIVING_OPS_HISTORY`, theOrg #2521) is not set in `compose.yml`, so it
+is off: the collector writes no `history.json` and the page says that it is not there. theOrg's own `deploy.sh`
 does not run here.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
@@ -47,7 +48,7 @@ and `leaf-status` in `switch_env` (`scripts/app_switch.sh`).
 
 - Compose project `living-ops`, theOrg's fixed container names `living-ops-collector-1`,
   `living-ops-oauth2-proxy-1` and `living-ops-nginx-1`, network `living-ops-net`. Volumes, by
-  theOrg's fixed names: `living-ops-data` (data.json and harness.json), `living-ops-hub` (the hub's files),
+  theOrg's fixed names: `living-ops-data` (data.json, harness.json and health.json), `living-ops-hub` (the hub's files),
   `living-ops-tls-certs` (the TLS leaf; external, never made here) and
   `workload-identity-agent-socket` (external: the workload-identity-agent app owns it). `up`
   refuses, touching nothing, without either external volume.
@@ -208,7 +209,8 @@ copy (about a second, the volume is emptied first) can miss files; the next one 
 ## No backup
 
 Nothing here is stateful (DEPLOY.md): `data.json` is rewritten every 60 s and `harness.json` every
-15 s (after a start, from Loki's last 24 hours), the hub's files are
+15 s (after a start, from Loki's last 24 hours), `health.json` holds only the time of each source's last
+good read, the hub's files are
 copied anew at every `up` and `hub-refresh`, the leaf is the deployer's, and sessions live in people's cookies. There
 is no `backup` or `restore` switch, so d06's nightly backup skips the app, and `restore = false`.
 
@@ -216,7 +218,8 @@ is no `backup` or `restore` switch, so d06's nightly backup skips the app, and `
 
 Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
 
-- The collector: running and healthy on the image id compose.yml names; `data.json` written since
+- The collector: running and healthy (theOrg's `collector/health.py`: `data.json` under 3 minutes old,
+  and the last good read of Prometheus, tickets and the harness feed each under 10 minutes old) on the image id compose.yml names; `data.json` written since
   this start, with `sources.prometheus` real and no `HTTP 401`, `HTTP 403` or `svid unavailable` in
   `live.errors`; and its log since this start not ending in a missed SVID. Then it prints
   `[INFO] collector reads Prometheus through Grafana by its SPIFFE identity ...`.
@@ -225,16 +228,16 @@ Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
   (counted, never printed). Then it prints `[INFO] oauth2-proxy read its secrets from OpenBao by its
   SPIFFE identity ...`.
 - The web: present (absent is a failure), healthy, and publishing `443/tcp -> 10.0.0.65:3042` only.
-  Then the sign-in gate, as theOrg's `scripts/smoke.sh` checks it: four anonymous requests with
+  Then the sign-in gate, as theOrg's `scripts/smoke.sh` checks it: five anonymous requests with
   d06's own `curl` to `https://living-ops.asyla.org` through `--connect-to` to `10.0.0.65:3042` (no
   DNS, no d03 route), trusting only the leaf's `root_ca.crt` read from the web's mount: `/` answers
-  302 to `/oauth2/start`, `/data.json` and `/harness.json` 401, and `/oauth2/start` 302 to Keycloak's authorization
+  302 to `/oauth2/start`, `/data.json`, `/harness.json` and `/history.json` 401, and `/oauth2/start` 302 to Keycloak's authorization
   endpoint (its Location, which carries state and a PKCE challenge, is compared, never printed).
 
 `living_ops_holder.py only` waits for both OK lines and exit 0 before d05 drops older image ids.
 
 Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from theOrg's
-`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654 and c6e73e2):
+`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2 and aaf40a5d):
 
 - `svid unavailable` and `HTTP <code>` are never in `docker logs`, as DEPLOY.md said; they are in
   `data.json` `live.errors` (e.g. `prometheus up: HTTP 403`). The log says `no JWT-SVID for
@@ -242,11 +245,16 @@ Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from 
   followed by a recovery only warns; a last SVID line that is a miss fails.
 - `sources.prometheus` is `real` when any one query succeeded, so verify also fails on a 401 or 403
   among the errors.
-- A `tickets: ...` line in `live.errors` is shown, never a failure: theOrg's ticket reader says
-  `status 403`, never `HTTP 403`, so tickets cannot fail a deploy. So verify does not prove tickets:
+- A `tickets: ...` line in `live.errors` is shown, not itself a failure: theOrg's ticket reader says
+  `status 403`, never `HTTP 403`. So a pass does not prove tickets:
   read `sources.tickets` too (below, Tickets).
-- The harness feed is not in `data.json`, so verify does not prove that the collector may read Loki:
+- The harness feed is not in `data.json`, so a pass does not prove that the collector may read Loki:
   run the check below (Live Staff harness).
+- **A source that stays unreadable** (Prometheus, tickets or the harness, 10 minutes) makes the collector
+  unhealthy, whatever the reason. theOrg's alert `ContainerUnhealthy` then fires after 5 minutes, and `verify`, so
+  a deploy, fails until the source is read again: the times in `/data/health.json` outlive a restart. The containers run
+  and the page is served all the same. `docker inspect living-ops-collector-1` says which source and since
+  when; `docker logs living-ops-collector-1` says why (DEPLOY.md, Health check).
 - `living-ops-data` survives a recreate, so an old `data.json` proves nothing: its `generated_at`
   must be at or after the container's start (compared at whole seconds).
 
@@ -274,7 +282,8 @@ here. Afterwards tickets are unavailable and nothing else changes.
 
 ## Live Staff harness (asyla #2238, theOrg #2171)
 
-The page's STAFF HARNESS view plays real Staff turns, marked LIVE. Every 15 s the collector reads the
+The page's STAFF HARNESS view plays real Staff turns, marked LIVE. With no turn in the last 24 hours it
+says so and plays nothing; its invented examples play only when someone chooses them there. Every 15 s the collector reads the
 lines that start with `hx1 ` of the `staff-*` containers from Loki, through Grafana's datasource
 `loki-reporting` with the JWT-SVID it already has, and writes the last turns (20 at most, under 24
 hours old) to `harness.json`, which nginx serves behind the same session as `data.json`. Its settings
@@ -296,12 +305,13 @@ are `LIVING_OPS_HARNESS` and `GRAFANA_LOKI_UID` in `compose.yml`, and no credent
 
   `error` must be `None` and `read_at` seconds old. `status 403` means that Grafana refused the
   collector for the datasource. `docker logs living-ops-collector-1` has a `harness feed:` line for
-  each change. A failed read never touches `data.json`, and `verify` still passes. Then ask
+  each change. A failed read never touches `data.json`; one that lasts 10 minutes makes the collector
+  unhealthy (above, Verify). Then ask
   staff-qa-1 something: its turn shows within about a minute.
 - **The way off:** set `LIVING_OPS_HARNESS: "off"` (quoted) in `compose.yml` (and in the check of it
   in `scripts/tests/test_living_ops_sh.sh`), merge, install master on d06 (`build_host.py d06 build
   --only bootstrap --apply`), then `living_ops_holder.py deploy`. As with tickets, the install must
-  come first. The collector removes `harness.json` and the page shows its examples again.
+  come first. The collector removes `harness.json`, and the page says that live turns are not switched on and plays nothing.
 
 ## The route (asyla #1637)
 
@@ -329,7 +339,9 @@ three pins together (theOrg #2404). It never merges.
 
 ## Not yet true
 
-- `c6e73e2` was deployed on d06 on 2026-12-14 03:30Z (asyla #2238), and its harness feed read two real `qa`
+- This file describes the images that `compose.yml` pins. d06 runs them only after the steps above; what it
+  runs is in `docker inspect -f '{{.Config.Image}}' living-ops-collector-1` there.
+- The harness feed came with `c6e73e2`, deployed on d06 on 2026-12-14 03:30Z (asyla #2238), and read two real `qa`
   turns from Loki. Both were recorded before the deploy: a new turn appearing while the page is open has
   not been watched.
 - A non-member's 403 is not measured live: the operator has no Keycloak account outside
