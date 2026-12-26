@@ -956,8 +956,8 @@ def tool_cases() -> list[bool]:
 
     calls, files = unpack()
     subs = [c[0][3:] for c in calls]
-    out.append(check("tool: TOOL_REV is 4c3a29b, the commit asyla reviewed",
-                     dr.TOOL_REV == "4c3a29bf72bac0dd1cc0ed7458b44046ec56a176"))
+    out.append(check("tool: TOOL_REV is 8d29917, the commit asyla reviewed",
+                     dr.TOOL_REV == "8d2991782cc17c69c2035a9d3c7ba7fe21365561"))
     out.append(check("tool: unchanged between TOOL_REV and R: the files are git show TOOL_REV:..., never R",
                      sorted(files) == ["openbao.py", "vault_identity.py"]
                      and all(v.startswith(f"# {dr.TOOL_REV}:scripts/") for v in files.values())

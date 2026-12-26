@@ -198,8 +198,12 @@ TOOL_FILES = ("vault_identity.py", "openbao.py")
 # to scripts/vault_identity.py and scripts/openbao.py (f757911: both read 2026-11-03, the same at
 # 7947763; 001a2ac: read 2026-11-23, f857d40 and 2797bd4 only add openbao.revoke_self, which the
 # minting path does not call; 4c3a29b: read 2026-12-21, 0cc63d1 only rewords openbao.py's docstring
-# on OPENBAO_ADDR's default, now the d04-d06 cluster behind vault.asyla.org, theOrg #947).
-TOOL_REV = "4c3a29bf72bac0dd1cc0ed7458b44046ec56a176"
+# on OPENBAO_ADDR's default, now the d04-d06 cluster behind vault.asyla.org, theOrg #947; 8d29917:
+# read 2026-12-25 at observability#359's head b2a39195, the same vault_identity.py blob 9f2e3f7 at
+# the merge: every failure after a mint revokes the run's tokens with auth/token/revoke-self, a kv=
+# in the KV v2 API form mount/data/... is refused, role-mode wording; openbao.py unchanged; asyla
+# #1182).
+TOOL_REV = "8d2991782cc17c69c2035a9d3c7ba7fe21365561"
 CALLER_TOKENS = ("OPENBAO_TOKEN", "VAULT_TOKEN", "BAO_ROOT_TOKEN")
 TAG_LINE = re.compile(r'^OBSERVABILITY_TAG="\$\{OBSERVABILITY_TAG_OVERRIDE:-([0-9a-f]{7,40}|deploy-[0-9a-f]{40}|latest)\}"', re.M)
 REGISTRY_LINE = re.compile(r'^REGISTRY="([a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?)"$', re.M)
