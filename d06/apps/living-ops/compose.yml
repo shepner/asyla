@@ -1,6 +1,6 @@
 # asyla's copy of theOrg living-ops docker-compose.yml at aaf40a5d21084b5fb9b4670737c9b2b1b6791ace
 # (PR #28's merge: the collector's health check collector/health.py, its 256m, and recorded history,
-# off here; theOrg #1949, #2521; before it asyla #2238, #2209, #2192, theOrg #2171, #1638; theOrg
+# on here; theOrg #1949, #2521; before it asyla #2238, #2209, #2192, theOrg #2171, #1638; theOrg
 # living-ops DEPLOY.md at that commit), for d06. asyla's changes:
 #   - no `build:`: d06 runs the published images only;
 #   - the images are pinned here, not by REGISTRY, TAG, LIVING_OPS_COLLECTOR_IMAGE and
@@ -22,8 +22,9 @@
 #     LIVING_OPS_OIDC_ISSUER, LIVING_OPS_LISTEN, LIVING_OPS_PORT, HUB_DOCS_SEED_IMAGE dropped), so
 #     nothing in d06's environment moves them;
 #   - LIVING_OPS_HARNESS is `live` (theOrg's default is off; asyla #2238);
-#   - LIVING_OPS_HISTORY and GRAFANA_TRENDS_UID are left out: recorded history is off, which is what
-#     the collector does without them (collector/history_source.py, reader_from_env);
+#   - LIVING_OPS_HISTORY is `live` (theOrg's default is off; theOrg #2521). GRAFANA_TRENDS_UID is left
+#     out: the collector's own default, prom-trends (collector/history_source.py, TRENDS_UID), is the uid
+#     of reporting's trends datasource;
 #   - the web publishes 443 on d06's LAN address 10.0.0.65, port 3042, and nowhere else: DEPLOY.md's d06 values, behind oauth2-proxy's sign-in (operator: "SSO only").
 # Everything else is theOrg's: the container names, the fixed volume names, the external
 # living-ops-tls-certs and workload-identity-agent-socket, each service's hardening, healthcheck
@@ -31,7 +32,7 @@
 # service_completed_successfully; the web for the collector's start and oauth2-proxy's health).
 #
 # Living Ops: the collector writes data.json every 60 s, and harness.json (Staff's last turns) every
-# 15 s, into living-ops-data; the TLS edge serves the page and those files. Production, on d06
+# 15 s and history.json (the last 15 days) about every 5 minutes, into living-ops-data; the TLS edge serves the page and those files. Production, on d06
 # (theOrg decisions living-ops-on-d06 and living-ops-production-on-d06, operator 2026-12-07),
 # deployed by asyla at a commit theOrg names.
 # No credential is stored: the collector reads Prometheus through Grafana with the JWT-SVID d06's
@@ -94,6 +95,11 @@ services:
       # (quoted), then deploy (README.md, Live Staff harness).
       LIVING_OPS_HARNESS: live
       GRAFANA_LOKI_UID: loki-reporting
+      # Recorded history (theOrg #2521): the last 15 days, read about every 5 minutes into history.json
+      # from both Prometheus servers through the same proxy (the hosts from its datasource prom-trends)
+      # and the tickets' opened and closed times from Vikunja. The way off: LIVING_OPS_HISTORY: "off"
+      # (quoted), then deploy (README.md, Recorded history).
+      LIVING_OPS_HISTORY: live
       # theOrg's open tickets (theOrg #1638): Vikunja project 212 (Hubs/theOrg), read every 120 s with the
       # token of svc-living-ops-reader, which the collector reads from OpenBao itself. The way off:
       # VIKUNJA_URL: "", then deploy; tickets are unavailable, and nothing else changes.
