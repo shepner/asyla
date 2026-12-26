@@ -1,7 +1,7 @@
-# asyla's copy of theOrg living-ops docker-compose.yml at c6e73e24bed48cec7e7d67404e961f7a008d8edf
-# (PR #20's merge: the live Staff harness feed, PR #19, which added the collector's two harness
-# settings and its 192m; asyla #2238, #2209, #2192, theOrg #2171, #1638; theOrg living-ops DEPLOY.md
-# at that commit), for d06. asyla's changes:
+# asyla's copy of theOrg living-ops docker-compose.yml at aaf40a5d21084b5fb9b4670737c9b2b1b6791ace
+# (PR #28's merge: the collector's health check collector/health.py, its 256m, and recorded history,
+# off here; theOrg #1949, #2521; before it asyla #2238, #2209, #2192, theOrg #2171, #1638; theOrg
+# living-ops DEPLOY.md at that commit), for d06. asyla's changes:
 #   - no `build:`: d06 runs the published images only;
 #   - the images are pinned here, not by REGISTRY, TAG, LIVING_OPS_COLLECTOR_IMAGE and
 #     LIVING_OPS_OAUTH2_PROXY_IMAGE: the collector, oauth2-proxy and the web by theOrg's date-time tag
@@ -22,6 +22,8 @@
 #     LIVING_OPS_OIDC_ISSUER, LIVING_OPS_LISTEN, LIVING_OPS_PORT, HUB_DOCS_SEED_IMAGE dropped), so
 #     nothing in d06's environment moves them;
 #   - LIVING_OPS_HARNESS is `live` (theOrg's default is off; asyla #2238);
+#   - LIVING_OPS_HISTORY and GRAFANA_TRENDS_UID are left out: recorded history is off, which is what
+#     the collector does without them (collector/history_source.py, reader_from_env);
 #   - the web publishes 443 on d06's LAN address 10.0.0.65, port 3042, and nowhere else: DEPLOY.md's d06 values, behind oauth2-proxy's sign-in (operator: "SSO only").
 # Everything else is theOrg's: the container names, the fixed volume names, the external
 # living-ops-tls-certs and workload-identity-agent-socket, each service's hardening, healthcheck
@@ -73,7 +75,7 @@ services:
   collector:
     # d05 lists this image's id for the collector's SPIFFE ID (living_ops_holder.py). A new pin:
     # README.md, A new theOrg build.
-    image: gitea.asyla.org/theorg/living-ops-collector:20261222212356@sha256:23a8d90c3c6e1d37ea9808af6ac4a4e5b6dddf1a02c8fda62a9085b7cb78dbc3
+    image: gitea.asyla.org/theorg/living-ops-collector:20261226132558@sha256:8bb17379fd3331860971437bc10afce2a38e6436d8ef82e6436adff6fba116e1
     container_name: living-ops-collector-1
     # An init as PID 1 (tini) forwards SIGTERM to the collector, which stops between cycles
     # (collect.py's handler) instead of being killed after the stop timeout.
@@ -117,11 +119,14 @@ services:
     cap_drop: [ALL]
     cpus: 0.25
     # The live harness feed adds up to 44 MB (theOrg measured it with a full store and a 3 MB feed,
-    # 2026-12-13).
-    mem_limit: 192m
+    # 2026-12-13). With it on and history off the collector here peaked at 140 MiB in 7 days (theOrg,
+    # 2026-12-25); 256m is theOrg's limit, with room for recorded history.
+    mem_limit: 256m
     pids_limit: 64
+    # theOrg's command, only in images from aaf40a5d on (an older image has no such file and stays
+    # unhealthy): data.json, and the last good read of each source that is on (README.md, Verify).
     healthcheck:
-      test: ["CMD", "python3", "-c", "import os,sys,time; sys.exit(0 if time.time()-os.stat('/data/data.json').st_mtime < 180 else 1)"]
+      test: ["CMD", "python3", "collector/health.py", "/data"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -142,7 +147,7 @@ services:
   oauth2-proxy:
     # d05 lists this image's id for oauth2-proxy's SPIFFE ID (living_ops_holder.py). A new pin:
     # README.md, A new theOrg build.
-    image: gitea.asyla.org/theorg/living-ops-oauth2-proxy:20261222212356@sha256:96fd0c352085548edcf8a3a6a7cc72f8fc1f973f394e061c0319743702513060
+    image: gitea.asyla.org/theorg/living-ops-oauth2-proxy:20261226132558@sha256:3c7f7960768e3b24073da166fb6939ee13c6647538183e9dd99e9e6b81396982
     container_name: living-ops-oauth2-proxy-1
     init: true
     environment:
@@ -173,7 +178,7 @@ services:
   web:
     # living-ops.sh up refuses, touching no
     # container, until the TLS leaf is in living-ops-tls-certs (theOrg #1634): no self-signed fallback.
-    image: gitea.asyla.org/theorg/living-ops-nginx-tls:20261222212356@sha256:e7af80d8b317f5cfc7d614ed22edf9a5184654ce84e3511eada06ac539b5c72d
+    image: gitea.asyla.org/theorg/living-ops-nginx-tls:20261226132558@sha256:d3573b36c0adbe31fc017f78bd7879e13efa0442283f362a1448ed9943a72f21
     container_name: living-ops-nginx-1
     volumes:
       # The TLS leaf for living-ops.asyla.org (cert.pem with its chain, key.pem, root_ca.crt), which
