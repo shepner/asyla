@@ -6,7 +6,7 @@ workstation over root SSH (asyla decision `hypervisor-scripts`).
 | Node | Role | Address | Notes |
 | --- | --- | --- | --- |
 | vmh01 | production, cluster vmc01 | 10.0.0.35 | ZFS root, proxmox-boot-tool (GRUB), serial ttyS1 (the port IPMI SOL carries; tested 2026-12-26) |
-| vmh02 | production, cluster vmc01 | 10.0.0.36 | ZFS root, proxmox-boot-tool (GRUB), serial ttyS0 |
+| vmh02 | production, cluster vmc01 | 10.0.0.36 | ZFS root, proxmox-boot-tool (GRUB), serial ttyS1 (the port IPMI SOL carries; tested 2026-12-26) |
 | vmh03 | production, cluster vmc01 (since 2026-10-23); testbed and canary | 10.0.0.37 | LVM root, plain GRUB (UEFI), USB NIC, no serial (`vmh03/`) |
 
 vmh03 runs every new version first. A production `patch` installs a package only at a version vmh03

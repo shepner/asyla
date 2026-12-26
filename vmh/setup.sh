@@ -69,7 +69,7 @@ die() { printf 'vmh setup: %s\n' "$*" >&2; exit 1; }
 node=$(hostname -s)
 case "$node" in
     vmh01) ROLE=production ADDRESS=10.0.0.35 SERIAL=ttyS1 NC_TO=$CANARY ;;
-    vmh02) ROLE=production ADDRESS=10.0.0.36 SERIAL=ttyS0 NC_TO=$CANARY ;;
+    vmh02) ROLE=production ADDRESS=10.0.0.36 SERIAL=ttyS1 NC_TO=$CANARY ;;
     vmh03) ROLE=canary     ADDRESS=10.0.0.37 SERIAL=     NC_TO= ;;   # USB NIC: a receiver, not a sender
     *) die "unknown node $node (vmh01, vmh02, vmh03)" ;;
 esac
