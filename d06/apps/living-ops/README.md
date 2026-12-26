@@ -6,14 +6,14 @@ of the hub's files it reads its structure from, `oauth2-proxy`, which reads its 
 OpenBao by its own SPIFFE identity and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
 `docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `aaf40a5d`
-(`aaf40a5d21084b5fb9b4670737c9b2b1b6791ace`, living-ops PR #28's merge: recorded history, off here),
+(`aaf40a5d21084b5fb9b4670737c9b2b1b6791ace`, living-ops PR #28's merge: recorded history),
 for asyla #1948, #2192, #2209 and #2238 (theOrg's hand-offs, theOrg #1947, #1635, #1638 and #2171).
 From `c0628f5` (tag `20261222212356`), the pin before it, that commit changes the page, gives the
 collector its own health check (`collector/health.py`, theOrg #1949) and 256m of memory instead of
 192m, has nginx serve `/history.json` behind the session, and has `scripts/smoke.sh` check that (all
 carried here). `scripts/deploy.sh` is unchanged, and of `oauth2-proxy/` only the pins of its Python
-packages changed. Recorded history (`LIVING_OPS_HISTORY`, theOrg #2521) is not set in `compose.yml`, so it
-is off: the collector writes no `history.json` and the page says that it is not there. theOrg's own `deploy.sh`
+packages changed. Recorded history (`LIVING_OPS_HISTORY`, theOrg #2521) is on, a
+change of its own after those images (below, Recorded history). theOrg's own `deploy.sh`
 does not run here.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
@@ -48,7 +48,7 @@ and `leaf-status` in `switch_env` (`scripts/app_switch.sh`).
 
 - Compose project `living-ops`, theOrg's fixed container names `living-ops-collector-1`,
   `living-ops-oauth2-proxy-1` and `living-ops-nginx-1`, network `living-ops-net`. Volumes, by
-  theOrg's fixed names: `living-ops-data` (data.json, harness.json and health.json), `living-ops-hub` (the hub's files),
+  theOrg's fixed names: `living-ops-data` (data.json, harness.json, history.json and health.json), `living-ops-hub` (the hub's files),
   `living-ops-tls-certs` (the TLS leaf; external, never made here) and
   `workload-identity-agent-socket` (external: the workload-identity-agent app owns it). `up`
   refuses, touching nothing, without either external volume.
@@ -79,7 +79,7 @@ oauth2-proxy its config on stdin; asyla handles neither secret.
 Two holders, each tied to its image:
 
 - The collector calls Grafana's datasource proxy (`https://grafana.asyla.org`, datasources
-  `prom-reporting` and `loki-reporting`) with a JWT-SVID for `spiffe://theorg.asyla.org/d06/living-ops/collector`;
+  `prom-reporting`, `prom-trends` and `loki-reporting`) with a JWT-SVID for `spiffe://theorg.asyla.org/d06/living-ops/collector`;
   Grafana maps that ID to Viewer (theOrg #1946). With another one, for the audience `openbao`, it
   logs in to OpenBao (role `spiffe-living-ops-collector`) for its Vikunja reader token.
 - oauth2-proxy logs in to OpenBao with a JWT-SVID for
@@ -106,7 +106,7 @@ a step-by-step move.
 Before the first move: d05's holder table with `d06/living-ops/collector` and
 `d06/living-ops/oauth2-proxy` deployed (`build_host.py d05 build --only bootstrap --apply`, then
 `--only apps --app workload-identity --apply`), and master's scripts on d06 (`build_host.py d06 build
---only bootstrap --apply`).
+--only bootstrap --apply`; the whole command is in A new theOrg build, step 3).
 
 ## TLS leaf (theOrg #1634)
 
@@ -209,7 +209,8 @@ copy (about a second, the volume is emptied first) can miss files; the next one 
 ## No backup
 
 Nothing here is stateful (DEPLOY.md): `data.json` is rewritten every 60 s and `harness.json` every
-15 s (after a start, from Loki's last 24 hours), `health.json` holds only the time of each source's last
+15 s (after a start, from Loki's last 24 hours), `history.json` about every 5 minutes (after a start, read
+whole again from Prometheus and Vikunja), `health.json` holds only the time of each source's last
 good read, the hub's files are
 copied anew at every `up` and `hub-refresh`, the leaf is the deployer's, and sessions live in people's cookies. There
 is no `backup` or `restore` switch, so d06's nightly backup skips the app, and `restore = false`.
@@ -219,7 +220,7 @@ is no `backup` or `restore` switch, so d06's nightly backup skips the app, and `
 Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
 
 - The collector: running and healthy (theOrg's `collector/health.py`: `data.json` under 3 minutes old,
-  and the last good read of Prometheus, tickets and the harness feed each under 10 minutes old) on the image id compose.yml names; `data.json` written since
+  and the last good read of Prometheus, tickets and the harness feed each under 10 minutes old, of recorded history under 20) on the image id compose.yml names; `data.json` written since
   this start, with `sources.prometheus` real and no `HTTP 401`, `HTTP 403` or `svid unavailable` in
   `live.errors`; and its log since this start not ending in a missed SVID. Then it prints
   `[INFO] collector reads Prometheus through Grafana by its SPIFFE identity ...`.
@@ -250,7 +251,8 @@ Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from 
   read `sources.tickets` too (below, Tickets).
 - The harness feed is not in `data.json`, so a pass does not prove that the collector may read Loki:
   run the check below (Live Staff harness).
-- **A source that stays unreadable** (Prometheus, tickets or the harness, 10 minutes) makes the collector
+- **A source that stays unreadable** (Prometheus, tickets or the harness, 10 minutes; either Prometheus for
+  recorded history, 20) makes the collector
   unhealthy, whatever the reason. theOrg's alert `ContainerUnhealthy` then fires after 5 minutes, and `verify`, so
   a deploy, fails until the source is read again: the times in `/data/health.json` outlive a restart. The containers run
   and the page is served all the same. `docker inspect living-ops-collector-1` says which source and since
@@ -313,6 +315,55 @@ are `LIVING_OPS_HARNESS` and `GRAFANA_LOKI_UID` in `compose.yml`, and no credent
   --only bootstrap --apply`), then `living_ops_holder.py deploy`. As with tickets, the install must
   come first. The collector removes `harness.json`, and the page says that live turns are not switched on and plays nothing.
 
+## Recorded history (theOrg #2521)
+
+The page's past (the timeline, and the past of the Living org, the heartbeat radar, the fleet
+spectrogram and the physical topology) comes from `history.json`, which nginx serves behind the same
+session as `data.json`. The switch is `LIVING_OPS_HISTORY: live` in `compose.yml`; without it the page
+says what is not recorded. The Staff harness does not use it.
+
+- **What is read, and how often.** About every 5 minutes, in a thread of its own: container CPU and
+  network, `up` and the memory stores' counts from the operations Prometheus (datasource
+  `prom-reporting`), and CPU, memory, disk and network of d04, d05 and d06 from the trends Prometheus
+  (datasource `prom-trends`, the collector's default, so `GRAFANA_TRENDS_UID` is not set), 24 hours in
+  5-minute steps and 15 days in hours; and from Vikunja when each ticket of project 212, closed ones
+  included, was opened and closed. Every ticket is read once after each start, then only what changed.
+  No credential is new: the same JWT-SVID and the same reader token. Of a ticket only the two times are
+  written. ws02 has no host exporter, so it is not among the hosts.
+- **Check** a few minutes after a deploy, on d06 (it prints counts and error words, no data):
+
+  ```bash
+  docker exec living-ops-collector-1 python3 -c 'import json; d=json.load(open("/data/history.json")); print(d["generated_at"], d["errors"], {k: d[k] and len(d[k]) for k in ("containers","hosts","up","stores")}, "tickets", d["tickets"] and len(d["tickets"]["rows"]))'
+  ```
+
+  `generated_at` must be under 10 minutes old, the errors `[]`, `hosts` 3 and tickets a number. The first
+  read of every ticket can take some rounds: `tickets: read not finished after N s` then goes away by itself.
+  `verify` checks only that `/history.json` without a session is 401.
+- **When a part cannot be read** it is `null`, the page shows that part of the past as not recorded, and
+  the rest goes on. `hosts.*: status 403` means that Grafana refused the collector for `prom-trends`,
+  `status 404` that no datasource has that uid; `tickets: vikunja: no closed tickets, and no proof that is
+  true` that the reader is shown open tickets only. The error words are in theOrg living-ops
+  `docs/history-feed.md`. **A Prometheus that stays unreadable for 20 minutes also makes the collector
+  unhealthy** (above, Verify): `ContainerUnhealthy` fires and the next deploy's `verify` fails, although
+  the page is served. Repair it or switch history off. Missing ticket times do not do that.
+- **Memory.** `mem_limit` is 256m for this. After 24 hours, from any machine on the LAN, the peak in MiB:
+
+  ```bash
+  curl -sSG https://prometheus.asyla.org/api/v1/query --data-urlencode 'query=max by (host) (max_over_time(container_memory_working_set_bytes{name="living-ops-collector-1"}[1d])) / 2^20'
+  ```
+
+  And on d06, whether it was killed or restarted (`false 0` is good):
+
+  ```bash
+  docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' living-ops-collector-1
+  ```
+
+  Over 200 MiB, or any kill: switch it off and keep the 256m.
+- **The way off:** set `LIVING_OPS_HISTORY: "off"` (quoted) in `compose.yml` (and in the check of it in
+  `scripts/tests/test_living_ops_sh.sh`), merge, install master on d06 (A new theOrg build, step 3), then
+  `living_ops_holder.py deploy`. As with tickets, the install must come first. The collector removes
+  `history.json`; `data.json` and `harness.json` go on.
+
 ## The route (asyla #1637)
 
 People reach the page as `https://living-ops.asyla.org` through d03's Caddy: a route to
@@ -332,7 +383,13 @@ three pins together (theOrg #2404). It never merges.
    (a HEAD of the manifest with the pull token). The tests check the form. Nothing to do in Gitea:
    d04 keeps every build that master pins (`d04/apps/gitea/README.md`, How a pinned image is kept). A
    back-out image stays only while master pins it or it is under 7 days old.
-3. Merge, then install master on d06 (`build_host.py d06 build --only bootstrap --apply`).
+3. Merge, then install master on d06. `build_host.py` needs all four credentials in its environment:
+
+   ```bash
+   cd ~/local/asyla && python3 core/tools/credentials.py exec GITLAB_TOKEN GITEA_TOKEN ASYLA_HOSTS_DEPLOY_USER ASYLA_HOSTS_DEPLOY_TOKEN -- \
+       python3 projects/asyla-hosts/scripts/build_host.py d06 build --only bootstrap --apply
+   ```
+
 4. `living_ops_holder.py deploy` (above): it adds both new image ids on d05 first, deploys, and once
    verify passed runs `only`, which takes the old ids off d05's lists. A failed deploy leaves both
    ids listed for each holder, so either image runs.

@@ -273,13 +273,18 @@ if grep -qxF '      LIVING_OPS_HARNESS: live' <<< "$COLL_BLOCK" \
   ok "the collector reads Staff's harness lines from Grafana's loki-reporting, with 256m"
 else bad "the collector's harness settings" "$COLL_BLOCK"; fi
 
-# The collector's health check is theOrg's own (theOrg #1949); recorded history stays off (theOrg #2521).
+# The collector's health check is theOrg's own (theOrg #1949).
 if grep -qxF '      test: ["CMD", "python3", "collector/health.py", "/data"]' <<< "$COLL_BLOCK"; then
   ok "the collector's health check is theOrg's collector/health.py"
 else bad "the collector's health check" "$COLL_BLOCK"; fi
-if ! grep -qE '^ +LIVING_OPS_HISTORY:' "$APP_DIR/compose.yml"; then
-  ok "recorded history is off: compose.yml does not set LIVING_OPS_HISTORY"
-else bad "recorded history is off" "$COLL_BLOCK"; fi
+# Recorded history is on (theOrg #2521), set once and on the collector, with the 256m it needs and
+# theOrg's default for the trends datasource (prom-trends, so GRAFANA_TRENDS_UID is not set).
+if grep -qxF '      LIVING_OPS_HISTORY: live' <<< "$COLL_BLOCK" \
+    && [ "$(grep -cE '^ +LIVING_OPS_HISTORY:' "$APP_DIR/compose.yml")" = 1 ] \
+    && ! grep -qE '^ +GRAFANA_TRENDS_UID:' "$APP_DIR/compose.yml" \
+    && grep -qxF '    mem_limit: 256m' <<< "$COLL_BLOCK"; then
+  ok "recorded history is on: the collector has LIVING_OPS_HISTORY live, theOrg's trends uid, and 256m"
+else bad "recorded history is on" "$COLL_BLOCK"; fi
 
 # ---- up
 if run_lo up STUB_NO_SOCKET=1; then bad "up without the socket volume is refused"
