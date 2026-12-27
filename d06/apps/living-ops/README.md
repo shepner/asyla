@@ -5,15 +5,12 @@ from Vikunja, by its SPIFFE identity and writes `data.json` every 60 s, the one-
 of the hub's files it reads its structure from, `oauth2-proxy`, which reads its two secrets from
 OpenBao by its own SPIFFE identity and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
-`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `aaf40a5d`
-(`aaf40a5d21084b5fb9b4670737c9b2b1b6791ace`, living-ops PR #28's merge: recorded history),
+`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `cae6625b`
+(`cae6625b0a00320bf288a708cfc028b827ae3b70`, living-ops PR #29's merge: calls between Staff, ticketing and memory),
 for asyla #1948, #2192, #2209 and #2238 (theOrg's hand-offs, theOrg #1947, #1635, #1638 and #2171).
-From `c0628f5` (tag `20261222212356`), the pin before it, that commit changes the page, gives the
-collector its own health check (`collector/health.py`, theOrg #1949) and 256m of memory instead of
-192m, has nginx serve `/history.json` behind the session, and has `scripts/smoke.sh` check that (all
-carried here). `scripts/deploy.sh` is unchanged, and of `oauth2-proxy/` only the pins of its Python
-packages changed. Recorded history (`LIVING_OPS_HISTORY`, theOrg #2521) is on, a
-change of its own after those images (below, Recorded history). theOrg's own `deploy.sh`
+From `aaf40a5d` (tag `20261226132558`), the pin before it, that commit changes only the collector's Python
+and the page (below, Calls between Staff, ticketing and memory). Those four files, nginx's config and
+`oauth2-proxy/` are unchanged, so nothing but the pins moves here. theOrg's own `deploy.sh`
 does not run here.
 
 - `compose.yml`: theOrg's file with asyla's changes listed at its top: images only (no `build:`),
@@ -238,7 +235,7 @@ Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
 `living_ops_holder.py only` waits for both OK lines and exit 0 before d05 drops older image ids.
 
 Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from theOrg's
-`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2 and aaf40a5d):
+`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2, aaf40a5d and cae6625b):
 
 - `svid unavailable` and `HTTP <code>` are never in `docker logs`, as DEPLOY.md said; they are in
   `data.json` `live.errors` (e.g. `prometheus up: HTTP 403`). The log says `no JWT-SVID for
@@ -363,6 +360,40 @@ says what is not recorded. The Staff harness does not use it.
   `scripts/tests/test_living_ops_sh.sh`), merge, install master on d06 (A new theOrg build, step 3), then
   `living_ops_holder.py deploy`. As with tickets, the install must come first. The collector removes
   `history.json`; `data.json` and `harness.json` go on.
+
+## Calls between Staff, ticketing and memory (theOrg #2532, #2581)
+
+New with `cae6625b`. The Living org draws calls from the Staff roles to ticketing, and calls to the
+memory stores, as embers, and the playback bar visibly runs at NOW and can be paused there. The collector
+(`collector/activity.py`) reads counters that those services keep: the last 2 minutes every 60 s into
+`live.activity` of `data.json`, and, with recorded history on, 24 hours and 15 days into `activity` of
+`history.json` (about 18 KB more). There is no switch and no new credential: the queries go to
+`prom-reporting` through the same Grafana proxy with the same JWT-SVID. The contract is theOrg
+living-ops `docs/activity-feed.md`.
+
+- **When a counter cannot be read** the page says `could not be read` there, never 0, and the rest goes on.
+  The reason is in `live.errors` as `prometheus activity.<target>: ...`, or in `errors` of `history.json`.
+  It names only
+  the kind of error (a refusal reads `SourceError`), and `verify` does not look at it: a refusal of every
+  Prometheus query still fails `verify` through the others. So run the check below after a deploy. Nobody counts
+  `ms-procedural`'s calls: it is always in `unread`.
+- **Check** after a deploy, on d06 (it prints counts and error words):
+
+  ```bash
+  docker exec living-ops-collector-1 python3 -c 'import json; d=json.load(open("/data/data.json"))["live"]; a=d["activity"]; print(d["errors"], a and (a["read_at"], len(a["edges"]), "edges", a["unread"])); h=json.load(open("/data/history.json"))["activity"]; print(h and {k: v and len(v) for k, v in h.items()})'
+  ```
+
+- **The way back** is the three pins before it, all three together: revert this change's commit, merge, then
+  steps 3 and 4 of A new theOrg build (below). Tag `20261226132558`, and in `compose.yml`'s order:
+
+  ```text
+  living-ops-collector     sha256:8bb17379fd3331860971437bc10afce2a38e6436d8ef82e6436adff6fba116e1
+  living-ops-oauth2-proxy  sha256:3c7f7960768e3b24073da166fb6939ee13c6647538183e9dd99e9e6b81396982
+  living-ops-nginx-tls     sha256:d3573b36c0adbe31fc017f78bd7879e13efa0442283f362a1448ed9943a72f21
+  ```
+
+  Once master no longer pins them, the registry keeps them only until they are 7 days old (built
+  2026-12-26 13:25Z).
 
 ## The route (asyla #1637)
 
