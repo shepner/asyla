@@ -293,8 +293,8 @@ do_research_check() {
 VERIFY_SHEET_OK="[INFO] intake-sheet logged in to OpenBao by its SPIFFE identity and its database password is there"
 VERIFY_RESEARCH_OK="[INFO] dog-research logged in to OpenBao by its SPIFFE identity and its database password is there"
 
-# Inside the job's container (@IMPORT@ is the job's own import of its WORKLOAD), with the app's own client and the job's own settings: SVID, login, each record, revoke.
-# It prints fixed words and HTTP status codes only; an exception's own text is never printed. Not
+# Inside the job's container, with the app's own client and the job's own settings (@IMPORT@ stands for the
+# import of its WORKLOAD): SVID, login, each record, revoke. It prints fixed words and HTTP status codes only; an exception's own text is never printed. Not
 # fetch_secrets: that stops at the first empty record. The alarm ends a call that hangs; the revoke still runs.
 JOB_VERIFY_PROBE='import os, signal
 
