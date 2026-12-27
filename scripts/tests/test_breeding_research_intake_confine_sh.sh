@@ -377,15 +377,17 @@ pin_compose() {
   awk -v b="$1" -v p="$2" '/^  [a-z]/ { s = "" } /^  intake-backend:$/ { s = b } /^  intake-page:$/ { s = p }
     s != "" && /^    image: .*@sha256:[0-9a-f]+$/ { sub(/sha256:[0-9a-f]+$/, s) } { print }' "$APP_SRC/compose.yml" > "$T/app/compose.yml"
 }
-if [ "$(grep -c "@$ZERO\$" "$APP_SRC/compose.yml")" = 2 ]; then
+# dog-research's pin is test_breeding_research_research_up_sh.sh's to check.
+zeros() { awk '/^  [a-z]/ { s = $1 } s != "dog-research:"' "$1" | grep -c "@$ZERO\$"; }
+if [ "$(zeros "$APP_SRC/compose.yml")" = 2 ]; then
   ok "compose.yml: intake-backend and intake-page still hold the zero placeholder (fill in G1's digest before the merge)"
-elif ! grep -q "@$ZERO\$" "$APP_SRC/compose.yml"; then ok "compose.yml: no zero placeholder left"
+elif [ "$(zeros "$APP_SRC/compose.yml")" = 0 ]; then ok "compose.yml: no zero placeholder left"
 else bad "compose.yml: one of the two intake image lines still holds the zero placeholder"; fi
 pin_compose "$ID" "$PID"
 PREF="$(grep -o "gitea.asyla.org/personal/breeding-research:[0-9a-f]*@$PID" "$T/app/compose.yml")"
 BREF="$(grep -o "gitea.asyla.org/personal/breeding-research:[0-9a-f]*@$ID" "$T/app/compose.yml")"
 BTAGGED="${BREF%@*}"
-if [ "$(grep -c "@$ID\$" "$T/app/compose.yml")" = 1 ] && [ -n "$PREF" ] && [ -n "$BREF" ] && ! grep -q "@$ZERO\$" "$T/app/compose.yml"; then
+if [ "$(grep -c "@$ID\$" "$T/app/compose.yml")" = 1 ] && [ -n "$PREF" ] && [ -n "$BREF" ] && [ "$(zeros "$T/app/compose.yml")" = 0 ]; then
   ok "pin_compose fills in both pins"
 else bad "pin_compose" "$(grep -n 'image:' "$T/app/compose.yml")"; fi
 MOVE=(STUB_CADDY_IP=10.213.3.2)

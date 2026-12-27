@@ -213,9 +213,10 @@ else bad "the job on and Caddy there" "$OUT | $ERR | $LOG"; fi
 # ---- jobs
 fresh
 want="$(for n in akc_fastcat akc_littermates intake_purge ofa_reminder rasdata; do echo "$PFX exec -T job-$n python scripts/job_runner.py $n status"; done
-  echo "$PFX exec -T intake-sheet python scripts/job_runner.py intake_sheet status")"
+  echo "$PFX exec -T intake-sheet python scripts/job_runner.py intake_sheet status"
+  echo "$PFX exec -T dog-research python scripts/job_runner.py dog_research status")"
 if run_br -- jobs && [ "$(grep -F " exec " <<< "$LOG" | LC_ALL=C sort)" = "$(LC_ALL=C sort <<< "$want")" ]; then
-  ok "jobs asks each job-* container by its name, intake_sheet in service intake-sheet, and not the relay"
+  ok "jobs asks each job-* container by its name, intake_sheet and dog_research in the services intake-sheet and dog-research, and not the relay"
 else bad "jobs" "$OUT | $ERR | $LOG"; fi
 for action in run resume; do
   if run_br -- jobs "$action" intake_sheet && [ "$(grep -F " exec " <<< "$LOG")" = "$PFX exec -T intake-sheet python scripts/job_runner.py intake_sheet $action" ] \
