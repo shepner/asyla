@@ -13,6 +13,21 @@
   },
   "roles": {
     "spiffe": {
+      "spiffe-breeding-research-dog-research": {
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [
+          "openbao"
+        ],
+        "bound_subject": "spiffe://theorg.asyla.org/d03/breeding-research/dog-research",
+        "token_policies": [
+          "breeding-research-d03-dog-research"
+        ],
+        "token_ttl": "5m",
+        "token_max_ttl": "5m",
+        "token_explicit_max_ttl": "5m",
+        "token_type": "service"
+      },
       "spiffe-breeding-research-intake-backend": {
         "role_type": "jwt",
         "user_claim": "sub",
@@ -241,6 +256,14 @@
     }
   },
   "holders": [
+    {
+      "host": "d03",
+      "stack": "breeding-research",
+      "service": "dog-research",
+      "spiffe_id": "spiffe://theorg.asyla.org/d03/breeding-research/dog-research",
+      "role": "spiffe-breeding-research-dog-research",
+      "policy": "breeding-research-d03-dog-research"
+    },
     {
       "host": "d03",
       "stack": "breeding-research",

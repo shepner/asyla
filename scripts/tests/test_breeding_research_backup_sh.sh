@@ -65,12 +65,12 @@ case "$*" in
   esac ;;
   *"ps -q --status running postgres") if [ -e "$S/running" ]; then echo pg1; fi ;;
   *"ps -q --status running breeding-research") if [ -e "$S/app-running" ]; then echo app1; fi ;;
-  *"ps -q --status running job-"* | *"ps -q --status running intake-sheet"*) if [ -e "$S/$sql-running" ]; then echo "$sql-id"; fi ;;
+  *"ps -q --status running job-"* | *"ps -q --status running intake-sheet"* | *"ps -q --status running dog-research"*) if [ -e "$S/$sql-running" ]; then echo "$sql-id"; fi ;;
   *"config --services") [ ! -e "$S/fail-services" ] || exit 1
     echo postgres; echo breeding-research; cat "$S/jobs" 2>/dev/null; exit 0 ;;
   *" stop "*) if [ -e "$S/fail-stop-$sql" ]; then echo "stub: cannot stop $sql" >&2; exit 1; fi
-    case "$sql" in breeding-research) rm -f "$S/app-running" ;; job-* | intake-sheet) rm -f "$S/$sql-running" ;; *) exit 9 ;; esac ;;
-  *" start job-"* | *" start intake-sheet") touch "$S/$sql-running" ;;
+    case "$sql" in breeding-research) rm -f "$S/app-running" ;; job-* | intake-sheet | dog-research) rm -f "$S/$sql-running" ;; *) exit 9 ;; esac ;;
+  *" start job-"* | *" start intake-sheet" | *" start dog-research") touch "$S/$sql-running" ;;
   "inspect -f"*) echo "POSTGRES_PASSWORD=stub" ;;
   *"config --images") echo "postgres:stub" ;;
   "image inspect"*) ;;
@@ -301,6 +301,17 @@ with_sheet
 if FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "stop breeding-research,restore,start breeding-research," ] && [ ! -e "$S/intake-sheet-running" ]; then
   ok "dbrestore leaves a stopped intake-sheet stopped"
 else bad "dbrestore with intake-sheet stopped: ${STEPS:-}" "$OUT"; fi
+# So is the "Dog research" Sheet job's dog-research (asyla #2579).
+with_research() { fresh; printf 'intake-sheet\nintake-sheet-relay\ndog-research\n' > "$S/jobs"; touch "$S/intake-sheet-relay-running"; br backup; rows dsf dogs 9; }
+with_research; touch "$S/dog-research-running"
+if FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "stop breeding-research,stop dog-research,restore,start breeding-research,start dog-research," ] \
+    && restored && [ -e "$S/dog-research-running" ]; then
+  ok "dbrestore stops a running dog-research and starts it again, and leaves the relay alone"
+else bad "dbrestore with dog-research running: ${STEPS:-}" "$OUT"; fi
+with_research
+if FORCE=1 br dbrestore dsf && steps && [ "$STEPS" = "stop breeding-research,restore,start breeding-research," ] && [ ! -e "$S/dog-research-running" ]; then
+  ok "dbrestore leaves a stopped dog-research stopped"
+else bad "dbrestore with dog-research stopped: ${STEPS:-}" "$OUT"; fi
 
 # 10. A restored host: both are loaded before the app starts.
 lost_host() { fresh; br backup; rm -rf "$S" "$APP"; mkdir -p "$S" "$APP/pg-data"; cp -R "$MIRROR/pgdump" "$DUMPS"; }

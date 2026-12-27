@@ -237,8 +237,8 @@ traffic from the tunnel to Caddy. `breeding-research.sh` makes all seven, and th
   together, `--no-deps --pull never`, and nothing else. It refuses while the firewall is not in place.
 - Pins: a pin is moved by hand in both image lines, through breeding-research's ordered deploy. The
   scripts refuse an all-zero placeholder digest. The holder (`breeding_research_holder.py`) acts on both
-  SPIFFE IDs, `.../intake-page` and `.../intake-backend`; a third, `.../intake-sheet`, has a pin of its own,
-  which only its `sheet-deploy` moves (below).
+  SPIFFE IDs, `.../intake-page` and `.../intake-backend`; a third, `.../intake-sheet`, and a fourth,
+  `.../dog-research`, each have a pin of their own, which only `sheet-deploy` and `research-deploy` move (below).
 - Rollback: there is no switch for it. Going back to an earlier pin is a pin move like any other (both image
   lines on master, then the holder's `deploy`), and works only while the registry still holds that image.
 - The Caddy side is in internal-access `hosts/d03`. Caddy joins `dsf-intake-edge` at 10.213.3.2. The page
@@ -290,9 +290,9 @@ OpenBao), Postgres, and Google through `intake-sheet-relay`. The page and the ba
 
 | network | bridge | internal | subnet | members |
 |---|---|---|---|---|
-| `dsf-sheet-vault` | `br-dsf-svault` | yes | 10.213.3.56/29 | Caddy .58, job .59 |
-| `dsf-sheet-db` | `br-dsf-sdb` | yes | 10.213.3.64/29 | job .66, postgres .67 |
-| `dsf-sheet-relay` | `br-dsf-srelay` | yes | 10.213.3.72/29 | job .74, relay .75 |
+| `dsf-sheet-vault` | `br-dsf-svault` | yes | 10.213.3.56/29 | Caddy .58, job .59, `dog-research` .60 |
+| `dsf-sheet-db` | `br-dsf-sdb` | yes | 10.213.3.64/29 | job .66, postgres .67, `dog-research` .68 |
+| `dsf-sheet-relay` | `br-dsf-srelay` | yes | 10.213.3.72/29 | job .74, relay .75, `dog-research` .76 |
 | `dsf-sheet-out` | `br-dsf-sout` | no | 10.213.3.80/29 | relay .82 alone |
 
 - The relay is nginx (`intake-sheet-relay.conf`). It passes a TLS connection for `oauth2.googleapis.com`,
@@ -302,7 +302,8 @@ OpenBao), Postgres, and Google through `intake-sheet-relay`. The page and the ba
   limited by its Google login, not here.
 - `intake-sheet-relay.conf` is mounted as a single file, so a running relay keeps the old one after a change, and
   `sheet-up` does not see the change. Remove the relay by name, then start it again:
-  `docker rm -f breeding-research-intake-sheet-relay && breeding-research.sh sheet-up`.
+  `docker rm -f breeding-research-intake-sheet-relay && breeding-research.sh sheet-up`. This also cuts off
+  `dog-research` (next section) until the relay is back.
 - On d03, `breeding-research.sh` (each alone):
   - `sheet-up`, or `jobs up intake_sheet`: starts the job and the relay alone (`--no-deps --pull never`; it
     pulls their pins when they are not here). It joins the running postgres to `dsf-sheet-db` live, without
@@ -331,10 +332,51 @@ The first whole `up` or weekly `refresh` after that is expected to recreate post
 
 Rollback, on d03: `docker rm -f breeding-research-intake_sheet breeding-research-intake-sheet-relay`. The networks,
 the firewall rule and `jobs/intake_sheet/` may stay. The next `up` or weekly `refresh` starts both again unless their
-two services are out of compose.yml.
+two services are out of compose.yml. `dog-research` needs the relay: while that job is in use, remove
+`breeding-research-intake_sheet` alone.
 
 Offline tests: `scripts/tests/test_breeding_research_sheet_up_sh.sh`, `test_intake_sheet_relay.sh`,
 `test_intake_sheet_check.sh` and `test_d03_breeding_research_holder.py` there.
+
+#### The "Dog research" Sheet's job (asyla #2579)
+
+`dog-research` (container `breeding-research-dog_research`, job name `dog_research`) is `job_runner.py`'s
+`dog_research` job, on a digest pin of its own. It answers searches typed into the Google Sheet "Dog research" from
+the live `dsf` database; what it does and who sees it is in the breeding-research repo's `docs/dog-research.md`.
+**It is off** (`DOG_RESEARCH=off` in compose.yml): it runs, and asks neither Google nor the database anything. As
+`intake-sheet`, it reads its database password and Google's three records from OpenBao by its SPIFFE identity.
+
+- **On:** only on the operator's own yes. Set `DOG_RESEARCH=on` in compose.yml, on d03, then `research-up`; for a new
+  pin, `research-deploy` instead (below).
+- **Off:** `DOG_RESEARCH=off` there, then `research-up`. Never stop the container to switch it off: it writes
+  `jobs/dog_research/status.json` every minute, also while off, and a stale one is an urgent mail from host-maintenance.
+- **Shared with `intake-sheet`:** three of its networks (this job is .60, .68 and .76 in the table above) and its relay,
+  so a fault of the relay stops both jobs. `sheet-up` can recreate the relay and `intake-sheet`: do not use it lightly
+  to restart the relay, and never to start this job.
+- What Caddy lets it ask of OpenBao is a list of its own for 10.213.3.60, in internal-access `hosts/d03/Caddyfile`.
+- On d03, `breeding-research.sh` (each alone):
+  - `research-up`, or `jobs up dog_research`: starts this job alone (`--no-deps --pull never`; it pulls the pin when it
+    is not here). It makes, joins and starts nothing else: it refuses unless the networks, the firewall, postgres, Caddy
+    and the relay are already right. With `DOG_RESEARCH=off`, Caddy or the relay being wrong is only a warning, so
+    switching off always works.
+  - `research-check`: probes from inside the job, the page and the backend, of what each must and must not reach; one
+    PASS or FAIL line each. The relay's own probes are `sheet-check`'s.
+  - `research-verify`: the job and the relay healthy on their pins, the job logged in to OpenBao, its database password
+    held (with the job on, Google's three records too).
+- `breeding_research_holder.py research-deploy` (workstation, from `~/local/asyla`; `--dry-run` prints the plan) moves
+  its pin: the new image id onto d05's list, `research-up`, `research-verify`, then only that id stays on the list.
+  No other form touches it, and it touches no other service.
+
+Undo, in this order:
+
+1. Remove the `[[status]]` entry `breeding-research-dog_research` from host-maintenance's `config/maintenance.toml`, or
+   it alarms.
+2. On d03: `docker stop breeding-research-dog_research && docker rm breeding-research-dog_research`.
+3. Take the service out of compose.yml, or the next `up` or weekly `refresh` starts it again.
+
+`intake-sheet`, the relay and the networks stay.
+
+Offline tests: as the Sheets job's.
 
 #### The dog-info page's refusals (dsf-intake watch, asyla #2380)
 
@@ -427,8 +469,8 @@ which databases it has, so a later third one is covered without a change here.
   print its name; without an argument it refuses. One transaction
   (`--single-transaction --exit-on-error`: a failure changes nothing). A database the server lacks
   is created. Refused while the database has a user table, unless `RESTORE_FORCE=1`
-  (`--clean --if-exists`). The app, the intake backend, every `job-*` service of `compose.yml` and
-  `intake-sheet` are stopped meanwhile;
+  (`--clean --if-exists`). The app, the intake backend, every `job-*` service of `compose.yml`,
+  `intake-sheet` and `dog-research` are stopped meanwhile;
   those that were running, and only those, are started again, also when the restore fails. If the
   service list cannot be read or one of them does not stop, nothing is restored. Give a `job-*`
   service no compose `profiles`: `docker compose config --services` leaves such a service out.
@@ -557,7 +599,8 @@ user's, 0700), in the nightly mirror.
 | `rasdata` | rasdata.nu: looks for new Swedish Kennel Club data, reads what changed into `jobs/rasdata/harvests/` | the 5th, 12:00 |
 | `akc_littermates` | AKC Breeder Toolkit: opens Manage Dogs (keeps the sign-in alive), then that day's share of the littermate recheck (each possible number of a litter under 183 days old, once a week), stored in `dsf` | daily, a different time each day between 07:00 and 22:00 |
 | `intake_purge` | deletes intake conversations older than 348 days (348 + 1 + 16 days of backups = 365) | daily, 06:30 |
-| `intake_sheet` | the dog-info Sheets job: off. Its service is `intake-sheet`, not `job-intake_sheet`, on a digest pin and networks of its own ("The dog-info Sheets job", above) | off |
+| `intake_sheet` | the dog-info Sheets job: on since 2026-12-24. Its service is `intake-sheet`, not `job-intake_sheet`, on a digest pin and networks of its own ("The dog-info Sheets job", above) | at most 5 minutes after its last run |
+| `dog_research` | answers searches in the Google Sheet "Dog research": off. Its service is `dog-research`, not `job-dog_research`, on a digest pin of its own and `intake-sheet`'s networks ("The "Dog research" Sheet's job", above) | off |
 
 - `breeding-research.sh jobs`: each job's state, last and next run. Its output is in `job.log`.
 - A job that meets a block, an error or anything unexpected stops and is **not** started again, on any

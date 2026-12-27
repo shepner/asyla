@@ -1,8 +1,8 @@
 #!/bin/bash
 # The dog-info Sheets job's confinement (asyla #2472), offline, in d03/apps/breeding-research:
 #   compose.yml               intake-sheet and intake-sheet-relay as `docker compose config` reads them (it needs
-#                             no daemon), and every other service as origin/master has it, but for postgres's
-#                             one new network (until origin/master has intake-sheet itself)
+#                             no daemon), and dog-research (asyla #2579) as intake-sheet; every other service
+#                             as origin/master has it (until origin/master has dog-research itself)
 #   intake-sheet-relay.conf   as text; also `nginx -t` where there is an nginx
 #   dsf-intake-firewall.sh    the rules for br-dsf-sout against a fake iptables that keeps each chain as a file,
 #                             as in test_breeding_research_intake_confine_sh.sh, and what they let through
@@ -71,9 +71,10 @@ for name, service in services.items():
         if net.startswith("dsf-sheet-"):
             members.setdefault(net, {})[name] = ip
 check("who is on the sheet networks, and where", members, {
-    "dsf-sheet-vault": {"intake-sheet": "10.213.3.59"},
-    "dsf-sheet-db": {"intake-sheet": "10.213.3.66", "postgres": "10.213.3.67"},
-    "dsf-sheet-relay": {"intake-sheet": "10.213.3.74", "intake-sheet-relay": "10.213.3.75"},
+    "dsf-sheet-vault": {"intake-sheet": "10.213.3.59", "dog-research": "10.213.3.60"},
+    "dsf-sheet-db": {"intake-sheet": "10.213.3.66", "postgres": "10.213.3.67", "dog-research": "10.213.3.68"},
+    "dsf-sheet-relay": {"intake-sheet": "10.213.3.74", "intake-sheet-relay": "10.213.3.75",
+                        "dog-research": "10.213.3.76"},
     "dsf-sheet-out": {"intake-sheet-relay": "10.213.3.82"}})
 check("the job is on three networks and no other", sorted(job["networks"]),
       ["dsf-sheet-db", "dsf-sheet-relay", "dsf-sheet-vault"])
@@ -114,6 +115,22 @@ check("job: its own folder and the SPIRE socket (read-only)", mounts(job),
       [("bind", "/mnt/docker/breeding-research/jobs/intake_sheet", "/data/jobs/intake_sheet", False),
        ("volume", "workload-identity-agent-socket", "/run/spire/agent/public", True)])
 
+# The "Dog research" Sheet job (asyla #2579): intake-sheet in every setting but its names, addresses, image and switch.
+def as_research(value):
+    text = json.dumps(value)
+    for old, new_text in (("intake_sheet", "dog_research"), ("INTAKE_SHEET", "DOG_RESEARCH"), ("10.213.3.59", "10.213.3.60"),
+                          ("10.213.3.66", "10.213.3.68"), ("10.213.3.74", "10.213.3.76")):
+        text = text.replace(old, new_text)
+    return json.loads(text)
+
+
+research, twin = services["dog-research"], as_research(job)
+twin["environment"]["DOG_RESEARCH"] = "off"
+twin["image"] = research["image"]
+check("dog-research: as intake-sheet but for its names, addresses, image and switch (off)", research, twin)
+check("dog-research: image pinned by tag and digest",
+      bool(re.fullmatch(r"gitea\.asyla\.org/personal/breeding-research:[0-9a-f]{40}@sha256:[0-9a-f]{64}", research["image"])), True)
+
 check("relay: container name", relay["container_name"], "breeding-research-intake-sheet-relay")
 check("relay: nginx itself, not root", (relay["entrypoint"], relay.get("command"), relay["user"]),
       (["nginx", "-g", "daemon off;"], None, "101:101"))
@@ -126,14 +143,11 @@ check("relay: the healthcheck asks loopback only", relay["healthcheck"]["test"],
 
 if base:
     want = base["services"]
-    want["postgres"]["networks"]["dsf-sheet-db"] = {"ipv4_address": "10.213.3.67"}
-    got = {k: v for k, v in services.items() if k not in ("intake-sheet", "intake-sheet-relay")}
+    got = {k: v for k, v in services.items() if k != "dog-research"}
     check("the other services are the same set as origin/master's", sorted(got), sorted(want))
-    check("the other services as origin/master's, but for postgres on dsf-sheet-db",
+    check("the other services as origin/master's",
           [k for k in got if got[k] != want.get(k)], [])
-    check("the other networks and the volumes as origin/master's",
-          ({k: v for k, v in new["networks"].items() if not k.startswith("dsf-sheet-")}, new["volumes"]),
-          (base["networks"], base["volumes"]))
+    check("the networks and the volumes as origin/master's", (new["networks"], new["volumes"]), (base["networks"], base["volumes"]))
 sys.exit(failed)
 PY
 if ! docker compose version >/dev/null 2>&1; then
@@ -145,8 +159,8 @@ else
   base=()
   if ! git -C "$REPO" show origin/master:d03/apps/breeding-research/compose.yml > "$T/base.yml" 2>/dev/null; then
     skip "the other services against origin/master: no origin/master here"
-  elif grep -q '^  intake-sheet:$' "$T/base.yml"; then
-    skip "the other services against origin/master: it has intake-sheet already"
+  elif grep -q '^  dog-research:$' "$T/base.yml"; then
+    skip "the other services against origin/master: it has dog-research already"
   elif compose_json "$T/base.yml" > "$T/base.json"; then base=("$T/base.json")
   else bad "origin/master's compose.yml does not parse" "$(tail -n 3 "$T/compose.err")"; fi
   python3 "$T/compose_check.py" "$T/new.json" ${base[@]+"${base[@]}"} || fail=1
