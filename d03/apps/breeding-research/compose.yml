@@ -581,7 +581,7 @@ services:
   dog-research:
     # Pin: of its own, as intake-sheet's; d05 gives the identity only for an image id it lists.
     # breeding-research main ff5cea6 (CI run 43514).
-    image: gitea.asyla.org/personal/breeding-research:ff5cea66c769d6394b64b38e38e219713b2e8f5b@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: gitea.asyla.org/personal/breeding-research:ff5cea66c769d6394b64b38e38e219713b2e8f5b@sha256:a630471e2ff5588b662ae4803b883d3b79bc269a12c0228466dc0445a86ad5b3
     container_name: breeding-research-dog_research
     command: ["python", "scripts/job_runner.py", "dog_research"]
     restart: unless-stopped
