@@ -1336,6 +1336,16 @@ research_up_refused() {
   return 1
 }
 
+# research_up_needs_on MODE WORDS: what only a job that is on needs is wrong. A warning while compose has the job
+# off (DOG_RESEARCH=off), so that switching it off always works; refused with any other value.
+research_up_needs_on() {
+  if [ "$1" = off ]; then
+    echo "[WARN] research-up: $2. The job is off (DOG_RESEARCH=off), so going on" >&2
+    return 0
+  fi
+  research_up_refused "$2; the job is not off (DOG_RESEARCH='$1')"
+}
+
 # address_holder NETWORK IP: the name of the container that has IP on NETWORK, or nothing. Fails when the
 # network cannot be read. Only a running container is listed there.
 address_holder() {
@@ -1346,10 +1356,11 @@ address_holder() {
 
 # research-up (and `jobs up dog_research`): starts dog-research alone, on compose.yml's digest pin. It stands on
 # the Sheets job's networks, relay, and postgres's and Caddy's places there, and unlike sheet-up it makes, joins
-# and starts none of them: each must be right already, or nothing starts. All it makes is the job's own folder.
+# and starts none of them: each must be right already, or nothing starts (the relay and Caddy: a warning while
+# the job is off, research_up_needs_on). All it makes is the job's own folder.
 # No value is needed: the job reads its own by SPIFFE, so no pg_password.
 do_research_up() {
-  local ref why ip net want holder NET_CHECK_ONLY=1
+  local ref why ip mode net want holder NET_CHECK_ONLY=1
   ref="$(compose_field "$RESEARCH_SERVICE" image)" || { research_up_refused "cannot read $RESEARCH_SERVICE's image"; return 1; }
   if [[ ! "$ref" =~ @sha256:[0-9a-f]{64}$ ]] || [[ "$ref" == *"@$ZERO_DIGEST" ]]; then
     research_up_refused "compose.yml's $RESEARCH_SERVICE image '$ref' is not a real digest pin"
@@ -1360,13 +1371,14 @@ do_research_up() {
   pg_running || { research_up_refused "$PG_CONTAINER is not running (start it: up)"; return 1; }
   ip="$(container_ip_on "$PG_CONTAINER" dsf-sheet-db)"
   [ "$ip" = "$SHEET_PG_IP" ] || { research_up_refused "$PG_CONTAINER is not on dsf-sheet-db at $SHEET_PG_IP (there: $ip)"; return 1; }
+  mode="$(compose_field "$RESEARCH_SERVICE" DOG_RESEARCH)" || mode=""
   ip="$(container_ip_on "$CADDY_CONTAINER" dsf-sheet-vault)"
-  [ "$ip" = "$SHEET_CADDY_IP" ] || { research_up_refused "$CADDY_CONTAINER is not on dsf-sheet-vault at $SHEET_CADDY_IP (there: $ip)"; return 1; }
+  [ "$ip" = "$SHEET_CADDY_IP" ] || research_up_needs_on "$mode" "$CADDY_CONTAINER is not on dsf-sheet-vault at $SHEET_CADDY_IP (there: $ip)" || return 1
   # Its State only, never its Config.
   why="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$SHEET_RELAY_CONTAINER" 2>/dev/null </dev/null)" || why="not there"
-  [ "$why" = "running healthy" ] || { research_up_refused "$SHEET_RELAY_CONTAINER is not running and healthy ($why)"; return 1; }
+  [ "$why" = "running healthy" ] || research_up_needs_on "$mode" "$SHEET_RELAY_CONTAINER is not running and healthy ($why)" || return 1
   ip="$(container_ip_on "$SHEET_RELAY_CONTAINER" dsf-sheet-relay)"
-  [ "$ip" = "$SHEET_RELAY_IP" ] || { research_up_refused "$SHEET_RELAY_CONTAINER is not on dsf-sheet-relay at $SHEET_RELAY_IP (there: $ip)"; return 1; }
+  [ "$ip" = "$SHEET_RELAY_IP" ] || research_up_needs_on "$mode" "$SHEET_RELAY_CONTAINER is not on dsf-sheet-relay at $SHEET_RELAY_IP (there: $ip)" || return 1
   while read -r net want; do
     holder="$(address_holder "$net" "$want")" || { research_up_refused "cannot read who is on $net"; return 1; }
     [ -z "$holder" ] || [ "$holder" = "$RESEARCH_CONTAINER" ] || { research_up_refused "$want on $net is held by $holder"; return 1; }
@@ -1739,7 +1751,7 @@ usage() {
   echo "       $0 sheet-up   (alone, or jobs up intake_sheet: start $SHEET_RELAY_SERVICE and $SHEET_SERVICE alone on their digest pins, once their networks, folder, firewall and postgres's address are right)" >&2
   echo "       $0 sheet-check   (alone: what $SHEET_SERVICE and its relay must and must not reach)" >&2
   echo "       $0 sheet-verify   (alone: $SHEET_SERVICE on its pinned image, logged in to OpenBao by its SPIFFE identity)" >&2
-  echo "       $0 research-up   (alone, or jobs up dog_research: start $RESEARCH_SERVICE alone on its digest pin; the networks, firewall, postgres, Caddy and $SHEET_RELAY_SERVICE must be right already)" >&2
+  echo "       $0 research-up   (alone, or jobs up dog_research: start $RESEARCH_SERVICE alone on its digest pin; the networks, firewall and postgres must be right already, and Caddy and $SHEET_RELAY_SERVICE too unless the job is off)" >&2
   echo "       $0 research-check   (alone: what $RESEARCH_SERVICE must and must not reach)" >&2
   echo "       $0 research-verify   (alone: $RESEARCH_SERVICE on its pinned image, logged in to OpenBao by its SPIFFE identity)" >&2
 }

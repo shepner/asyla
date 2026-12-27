@@ -357,7 +357,8 @@ the live `dsf` database; what it does and who sees it is in the breeding-researc
 - On d03, `breeding-research.sh` (each alone):
   - `research-up`, or `jobs up dog_research`: starts this job alone (`--no-deps --pull never`; it pulls the pin when it
     is not here). It makes, joins and starts nothing else: it refuses unless the networks, the firewall, postgres, Caddy
-    and the relay are already right.
+    and the relay are already right. With `DOG_RESEARCH=off`, Caddy or the relay being wrong is only a warning, so
+    switching off always works.
   - `research-check`: probes from inside the job, the page and the backend, of what each must and must not reach; one
     PASS or FAIL line each. The relay's own probes are `sheet-check`'s.
   - `research-verify`: the job and the relay healthy on their pins, the job logged in to OpenBao, its database password
