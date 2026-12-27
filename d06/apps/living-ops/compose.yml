@@ -1,6 +1,7 @@
-# asyla's copy of theOrg living-ops docker-compose.yml at aaf40a5d21084b5fb9b4670737c9b2b1b6791ace
-# (PR #28's merge: the collector's health check collector/health.py, its 256m, and recorded history,
-# on here; theOrg #1949, #2521; before it asyla #2238, #2209, #2192, theOrg #2171, #1638; theOrg
+# asyla's copy of theOrg living-ops docker-compose.yml at cae6625b0a00320bf288a708cfc028b827ae3b70
+# (PR #29's merge: calls between Staff, ticketing and memory, theOrg #2532; the file itself is unchanged
+# since aaf40a5d, PR #28's merge: the collector's health check collector/health.py, its 256m, and recorded
+# history, on here; theOrg #1949, #2521; before it asyla #2238, #2209, #2192, theOrg #2171, #1638; theOrg
 # living-ops DEPLOY.md at that commit), for d06. asyla's changes:
 #   - no `build:`: d06 runs the published images only;
 #   - the images are pinned here, not by REGISTRY, TAG, LIVING_OPS_COLLECTOR_IMAGE and
@@ -76,13 +77,14 @@ services:
   collector:
     # d05 lists this image's id for the collector's SPIFFE ID (living_ops_holder.py). A new pin:
     # README.md, A new theOrg build.
-    image: gitea.asyla.org/theorg/living-ops-collector:20261226132558@sha256:8bb17379fd3331860971437bc10afce2a38e6436d8ef82e6436adff6fba116e1
+    image: gitea.asyla.org/theorg/living-ops-collector:20261227211831@sha256:7dcadee5f5469f369f8276c5dc3afe9fe72c7875a2bf5d583911e021d30e3f73
     container_name: living-ops-collector-1
     # An init as PID 1 (tini) forwards SIGTERM to the collector, which stops between cycles
     # (collect.py's handler) instead of being killed after the stop timeout.
     init: true
-    # A cycle under way ends first: 115 s at most with every source timing out (six Prometheus queries
-    # of 10 s, tickets 20 s, topology 20 s, structure 15 s), normally far less.
+    # A cycle under way ends first: normally in far less than this. With every source timing out it can take
+    # 125 s since cae6625b (six Prometheus queries of 10 s, tickets 20 s, topology 20 s, structure 15 s, calls
+    # 10 s); Docker then kills it at 120 s, theOrg's value.
     stop_grace_period: 120s
     environment:
       # reporting's backend through Grafana's datasource proxy (verified TLS, system roots), with the
@@ -153,7 +155,7 @@ services:
   oauth2-proxy:
     # d05 lists this image's id for oauth2-proxy's SPIFFE ID (living_ops_holder.py). A new pin:
     # README.md, A new theOrg build.
-    image: gitea.asyla.org/theorg/living-ops-oauth2-proxy:20261226132558@sha256:3c7f7960768e3b24073da166fb6939ee13c6647538183e9dd99e9e6b81396982
+    image: gitea.asyla.org/theorg/living-ops-oauth2-proxy:20261227211831@sha256:681f9fead6c3a8aa5621ac27ea940494fbdfc66683e03336aad98254012924f8
     container_name: living-ops-oauth2-proxy-1
     init: true
     environment:
@@ -184,7 +186,7 @@ services:
   web:
     # living-ops.sh up refuses, touching no
     # container, until the TLS leaf is in living-ops-tls-certs (theOrg #1634): no self-signed fallback.
-    image: gitea.asyla.org/theorg/living-ops-nginx-tls:20261226132558@sha256:d3573b36c0adbe31fc017f78bd7879e13efa0442283f362a1448ed9943a72f21
+    image: gitea.asyla.org/theorg/living-ops-nginx-tls:20261227211831@sha256:a3e770c931cdad7de507b136573fbfb5f6ba34d890dd57348128491e9ba509b0
     container_name: living-ops-nginx-1
     volumes:
       # The TLS leaf for living-ops.asyla.org (cert.pem with its chain, key.pem, root_ca.crt), which
