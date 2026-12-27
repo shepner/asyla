@@ -115,7 +115,7 @@ check("job: its own folder and the SPIRE socket (read-only)", mounts(job),
       [("bind", "/mnt/docker/breeding-research/jobs/intake_sheet", "/data/jobs/intake_sheet", False),
        ("volume", "workload-identity-agent-socket", "/run/spire/agent/public", True)])
 
-# The "Dog research" Sheet job (asyla #2579): intake-sheet in every setting but its names, addresses, image and switch.
+# The "Dog research" Sheet job (asyla #2579): intake-sheet in every setting but its names, addresses and image.
 def as_research(value):
     text = json.dumps(value)
     for old, new_text in (("intake_sheet", "dog_research"), ("INTAKE_SHEET", "DOG_RESEARCH"), ("10.213.3.59", "10.213.3.60"),
@@ -125,9 +125,8 @@ def as_research(value):
 
 
 research, twin = services["dog-research"], as_research(job)
-twin["environment"]["DOG_RESEARCH"] = "off"
 twin["image"] = research["image"]
-check("dog-research: as intake-sheet but for its names, addresses, image and switch (off)", research, twin)
+check("dog-research: as intake-sheet but for its names, addresses, and image", research, twin)
 check("dog-research: image pinned by tag and digest",
       bool(re.fullmatch(r"gitea\.asyla\.org/personal/breeding-research:[0-9a-f]{40}@sha256:[0-9a-f]{64}", research["image"])), True)
 

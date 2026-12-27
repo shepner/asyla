@@ -139,7 +139,7 @@ no_values() { ! has "$LOG" " .Config" &&! has "$LOG" "password given" && ! has "
 
 # The one up, of dog-research alone, with nothing else moved and no value.
 started() { [ "$(ups)" = "$UP" ] && quiet && no_values; }
-set_mode() { sed -i.bak "s/- DOG_RESEARCH=off/- DOG_RESEARCH=$1/" "$T/app/compose.yml"; }
+set_mode() { sed -i.bak "s/- DOG_RESEARCH=[a-z]*/- DOG_RESEARCH=$1/" "$T/app/compose.yml"; }
 
 # ---- the pin in the real compose.yml
 if [[ "$REAL_PIN" =~ ^gitea\.asyla\.org/personal/breeding-research:[0-9a-f]{40}@sha256:[0-9a-f]{64}$ ]] && [ "${REAL_PIN##*@}" != "$ZERO" ]; then
@@ -216,7 +216,7 @@ else bad "a failed pull" "$OUT | $ERR | $LOG"; fi
 needs_on() {
   local what="$1" words="$2" mode
   shift 2
-  fresh; "$@"
+  fresh; "$@"; set_mode off
   if run_br -- research-up && started && has "$ERR" "[WARN] research-up: " && has "$ERR" "$words" && ! has "$ERR" "[ERROR]"; then
     ok "$what, the job off: a warning, started"
   else bad "$what, the job off" "$OUT | $ERR | $LOG"; fi

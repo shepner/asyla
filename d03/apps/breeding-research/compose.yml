@@ -573,7 +573,8 @@ services:
       dsf-sheet-out:
         ipv4_address: 10.213.3.82
 
-  # The "Dog research" Google Sheet job (asyla #2579): job_runner.py's dog_research. Off (DOG_RESEARCH=off). Not
+  # The "Dog research" Google Sheet job (asyla #2579): job_runner.py's dog_research. On since
+  # 2026-12-27 (operator's yes): it answers searches typed into the Sheet. DOG_RESEARCH=off stops it. Not
   # job-dog_research, for the reason intake-sheet is not: SPIRE selects on this service name, and it takes no
   # underscore. Confined as intake-sheet is, on its three networks and through its relay, at addresses of its own.
   # No secret here: it reads its database password and Google's from OpenBao by its SPIFFE identity.
@@ -597,7 +598,7 @@ services:
       - TZ=${LOCAL_TZ:-America/Chicago}
       - JOBS_DIR=/data/jobs
       # None of these is a secret, and none is name-only: the job takes nothing from the caller's environment.
-      - DOG_RESEARCH=off
+      - DOG_RESEARCH=on
       - DOG_RESEARCH_SECRETS=spiffe
       - OPENBAO_ADDR=https://vault.asyla.org
     # As intake-sheet's: OpenBao is Caddy on dsf-sheet-vault; Google's hosts are the relay.
