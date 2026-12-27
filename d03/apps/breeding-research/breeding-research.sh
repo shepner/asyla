@@ -1,5 +1,5 @@
 #!/bin/bash
-# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME|up NAME]|image-id SERVICE|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check|sheet-up|sheet-check|sheet-verify]
+# breeding-research on d03. Usage: breeding-research.sh [build|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore DB|FILE|dbcheck [DB|FILE]|dbmigrate|dbstatus|dbload|dbreadonly|jobs [run NAME|resume NAME|up NAME]|image-id SERVICE|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check|sheet-up|sheet-check|sheet-verify|research-up|research-check|research-verify]
 # Image: gitea.asyla.org/personal/breeding-research:latest (its CI publishes it from main and
 # rebuilds it weekly). up and restart pull it only when it is not on this host, so a running app
 # never moves to a new image by itself (host-maintenance's rollback re-tags the old image, then runs
@@ -19,6 +19,8 @@
 # backend (personal #2290; README.md, "The dog-info page's confinement"); each stands alone.
 # sheet-up, sheet-check and sheet-verify are the dog-info Sheets job's (asyla #2472; service intake-sheet, in
 # `jobs` as intake_sheet) and its relay's; each stands alone. The last two are in intake-sheet-check.sh.
+# research-up, research-check and research-verify are the "Dog research" Sheet job's (asyla #2579; service
+# dog-research, in `jobs` as dog_research), as the Sheets job's three; each stands alone.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -87,6 +89,11 @@ SHEET_CONTAINER="breeding-research-intake_sheet"
 SHEET_RELAY_SERVICE="intake-sheet-relay"
 SHEET_RELAY_CONTAINER="breeding-research-intake-sheet-relay"
 SHEET_JOB="intake_sheet"
+# The "Dog research" Google Sheet job (asyla #2579), named as the Sheets job is, for the same reason. It shares
+# that job's networks and relay. intake-sheet-check.sh uses these too.
+RESEARCH_SERVICE="dog-research"
+RESEARCH_CONTAINER="breeding-research-dog_research"
+RESEARCH_JOB="dog_research"
 PG_WAIT_S="${BREEDING_RESEARCH_PG_WAIT_S:-120}"
 # The databases to back up are the server's own list, not a list kept here, so one added later
 # (dsf came that way, #2199) is never left out. postgres is the image's empty maintenance database.
@@ -391,8 +398,8 @@ start_services() {
 # is created (and dropped again if its restore fails).
 # Refused while the database has a user table, unless RESTORE_FORCE=1, which replaces them (--clean
 # --if-exists; the NAS snapshots keep older dumps). What writes to the databases is stopped meanwhile:
-# the app, the intake backend, every job-* service of compose.yml and intake-sheet. Those that were running are started again, and only
-# those, also when the restore fails. Refused when compose's service list cannot be read (a job could
+# the app, the intake backend, every job-* service of compose.yml, intake-sheet and dog-research. Those that were running are started
+# again, and only those, also when the restore fails. Refused when compose's service list cannot be read (a job could
 # be writing); when one does not stop, those already stopped are started again and nothing is restored.
 # A job service with a compose profile is not in that list: give a job-* service none.
 # Needs no password (local socket). PG_RO_USER's access: pg_ro_note.
@@ -436,7 +443,7 @@ do_dbrestore() {
     return 1
   fi
   while IFS= read -r svc; do
-    case "$svc" in breeding-research | intake-backend | job-* | "$SHEET_SERVICE") ;; *) continue ;; esac
+    case "$svc" in breeding-research | intake-backend | job-* | "$SHEET_SERVICE" | "$RESEARCH_SERVICE") ;; *) continue ;; esac
     [ -n "$(run_compose ps -q --status running "$svc" 2>/dev/null </dev/null)" ] || continue
     if ! run_compose stop "$svc" </dev/null; then
       echo "[ERROR] dbrestore: could not stop $svc; nothing restored" >&2
@@ -702,15 +709,22 @@ do_dbreadonly() {
 
 # The compose service of job $1.
 job_service() {
-  if [ "$1" = "$SHEET_JOB" ]; then echo "$SHEET_SERVICE"; else echo "job-$1"; fi
+  case "$1" in
+    "$SHEET_JOB") echo "$SHEET_SERVICE" ;;
+    "$RESEARCH_JOB") echo "$RESEARCH_SERVICE" ;;
+    *) echo "job-$1" ;;
+  esac
 }
 
 # Made here, by the docker user, before compose starts a job: Docker would make them root's. The jobs' folder is
 # closed to the app container (which has APP_ROOT mounted): the jobs' files can have people's contact details.
-# intake_sheet's own folder in it, the only one that job's container mounts, is as job_runner.py makes the
-# others' (0755).
+# intake_sheet's and dog_research's own folders in it, the only one each of those containers mounts, are as
+# job_runner.py makes the others' (0755). With a job's name: that job's folder alone.
 ensure_job_dirs() {
-  mkdir -p "$APP_ROOT" && (umask 077 && mkdir -p "$JOBS_DIR") && (umask 022 && mkdir -p "$JOBS_DIR/$SHEET_JOB")
+  local job
+  [ $# -gt 0 ] || set -- "$SHEET_JOB" "$RESEARCH_JOB"
+  mkdir -p "$APP_ROOT" && (umask 077 && mkdir -p "$JOBS_DIR") || return
+  for job in "$@"; do (umask 022 && mkdir -p "$JOBS_DIR/$job") || return; done
 }
 
 # jobs: each scheduled job's state, last and next run. `jobs run NAME` starts one now, once; `jobs
@@ -720,9 +734,10 @@ ensure_job_dirs() {
 # recreated by that) and runs `up -d --no-deps job-NAME`, so a new job starts without `up`, which would
 # also recreate the intake containers that only breeding_research_holder.py deploy moves (personal #2379).
 # intake_sheet is a job too, with a service name of its own (job_service); its up is sheet-up (asyla #2472).
+# So is dog_research: its up is research-up (asyla #2579).
 do_jobs() {
   local action="${1:-status}" name="${2:-}" names rc=0
-  names="$(run_compose config --services 2>/dev/null </dev/null | sed -n -e 's/^job-//p' -e "s/^$SHEET_SERVICE\$/$SHEET_JOB/p" | LC_ALL=C sort)"
+  names="$(run_compose config --services 2>/dev/null </dev/null | sed -n -e 's/^job-//p' -e "s/^$SHEET_SERVICE\$/$SHEET_JOB/p" -e "s/^$RESEARCH_SERVICE\$/$RESEARCH_JOB/p" | LC_ALL=C sort)"
   if [ "$action" = status ] && [ -z "$name" ]; then
     for name in $names; do
       run_compose exec -T "$(job_service "$name")" python scripts/job_runner.py "$name" status </dev/null || { echo "[ERROR] $name: no answer from its container" >&2; rc=1; }
@@ -736,6 +751,10 @@ do_jobs() {
   fi
   if [ "$action" = up ] && [ "$name" = "$SHEET_JOB" ]; then
     do_sheet_up
+    return
+  fi
+  if [ "$action" = up ] && [ "$name" = "$RESEARCH_JOB" ]; then
+    do_research_up
     return
   fi
   if [ "$action" = up ]; then
@@ -831,8 +850,8 @@ ZERO_DIGEST="sha256:000000000000000000000000000000000000000000000000000000000000
 # pins are pulled every time, even when an image answers to one here: d03's CI builds the same image here
 # and tags it only :latest and :<sha>, so the pin's digest name may be missing (image-id then finds
 # nothing), and the pull proves the registry still has it. Cheap when the image is here; a failed pull is an
-# error. Refused when either pin is the zero placeholder. intake-sheet's and intake-sheet-relay's pins are pulled
-# as the rest are, when they are not here (asyla #2472).
+# error. Refused when either pin is the zero placeholder. intake-sheet's, intake-sheet-relay's and dog-research's
+# pins are pulled as the rest are, when they are not here (asyla #2472, #2579).
 do_images() {
   local img imgs page_pin backend_pin
   # Not a process substitution: its failure would read as "nothing missing".
@@ -907,7 +926,8 @@ pinned_image_id() {
 }
 
 # `image-id SERVICE`: what SPIRE's agent compares with d05's list before it gives intake-page,
-# intake-backend or intake-sheet its identity (breeding_research_holder.py puts it there). Local only: no pull, no value, no start.
+# intake-backend, intake-sheet or dog-research its identity (breeding_research_holder.py puts it there). Local
+# only: no pull, no value, no start.
 do_image_id() {
   if [ "$#" -ne 1 ] || [ -z "${1:-}" ]; then
     echo "[ERROR] image-id takes one service name" >&2
@@ -952,7 +972,10 @@ do_intake_up() {
 # (which holds its environment).
 intake_healthy_on() {
   local st status health got starts=up recreates=intake-up
-  case "$1" in "$SHEET_SERVICE" | "$SHEET_RELAY_SERVICE") starts=sheet-up recreates=sheet-up ;; esac
+  case "$1" in
+    "$SHEET_SERVICE" | "$SHEET_RELAY_SERVICE") starts=sheet-up recreates=sheet-up ;;
+    "$RESEARCH_SERVICE") starts=research-up recreates=research-up ;;
+  esac
   while :; do
     st="$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$2" </dev/null 2>/dev/null)" || {
       echo "[ERROR] $1: no container $2 ($starts starts it)" >&2
@@ -1105,10 +1128,15 @@ net_state() {
 
 # ensure_network NAME WANT [docker network create arguments]: creates NAME when missing; an existing one
 # must already have exactly these settings. One that differs is refused, never removed or changed here.
+# With NET_CHECK_ONLY=1 (do_research_up's) a missing one is refused too, not made.
 ensure_network() {
   local name="$1" want="$2" got
   shift 2
   got="$(net_state "$name")" || got=""
+  if [ -z "$got" ] && [ "${NET_CHECK_ONLY:-0}" = 1 ]; then
+    echo "[ERROR] network $name does not exist; not making it (intake-networks does)" >&2
+    return 1
+  fi
   if [ -z "$got" ]; then
     echo "[INFO] creating network $name"
     docker network create "$@" "$name" >/dev/null </dev/null || return
@@ -1139,6 +1167,14 @@ intake_network() {
 # intake-sheet .59 on sheet-vault (its only way to OpenBao); intake-sheet .66 and postgres .67 on sheet-db;
 # intake-sheet .74 and its relay .75 on sheet-relay; the relay .82 alone on sheet-out (not internal: the
 # firewall lets it open TCP 443 to public addresses only, and the relay passes only Google's three API names).
+# The "Dog research" Sheet job (asyla #2579) shares three of them: dog-research .60 on sheet-vault, .68 on
+# sheet-db and .76 on sheet-relay.
+ensure_sheet_job_networks() {
+  intake_network dsf-sheet-vault br-dsf-svault true 10.213.3.56/29 10.213.3.57 10.213.3.60/30 &&
+    intake_network dsf-sheet-db br-dsf-sdb true 10.213.3.64/29 10.213.3.65 10.213.3.68/30 &&
+    intake_network dsf-sheet-relay br-dsf-srelay true 10.213.3.72/29 10.213.3.73 10.213.3.76/30
+}
+
 ensure_intake_networks() {
   intake_network dsf-intake-edge br-dsf-edge true 10.213.3.0/29 10.213.3.1 10.213.3.4/30 &&
     intake_network dsf-intake-backend br-dsf-back true 10.213.3.8/29 10.213.3.9 10.213.3.12/30 &&
@@ -1147,9 +1183,7 @@ ensure_intake_networks() {
     intake_network dsf-intake-vault br-dsf-vault true 10.213.3.32/29 10.213.3.33 10.213.3.36/30 &&
     intake_network dsf-intake-mail br-dsf-mail false 10.213.3.40/29 10.213.3.41 10.213.3.44/30 &&
     intake_network dsf-intake-tunnel br-dsf-tunnel true 10.213.3.48/29 10.213.3.49 10.213.3.52/30 &&
-    intake_network dsf-sheet-vault br-dsf-svault true 10.213.3.56/29 10.213.3.57 10.213.3.60/30 &&
-    intake_network dsf-sheet-db br-dsf-sdb true 10.213.3.64/29 10.213.3.65 10.213.3.68/30 &&
-    intake_network dsf-sheet-relay br-dsf-srelay true 10.213.3.72/29 10.213.3.73 10.213.3.76/30 &&
+    ensure_sheet_job_networks &&
     intake_network dsf-sheet-out br-dsf-sout false 10.213.3.80/29 10.213.3.81 10.213.3.84/30
 }
 
@@ -1289,6 +1323,64 @@ do_sheet_up() {
   fi
   echo "[INFO] Starting $SHEET_RELAY_SERVICE and $SHEET_SERVICE alone on compose.yml's pins (--no-deps; no other service moves)"
   run_compose up -d --no-deps --pull never "$SHEET_RELAY_SERVICE" "$SHEET_SERVICE" </dev/null
+}
+
+# --- The "Dog research" Google Sheet job (asyla #2579) ---------------------------------------------------
+SHEET_RELAY_IP="10.213.3.75"
+RESEARCH_VAULT_IP="10.213.3.60"
+RESEARCH_DB_IP="10.213.3.68"
+RESEARCH_RELAY_IP="10.213.3.76"
+
+research_up_refused() {
+  echo "[ERROR] research-up: $*; not starting $RESEARCH_SERVICE" >&2
+  return 1
+}
+
+# address_holder NETWORK IP: the name of the container that has IP on NETWORK, or nothing. Fails when the
+# network cannot be read. Only a running container is listed there.
+address_holder() {
+  local held
+  held="$(docker network inspect -f '{{range .Containers}}{{.IPv4Address}} {{.Name}}{{println}}{{end}}' "$1" 2>/dev/null </dev/null)" || return
+  awk -v ip="$2" '{ split($1, a, "/") } a[1] == ip { print $2 }' <<<"$held"
+}
+
+# research-up (and `jobs up dog_research`): starts dog-research alone, on compose.yml's digest pin. It stands on
+# the Sheets job's networks, relay, and postgres's and Caddy's places there, and unlike sheet-up it makes, joins
+# and starts none of them: each must be right already, or nothing starts. All it makes is the job's own folder.
+# No value is needed: the job reads its own by SPIFFE, so no pg_password.
+do_research_up() {
+  local ref why ip net want holder NET_CHECK_ONLY=1
+  ref="$(compose_field "$RESEARCH_SERVICE" image)" || { research_up_refused "cannot read $RESEARCH_SERVICE's image"; return 1; }
+  if [[ ! "$ref" =~ @sha256:[0-9a-f]{64}$ ]] || [[ "$ref" == *"@$ZERO_DIGEST" ]]; then
+    research_up_refused "compose.yml's $RESEARCH_SERVICE image '$ref' is not a real digest pin"
+    return 1
+  fi
+  ensure_sheet_job_networks || { research_up_refused "the networks are not as they should be"; return 1; }
+  why="$(intake_firewall_check 2>&1)" || { research_up_refused "the firewall is not in place: $why (intake-firewall installs it)"; return 1; }
+  pg_running || { research_up_refused "$PG_CONTAINER is not running (start it: up)"; return 1; }
+  ip="$(container_ip_on "$PG_CONTAINER" dsf-sheet-db)"
+  [ "$ip" = "$SHEET_PG_IP" ] || { research_up_refused "$PG_CONTAINER is not on dsf-sheet-db at $SHEET_PG_IP (there: $ip)"; return 1; }
+  ip="$(container_ip_on "$CADDY_CONTAINER" dsf-sheet-vault)"
+  [ "$ip" = "$SHEET_CADDY_IP" ] || { research_up_refused "$CADDY_CONTAINER is not on dsf-sheet-vault at $SHEET_CADDY_IP (there: $ip)"; return 1; }
+  # Its State only, never its Config.
+  why="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$SHEET_RELAY_CONTAINER" 2>/dev/null </dev/null)" || why="not there"
+  [ "$why" = "running healthy" ] || { research_up_refused "$SHEET_RELAY_CONTAINER is not running and healthy ($why)"; return 1; }
+  ip="$(container_ip_on "$SHEET_RELAY_CONTAINER" dsf-sheet-relay)"
+  [ "$ip" = "$SHEET_RELAY_IP" ] || { research_up_refused "$SHEET_RELAY_CONTAINER is not on dsf-sheet-relay at $SHEET_RELAY_IP (there: $ip)"; return 1; }
+  while read -r net want; do
+    holder="$(address_holder "$net" "$want")" || { research_up_refused "cannot read who is on $net"; return 1; }
+    [ -z "$holder" ] || [ "$holder" = "$RESEARCH_CONTAINER" ] || { research_up_refused "$want on $net is held by $holder"; return 1; }
+  done <<<"dsf-sheet-vault $RESEARCH_VAULT_IP
+dsf-sheet-db $RESEARCH_DB_IP
+dsf-sheet-relay $RESEARCH_RELAY_IP"
+  if ! pinned_image_id "$RESEARCH_SERVICE" >/dev/null 2>&1; then
+    echo "[INFO] Pulling $ref ($RESEARCH_SERVICE's digest pin, not on this host)"
+    docker pull -q "$ref" >/dev/null </dev/null || { research_up_refused "pulling $ref failed"; return 1; }
+    pinned_image_id "$RESEARCH_SERVICE" >/dev/null || { research_up_refused "$RESEARCH_SERVICE has no pinned image here"; return 1; }
+  fi
+  ensure_job_dirs "$RESEARCH_JOB" || { research_up_refused "cannot make $JOBS_DIR/$RESEARCH_JOB"; return 1; }
+  echo "[INFO] Starting $RESEARCH_SERVICE alone on compose.yml's pin (--no-deps; no other service moves)"
+  run_compose up -d --no-deps --pull never "$RESEARCH_SERVICE" </dev/null
 }
 
 # intake-confinement-check: from inside intake-page, what it must reach and what it must not. One PASS or
@@ -1629,7 +1721,7 @@ run_cmd() {
 }
 
 usage() {
-  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs|image-id|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check|sheet-up|sheet-check|sheet-verify ..." >&2
+  echo "Usage: $0 build|rebuild|backup|restore|update|refresh|up|down|restart|verify|images|logs|dbrestore|dbcheck|dbmigrate|dbstatus|dbload|dbreadonly|jobs|image-id|intake-up|intake-verify|intake-networks|intake-firewall|intake-move|intake-confinement-check|sheet-up|sheet-check|sheet-verify|research-up|research-check|research-verify ..." >&2
   echo "       $0 dbrestore DB|FILE   (DB: $PG_DUMP_DIR/DB.dump; writes to the database the dump was made from; RESTORE_FORCE=1 replaces existing tables)" >&2
   echo "       $0 dbcheck [DB|FILE]   (restore-test every dump, or one, in a throwaway container)" >&2
   echo "       $0 dbmigrate | dbstatus   (apply | list the app image's schema migrations)" >&2
@@ -1647,15 +1739,19 @@ usage() {
   echo "       $0 sheet-up   (alone, or jobs up intake_sheet: start $SHEET_RELAY_SERVICE and $SHEET_SERVICE alone on their digest pins, once their networks, folder, firewall and postgres's address are right)" >&2
   echo "       $0 sheet-check   (alone: what $SHEET_SERVICE and its relay must and must not reach)" >&2
   echo "       $0 sheet-verify   (alone: $SHEET_SERVICE on its pinned image, logged in to OpenBao by its SPIFFE identity)" >&2
+  echo "       $0 research-up   (alone, or jobs up dog_research: start $RESEARCH_SERVICE alone on its digest pin; the networks, firewall, postgres, Caddy and $SHEET_RELAY_SERVICE must be right already)" >&2
+  echo "       $0 research-check   (alone: what $RESEARCH_SERVICE must and must not reach)" >&2
+  echo "       $0 research-verify   (alone: $RESEARCH_SERVICE on its pinned image, logged in to OpenBao by its SPIFFE identity)" >&2
 }
 
-# do_sheet_check and do_sheet_verify. Without the file, or with a broken one, only those two switches fail.
+# do_sheet_check, do_sheet_verify, do_research_check and do_research_verify. Without the file, or with a broken
+# one, only those four switches fail.
 SHEET_CHECK_FILE="$SCRIPT_DIR/intake-sheet-check.sh"
 # Parsed first (bash -n): a syntax error in a sourced file can end this script (seen with bash 3.2 and set -e).
 if [ -f "$SHEET_CHECK_FILE" ]; then
   # shellcheck source=intake-sheet-check.sh
   { bash -n "$SHEET_CHECK_FILE" && . "$SHEET_CHECK_FILE"; } \
-    || echo "[WARN] $SHEET_CHECK_FILE cannot be read: no sheet-check or sheet-verify" >&2
+    || echo "[WARN] $SHEET_CHECK_FILE cannot be read: no sheet-check, sheet-verify, research-check or research-verify" >&2
 fi
 
 if [ $# -eq 0 ]; then
@@ -1679,9 +1775,10 @@ if [ "$1" = image-id ]; then
   do_image_id "${@:2}" || exit 1
   exit 0
 fi
-# The dog-info page's confinement (personal #2290) and its Sheets job (asyla #2472): each stands alone, too.
+# The dog-info page's confinement (personal #2290) and its Sheets job (asyla #2472), and the "Dog research" Sheet job
+# (asyla #2579): each stands alone, too.
 case "$1" in
-  intake-verify | intake-up | intake-networks | intake-firewall | intake-move | intake-confinement-check | sheet-up | sheet-check | sheet-verify)
+  intake-verify | intake-up | intake-networks | intake-firewall | intake-move | intake-confinement-check | sheet-up | sheet-check | sheet-verify | research-up | research-check | research-verify)
     if [ $# -ne 1 ]; then
       echo "[ERROR] $1 stands alone (no other switch, no argument)" >&2
       exit 2

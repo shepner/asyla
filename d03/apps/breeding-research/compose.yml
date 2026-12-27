@@ -46,6 +46,7 @@ networks:
   # vault: Caddy .58, job .59. db: job .66, postgres .67. relay: job .74, relay .75 (all internal).
   # out: the relay .82 alone, routed (bridge br-dsf-sout): the firewall lets only port 443 of public addresses
   # through.
+  # The "Dog research" Sheet job (asyla #2579) shares the first three: vault .60, db .68, relay .76.
   dsf-sheet-vault:
     name: dsf-sheet-vault
     external: true
@@ -61,7 +62,7 @@ networks:
 
 volumes:
   # workload-identity-agent's (the SPIRE agent's) socket volume, for intake-page (asyla #2272),
-  # intake-backend (personal #2290) and intake-sheet (asyla #2472); that stack
+  # intake-backend (personal #2290), intake-sheet (asyla #2472) and dog-research (asyla #2579); that stack
   # creates it, and d03/host.toml deploys it before this app. Never made here: an empty one would give the
   # page no identity and hide that the agent is missing. Absent, compose refuses to start.
   workload-identity-agent-socket:
@@ -91,7 +92,7 @@ services:
     cpus: 1
     mem_limit: 1g
     # The main app and the jobs on breeding_research_net; intake-backend alone on dsf-intake-db; intake-sheet
-    # alone on dsf-sheet-db.
+    # and dog-research alone on dsf-sheet-db.
     networks:
       breeding_research_net: {}
       dsf-intake-db:
@@ -571,6 +572,68 @@ services:
         ipv4_address: 10.213.3.75
       dsf-sheet-out:
         ipv4_address: 10.213.3.82
+
+  # The "Dog research" Google Sheet job (asyla #2579): job_runner.py's dog_research. Off (DOG_RESEARCH=off). Not
+  # job-dog_research, for the reason intake-sheet is not: SPIRE selects on this service name, and it takes no
+  # underscore. Confined as intake-sheet is, on its three networks and through its relay, at addresses of its own.
+  # No secret here: it reads its database password and Google's from OpenBao by its SPIFFE identity.
+  # No depends_on: starting it must never recreate postgres or the relay (breeding-research.sh research-up).
+  dog-research:
+    # Pin: of its own, as intake-sheet's; d05 gives the identity only for an image id it lists.
+    # breeding-research main ff5cea6 (CI run 43514).
+    image: gitea.asyla.org/personal/breeding-research:ff5cea66c769d6394b64b38e38e219713b2e8f5b@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    container_name: breeding-research-dog_research
+    command: ["python", "scripts/job_runner.py", "dog_research"]
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import os, time; assert time.time() - os.path.getmtime("/data/jobs/dog_research/status.json") < 600']
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    user: "${DOCKER_UID:-1003}:${DOCKER_GID:-1000}"
+    environment:
+      - TZ=${LOCAL_TZ:-America/Chicago}
+      - JOBS_DIR=/data/jobs
+      # None of these is a secret, and none is name-only: the job takes nothing from the caller's environment.
+      - DOG_RESEARCH=off
+      - DOG_RESEARCH_SECRETS=spiffe
+      - OPENBAO_ADDR=https://vault.asyla.org
+    # As intake-sheet's: OpenBao is Caddy on dsf-sheet-vault; Google's hosts are the relay.
+    extra_hosts:
+      - "vault.asyla.org:10.213.3.58"
+      - "oauth2.googleapis.com:10.213.3.75"
+      - "www.googleapis.com:10.213.3.75"
+      - "sheets.googleapis.com:10.213.3.75"
+    # No external DNS, as intake-sheet.
+    dns:
+      - 10.213.3.73
+    volumes:
+      # Its own folder alone, not the other jobs'. Made before the start, or Docker makes it as root.
+      - ${DOCKER_DL:-/mnt/docker}/breeding-research/jobs/dog_research:/data/jobs/dog_research:rw
+      # The SPIRE agent's Workload API socket, read-only, as intake-page's.
+      - workload-identity-agent-socket:/run/spire/agent/public:ro
+    read_only: true
+    # Counts against mem_limit.
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    cpus: 1
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      dsf-sheet-vault:
+        ipv4_address: 10.213.3.60
+      dsf-sheet-db:
+        ipv4_address: 10.213.3.68
+      dsf-sheet-relay:
+        ipv4_address: 10.213.3.76
 
   # AKC littermate recheck, daily (the breeding-research repo's scripts/akc_littermates_daily.py and
   # docs/akc-littermates-d03.md): a headed Google Chrome on Xvfb with one persistent AKC profile in
