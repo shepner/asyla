@@ -373,7 +373,9 @@ living-ops `docs/activity-feed.md`.
 
 - **When a counter cannot be read** the page says `could not be read` there, never 0, and the rest goes on.
   The reason is in `live.errors` as `prometheus activity.<target>: ...`, or in `errors` of `history.json`.
-  An `HTTP 401` or `HTTP 403` there fails `verify`, as for any Prometheus query. Nobody counts
+  It names only
+  the kind of error (a refusal reads `SourceError`), and `verify` does not look at it: a refusal of every
+  Prometheus query still fails `verify` through the others. So run the check below after a deploy. Nobody counts
   `ms-procedural`'s calls: it is always in `unread`.
 - **Check** after a deploy, on d06 (it prints counts and error words):
 
