@@ -76,6 +76,14 @@ other form touches; it touches no other holder). Its compose.yml image line take
 4. holder-image only, for intake-sheet.
 A failed step stops all after it; its [ERROR] line also says what is left as it was.
 
+research-deploy (the "Dog research" Google Sheet's job, dog-research, asyla #2579: a fourth holder,
+.../dog-research, with a digest pin of its own): sheet-deploy's steps for dog-research alone, with
+`breeding-research.sh research-up` (the job alone: the relay it shares with intake-sheet is not started or
+changed) and `research-verify` (the line RESEARCH_VERIFY_OK). It touches no other holder, and no other form
+touches it:
+
+    cd ~/local/asyla && python3 projects/asyla-hosts/d03/apps/breeding-research/breeding_research_holder.py research-deploy [--dry-run]
+
 Every failure is one [ERROR] line naming the step, and exit 1. No value is ever printed or on a command
 line. --dry-run prints the plan and contacts nothing. d06/apps/living-ops/living_ops_holder.py for one
 holder.
@@ -86,6 +94,7 @@ import argparse
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -98,9 +107,11 @@ HOST, APP = "d03", "breeding-research"
 SERVICES = ("intake-page", "intake-backend")
 # The dog-info Sheets job (asyla #2472): sheet-deploy's holder, and no other form's.
 SHEET = "intake-sheet"
+# The "Dog research" Sheet's job (asyla #2579): research-deploy's holder, and no other form's.
+RESEARCH = "dog-research"
 # The same as theOrg secrets-vault policies/spiffe.toml's holders d03/breeding-research/<service> (d05's
 # hostid/spiffe-roles.json; the repo's app/intake_spiffe.py SPIFFE_ID).
-SPIFFE_IDS = {s: f"spiffe://theorg.asyla.org/d03/breeding-research/{s}" for s in (*SERVICES, SHEET)}
+SPIFFE_IDS = {s: f"spiffe://theorg.asyla.org/d03/breeding-research/{s}" for s in (*SERVICES, SHEET, RESEARCH)}
 # The starts of breeding-research.sh intake-verify's lines (VERIFY_INTAKE_OK, VERIFY_BACKEND_OK) once each
 # service is proven on its identity. only needs both.
 VERIFY_OKS = {
@@ -117,8 +128,29 @@ TURNSTILE_OKS = {
     "intake-page": "[INFO] intake-page's bot check (Cloudflare Turnstile) is on",
     "intake-backend": "[INFO] intake-backend's bot check (Cloudflare Turnstile) is on",
 }
-# breeding-research.sh sheet-verify's whole line (intake-sheet-check.sh) once the job's identity is proven.
+# breeding-research.sh sheet-verify's and research-verify's whole line (intake-sheet-check.sh) once the job's
+# identity is proven.
 SHEET_VERIFY_OK = "[INFO] intake-sheet logged in to OpenBao by its SPIFFE identity and its database password is there"
+RESEARCH_VERIFY_OK = "[INFO] dog-research logged in to OpenBao by its SPIFFE identity and its database password is there"
+
+
+@dataclass(frozen=True)
+class Job:
+    """A Google Sheet job that one form here moves alone."""
+    service: str
+    up: str          # breeding-research.sh's switch that starts it
+    verify: str      # and the one that proves it
+    ok: str          # verify's whole line
+    starts: str      # what UP starts
+    untouched: str   # who is left as they were
+
+
+JOBS = {
+    "sheet-deploy": Job(SHEET, "sheet-up", "sheet-verify", SHEET_VERIFY_OK, f"{SHEET} and its relay alone",
+                        " and ".join(SERVICES)),
+    "research-deploy": Job(RESEARCH, "research-up", "research-verify", RESEARCH_VERIFY_OK, f"{RESEARCH} alone",
+                           f"{', '.join(SERVICES)}, {SHEET} and its relay"),
+}
 HOLDER_HOST, HOLDER_APP = "d05", "workload-identity"
 # As living_ops_holder.py: d05's holder-image waits for its lock, then `add` up to 180 s for SPIRE's server.
 HOLDER_LOCK_WAIT = 60
@@ -130,8 +162,8 @@ INTAKE_UP_TIMEOUT = 300   # s: two services recreated, their images already ther
 # then at least BREEDING_RESEARCH_TURNSTILE_WAIT_S (60 s) for each bot check's "on" (the backend says "waiting
 # ..." until OpenBao answers), each read taking up to 10 s.
 VERIFY_TIMEOUT = 480
-SHEET_UP_TIMEOUT = 300      # s: as intake-up: two services, their images already there
-SHEET_VERIFY_TIMEOUT = 480  # s: it may wait for the job to be healthy
+JOB_UP_TIMEOUT = 300      # s: as intake-up: at most two services, their images already there
+JOB_VERIFY_TIMEOUT = 480  # s: it may wait for the job to be healthy
 
 COMPOSE = HERE / "compose.yml"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -156,7 +188,7 @@ def service_lines(service: str, compose: Path | None = None) -> list[str]:
     compose = compose or COMPOSE
     current, lines = "", []
     for line in compose.read_text().splitlines():
-        m = re.match(r"^  ([a-z0-9-]+):$", line)
+        m = re.match(r"^  ([a-z0-9_-]+):$", line)
         if m:
             current = m.group(1)
         elif not line.startswith(" ") and line.strip():
@@ -429,8 +461,8 @@ def only(spec: dict, wants: dict[str, str]) -> dict[str, str]:
     return ids
 
 
-def run_sheet(spec: dict, switch: str, limit: int) -> list[str]:
-    """`breeding-research.sh SWITCH` (sheet-up, sheet-verify) on d03, no value, captured, then its lines
+def run_job(spec: dict, switch: str, limit: int) -> list[str]:
+    """`breeding-research.sh SWITCH` (a Job's up or verify) on d03, no value, captured, then its lines
     shown; its stdout's lines."""
     step = f"{switch} ({APP}.sh {switch} on {HOST})"
     print(f"  its lines come when it ends (up to {limit} s)", flush=True)
@@ -442,10 +474,10 @@ def run_sheet(spec: dict, switch: str, limit: int) -> list[str]:
     return (r.stdout or "").splitlines()
 
 
-def sheet_verify(spec: dict) -> None:
-    if SHEET_VERIFY_OK not in run_sheet(spec, "sheet-verify", SHEET_VERIFY_TIMEOUT):
-        raise Stop(f"sheet-verify ({APP}.sh sheet-verify on {HOST})",
-                   f"exit 0 without the line {SHEET_VERIFY_OK!r}: {SHEET} not proven on its SPIFFE identity")
+def job_verify(spec: dict, job: Job) -> None:
+    if job.ok not in run_job(spec, job.verify, JOB_VERIFY_TIMEOUT):
+        raise Stop(f"{job.verify} ({APP}.sh {job.verify} on {HOST})",
+                   f"exit 0 without the line {job.ok!r}: {job.service} not proven on its SPIFFE identity")
 
 
 def leaving(left: str, step, *args):
@@ -456,53 +488,54 @@ def leaving(left: str, step, *args):
         raise Stop(e.step, f"{e.msg}; {left}") from e
 
 
-def sheet_deploy(spec: dict, wants: dict[str, str]) -> None:
-    """sheet-deploy's steps, for WANTS (intake-sheet alone)."""
-    before = f"{SHEET} on {HOST} and {HOLDER_HOST}'s list are as they were"
+def job_deploy(spec: dict, job: Job, wants: dict[str, str]) -> None:
+    """sheet-deploy's and research-deploy's steps, for WANTS (JOB's service alone)."""
+    svc = job.service
+    before = f"{svc} on {HOST} and {HOLDER_HOST}'s list are as they were"
     build_host.step("images")
     leaving(before, pull_images, spec, wants)
     ids = leaving(before, image_ids, spec, wants)
-    leaving(f"{SHEET} on {HOST} is as it was; {HOLDER_HOST} may accept the new image already",
+    leaving(f"{svc} on {HOST} is as it was; {HOLDER_HOST} may accept the new image already",
             holder_images, "add", ids)
-    open_list = (f"holder-image only did not run: {HOLDER_HOST} still accepts every image it lists for {SHEET}, the "
-                 f"new one too; {' and '.join(SERVICES)} are as they were")
-    build_host.step(f"sheet-up ({SHEET} and its relay alone on {HOST})")
-    leaving(open_list, run_sheet, spec, "sheet-up", SHEET_UP_TIMEOUT)
-    build_host.step("sheet-verify")
-    leaving(open_list, sheet_verify, spec)
-    leaving(f"{SHEET} runs on its pin and passed its verify; {HOLDER_HOST} may still accept its older images",
+    open_list = (f"holder-image only did not run: {HOLDER_HOST} still accepts every image it lists for {svc}, the "
+                 f"new one too; {job.untouched} are as they were")
+    build_host.step(f"{job.up} ({job.starts} on {HOST})")
+    leaving(open_list, run_job, spec, job.up, JOB_UP_TIMEOUT)
+    build_host.step(job.verify)
+    leaving(open_list, job_verify, spec, job)
+    leaving(f"{svc} runs on its pin and passed its verify; {HOLDER_HOST} may still accept its older images",
             holder_images, "only", ids)
 
 
-def sheet_plan(spec: dict, wants: dict[str, str]) -> list[str]:
-    """sheet-deploy's steps, one line each, as they run (no value of any secret)."""
-    s = app_script(spec)
+def job_plan(spec: dict, job: Job, wants: dict[str, str]) -> list[str]:
+    """job_deploy's steps, one line each, as they run (no value of any secret)."""
+    s, svc = app_script(spec), job.service
     holder = f"{HOLDER_HOST}: WORKLOAD_IDENTITY_LOCK_WAIT={HOLDER_LOCK_WAIT} {holder_script()} holder-image"
-    steps = [f"{HOST}: {s} images (no value: {HOST}'s own registry login); it must list {wants[SHEET]}",
-             f"{HOST}: {s} image-id {SHEET} -> <{SHEET} id>, {pin_digest(wants[SHEET])}",
-             f"{holder} add {SPIFFE_IDS[SHEET]} <{SHEET} id>",
-             f"{HOST}: {s} sheet-up ({SHEET} and its relay alone; no value)",
-             f"{HOST}: {s} sheet-verify; it must exit 0 and print {SHEET_VERIFY_OK!r}, else only does not run",
-             f"{holder} only {SPIFFE_IDS[SHEET]} <{SHEET} id>"]
+    steps = [f"{HOST}: {s} images (no value: {HOST}'s own registry login); it must list {wants[svc]}",
+             f"{HOST}: {s} image-id {svc} -> <{svc} id>, {pin_digest(wants[svc])}",
+             f"{holder} add {SPIFFE_IDS[svc]} <{svc} id>",
+             f"{HOST}: {s} {job.up} ({job.starts}; no value)",
+             f"{HOST}: {s} {job.verify}; it must exit 0 and print {job.ok!r}, else only does not run",
+             f"{holder} only {SPIFFE_IDS[svc]} <{svc} id>"]
     return [f"{i}. {x}" for i, x in enumerate(steps, 1)]
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("how", choices=["add", "only", "deploy", "sheet-deploy"],
+    p.add_argument("how", choices=["add", "only", "deploy", *JOBS],
                    help="deploy: add, the deploy, only, for a new pin or the first move; add: before a "
                         "deploy of a new pin; only: after a verify that passed; sheet-deploy: all of it for "
-                        "intake-sheet alone")
+                        "intake-sheet alone; research-deploy: all of it for dog-research alone")
     p.add_argument("--dry-run", action="store_true", help="print the plan; contact nothing")
     args = p.parse_args(argv)
     try:
         spec = build_host.load_spec(HOST)
-        sheet = args.how == "sheet-deploy"
-        wants = {SHEET: pin(SHEET)} if sheet else pins()
+        job = JOBS.get(args.how)
+        wants = {job.service: pin(job.service)} if job else pins()
         print(f"breeding_research_holder.py {args.how}: {' and '.join(wants)} on {HOST}")
         for svc, w in wants.items():
             print(f"  {svc}: {SPIFFE_IDS[svc]}, image {w}")
-        for line in sheet_plan(spec, wants) if sheet else plan(args.how, spec, wants):
+        for line in job_plan(spec, job, wants) if job else plan(args.how, spec, wants):
             print(f"  {line}")
         if args.dry_run:
             print("DRY RUN: nothing contacted")
@@ -513,8 +546,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"`breeding_research_holder.py only` once its verify passed")
         elif args.how == "only":
             only(spec, wants)
-        elif sheet:
-            sheet_deploy(spec, wants)
+        elif job:
+            job_deploy(spec, job, wants)
         else:
             add(spec, wants)
             build_host.step(f"deploy ({' and '.join(SERVICES)} alone on {HOST})")

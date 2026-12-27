@@ -3,7 +3,8 @@
 two holders (intake-page, then intake-backend); it refuses an unpinned image, the zero placeholder pin and
 an image id that is not its pin's digest; the plan for add, only and deploy, what each step sends where and
 in which order, and each Stop; only's verify needs each bot check's OK line (asyla #2410) whenever compose.yml
-sets that service's Turnstile key; and sheet-deploy, intake-sheet's alone (asyla #2472). No SSH and no network: build_host.ssh is replaced by a stand-in that answers
+sets that service's Turnstile key; sheet-deploy, intake-sheet's alone (asyla #2472); and research-deploy,
+dog-research's alone (asyla #2579). No SSH and no network: build_host.ssh is replaced by a stand-in that answers
 per command and records each call; deploy's start is `breeding-research.sh intake-up` over that same
 stand-in (no build_host.py, no value); any subprocess.run fails the test. compose.yml is a temporary one
 with fixture pins (COMPOSE patched). The harness is test_d06_living_ops_holder.py's.
@@ -45,6 +46,13 @@ SWANT = "gitea.asyla.org/personal/breeding-research:" + "f" * 40 + "@" + SIID
 SHEET_TEXT = f"  intake-sheet:\n    # the dog-info Sheets job\n    image: {SWANT}\nvolumes:\n"
 SHEET_OK = "[INFO] intake-sheet logged in to OpenBao by its SPIFFE identity and its database password is there"
 SHEET_UP_OUT = "[INFO] intake-sheet and its relay started\n"
+# research-deploy's (asyla #2579): the "Dog research" Sheet's job; RESEARCH_TEXT goes before SHEET_TEXT.
+RSID = "spiffe://theorg.asyla.org/d03/breeding-research/dog-research"
+RIID = "sha256:" + "b" * 64
+RWANT = "gitea.asyla.org/personal/breeding-research:" + "9" * 40 + "@" + RIID
+RESEARCH_TEXT = f"  dog-research:\n    # the Dog research Sheet's job\n    image: {RWANT}\n"
+RESEARCH_OK = "[INFO] dog-research logged in to OpenBao by its SPIFFE identity and its database password is there"
+RESEARCH_UP_OUT = "[INFO] dog-research started\n"
 OK =bh_.VERIFY_OKS["intake-page"]
 BOK = bh_.VERIFY_OKS["intake-backend"]
 OK_LINE = f"{OK} (saving ready; started 2026-12-15T12:00:00Z; image {IID})"
@@ -158,7 +166,9 @@ class BreedingResearchHolderTest(unittest.TestCase):
                          ("d03", "breeding-research", ("intake-page", "intake-backend"), "d05",
                           "workload-identity"))
         self.assertEqual(bh_.SHEET, "intake-sheet")
-        self.assertEqual(bh_.SPIFFE_IDS, {"intake-page": SID, "intake-backend": BSID, "intake-sheet": SSID})
+        self.assertEqual(bh_.RESEARCH, "dog-research")
+        self.assertEqual(bh_.SPIFFE_IDS, {"intake-page": SID, "intake-backend": BSID, "intake-sheet": SSID,
+                                          "dog-research": RSID})
         self.assertEqual(bh_.HOLDER_LOCK_WAIT, 60)
         self.assertEqual(bh_.HOLDER_TIMEOUT, {"add": 285, "only": 90})
         self.assertEqual((bh_.IMAGES_TIMEOUT, bh_.IMAGE_ID_TIMEOUT, bh_.INTAKE_UP_TIMEOUT, bh_.VERIFY_TIMEOUT),
@@ -168,7 +178,8 @@ class BreedingResearchHolderTest(unittest.TestCase):
 
     def test_spiffe_ids_are_d05s(self):
         roles = json.loads((REPO / "d05/apps/workload-identity/hostid/spiffe-roles.json").read_text())
-        for svc, sid in (("intake-page", SID), ("intake-backend", BSID), ("intake-sheet", SSID)):
+        for svc, sid in (("intake-page", SID), ("intake-backend", BSID), ("intake-sheet", SSID),
+                         ("dog-research", RSID)):
             with self.subTest(service=svc):
                 mine = [h for h in roles["holders"]
                         if (h["host"], h["stack"], h["service"]) == ("d03", "breeding-research", svc)]
@@ -751,7 +762,7 @@ class BreedingResearchHolderTest(unittest.TestCase):
             self.assertRegex(text, rf"(?m)^  [a-z |-]*\b{switch}\b[a-z |-]*\)$")
         wait = int(re.search(r'INTAKE_WAIT_S="\$\{BREEDING_RESEARCH_INTAKE_WAIT_S:-(\d+)\}"', text).group(1))
         alarm = int(re.search(r"signal\.alarm\(([1-9]\d*)\)", check).group(1))
-        self.assertGreater(bh_.SHEET_VERIFY_TIMEOUT, wait + alarm + 60)
+        self.assertGreater(bh_.JOB_VERIFY_TIMEOUT, wait + alarm + 60)
 
     def test_real_compose_pins_intake_sheet(self):
         self.assertRegex(bh_.pin("intake-sheet", self.real_compose), bh_.PIN_REF)
@@ -852,6 +863,128 @@ class BreedingResearchHolderTest(unittest.TestCase):
                 self.assertEqual(self.run_main([how], self.ok_answers(how), env={}), plain)
                 self.assertEqual(plain[0], 0, plain[2])
                 self.assertNotIn("intake-sheet", plain[1] + str(plain[3]))
+
+    # ---- research-deploy (asyla #2579): sheet-deploy's steps for dog-research alone
+    RESEARCH_CALLS = [
+        ("d03", f"{SCRIPT} images", None, False, 900),
+        ("d03", f"{SCRIPT} image-id dog-research", None, False, 60),
+        ("d05", f"{D05} holder-image add {RSID} {RIID}", None, True, 285),
+        ("d03", f"{SCRIPT} research-up", None, False, 300),
+        ("d03", f"{SCRIPT} research-verify", None, False, 480),
+        ("d05", f"{D05} holder-image only {RSID} {RIID}", None, True, 90)]
+
+    def research_main(self, change=None, argv=("research-deploy",)):
+        """main(ARGV) with dog-research and intake-sheet in compose.yml; every step answers well but for
+        CHANGE's."""
+        self.compose.write_text(compose_text(WANT).replace("volumes:\n", RESEARCH_TEXT + SHEET_TEXT))
+        answers = {" images": (0, f"postgres:17\n{BWANT}\n{WANT}\n{SWANT}\n{RWANT}\n", ""),
+                   " image-id dog-research": (0, RIID + "\n", ""), " holder-image add ": (0, "", ""),
+                   " research-up": (0, RESEARCH_UP_OUT, ""), " research-verify": (0, RESEARCH_OK + "\n", ""),
+                   " holder-image only ": (0, "", "")}
+        answers.update(change or {})
+        return self.run_main(list(argv), answers, env={})
+
+    def test_research_ok_line_and_switches_are_breeding_research_shs(self):
+        self.assertEqual(bh_.RESEARCH_VERIFY_OK, RESEARCH_OK)
+        app = REPO / "d03/apps/breeding-research"
+        self.assertIn(RESEARCH_OK, (app / "intake-sheet-check.sh").read_text())
+        text = (app / "breeding-research.sh").read_text()
+        for switch in ("research-up", "research-verify"):   # in the case that runs do_<switch>
+            self.assertRegex(text, rf"(?m)^  [a-z |-]*\b{switch}\b[a-z |-]*\)$")
+
+    def test_real_compose_pins_dog_research_or_zero(self):
+        lines = [ln for ln in bh_.service_lines("dog-research", self.real_compose) if ln.startswith("    image: ")]
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0].split(":", 1)[1].strip(), rf"^{bh_.PIN_REF.pattern}$")
+
+    def test_research_deploy(self):
+        rc, out, err, calls = self.research_main()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(calls, self.RESEARCH_CALLS)   # and so no other holder's id, and no sheet-up
+        self.assertIn("5 image(s) ready on d03, the dog-research pin among them", out)
+        self.assertIn("research-up (dog-research alone on d03)", out)
+        self.assertIn(RESEARCH_UP_OUT, out)
+        self.assertIn(RESEARCH_OK, out.splitlines())
+        self.assertIn(f"[INFO] d05 accepts {RIID} for the dog-research too", out)
+        self.assertIn(f"[INFO] d05 accepts only {RIID} for the dog-research", out)
+        self.assertNotIn("intake-", out)
+        self.assertNotIn("[ERROR]", err)
+
+    def test_research_deploy_dry_run(self):
+        rc, out, err, calls = self.research_main(argv=("research-deploy", "--dry-run"))
+        self.assertEqual((rc, calls), (0, []), err)
+        self.assertTrue(out.startswith("breeding_research_holder.py research-deploy: dog-research on d03\n"
+                                       f"  dog-research: {RSID}, image {RWANT}\n"), out)
+        steps = self.steps(out)
+        self.assertEqual(len(steps), len(self.RESEARCH_CALLS), out)
+        for line, (host, command, *_) in zip(steps, self.RESEARCH_CALLS):
+            self.assertIn(f"{host}: " + command.replace(f" {RIID}", " <dog-research id>"), line)
+        self.assertIn(f"it must list {RWANT}", steps[0])
+        self.assertIn(RIID, steps[1])
+        self.assertIn("(dog-research alone; no value)", steps[3])
+        self.assertIn(repr(RESEARCH_OK), steps[4])
+        self.assertIn("DRY RUN: nothing contacted", out)
+
+    def test_research_deploy_failed_step_stops_the_rest(self):
+        nothing = "dog-research on d03 and d05's list are as they were"
+        still = ("holder-image only did not run: d05 still accepts every image it lists for dog-research, the new one "
+                 "too; intake-page, intake-backend, intake-sheet and its relay are as they were")
+        for marker, n, step, left in (
+                (" images", 1, "images", nothing),
+                (" image-id dog-research", 2, "image-id", nothing),
+                (" holder-image add ", 3, "holder-image add dog-research", "dog-research on d03 is as it was"),
+                (" research-up", 4, "research-up", still),
+                (" research-verify", 5, "research-verify", still),
+                (" holder-image only ", 6, "holder-image only dog-research", "d05 may still accept its older images")):
+            for answer, why in (((1, "", "its own line\n"), "exit 1"),
+                                ((subprocess.TimeoutExpired, "", ""), "no end on d0")):
+                with self.subTest(step=step, why=why):
+                    rc, out, err, calls = self.research_main({marker: answer})
+                    self.assertEqual((rc, calls), (1, self.RESEARCH_CALLS[:n]))
+                    line = self.one_error(err, step)
+                    self.assertIn(why, line)
+                    self.assertIn(left, line)
+
+    def test_research_deploy_old_tree_on_d03(self):
+        for marker, n in ((" image-id dog-research", 2), (" research-up", 4), (" research-verify", 5)):
+            with self.subTest(step=marker):
+                rc, out, err, calls = self.research_main({marker: (1, "", "Usage: breeding-research.sh build|...\n")})
+                self.assertEqual((rc, len(calls)), (1, n))
+                self.assertIn("build_host.py d03 build --only bootstrap --apply",
+                              self.one_error(err, marker.split()[0]))
+
+    def test_research_deploy_verify_needs_its_own_ok_line_whole_on_stdout(self):
+        for out_text, err_text in (("", ""), (f"{RESEARCH_OK} not\n", ""), (f"{SHEET_OK}\n", ""),
+                                   ("", f"{RESEARCH_OK}\n")):
+            with self.subTest(out=out_text, err=err_text):
+                rc, out, err, calls = self.research_main({" research-verify": (0, out_text, err_text)})
+                self.assertEqual((rc, len(calls)), (1, 5))
+                self.assertIn(repr(RESEARCH_OK), self.one_error(err, "research-verify"))
+
+    def test_research_deploy_needs_its_own_pin_only(self):
+        for image in ("gitea.asyla.org/personal/breeding-research:latest",
+                      f"gitea.asyla.org/personal/breeding-research:{'0' * 40}@{ZERO}"):
+            with self.subTest(image=image):
+                self.compose.write_text(compose_text(WANT).replace(
+                    "volumes:\n", RESEARCH_TEXT.replace(RWANT, image) + SHEET_TEXT))
+                rc, out, err, calls = self.run_main(["research-deploy"], {})
+                self.assertEqual((rc, calls), (1, []))
+                self.assertIn("the dog-research image", self.one_error(err, "compose.yml"))
+        self.compose.write_text(compose_text(None, None).replace("volumes:\n", RESEARCH_TEXT + "volumes:\n"))
+        self.assertEqual(self.run_main(["research-deploy", "--dry-run"], {})[0], 0)   # the others' pins are not read
+
+    def test_the_other_forms_never_touch_dog_research(self):
+        for how in ("add", "only", "deploy"):
+            with self.subTest(how=how):
+                self.compose.write_text(compose_text(WANT).replace("volumes:\n", RESEARCH_TEXT + SHEET_TEXT))
+                rc, out, err, calls = self.run_main([how], self.ok_answers(how), env={})
+                self.assertEqual(rc, 0, err)
+                self.assertNotIn("dog-research", out + str(calls))
+        plain = self.sheet_main()
+        with mock.patch(f"{__name__}.SHEET_TEXT", RESEARCH_TEXT + SHEET_TEXT):
+            self.assertEqual(self.sheet_main(), plain)
+        self.assertEqual(plain[0], 0, plain[2])
+        self.assertNotIn("dog-research", plain[1] + str(plain[3]))
 
 
 if __name__ == "__main__":
