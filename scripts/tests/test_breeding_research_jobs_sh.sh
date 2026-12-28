@@ -135,7 +135,7 @@ for n, s in jobs.items():
 # The AKC sign-in viewer (:6080) is reached only by the Caddy of internal-access: no port, the app network alone.
 assert browser in jobs
 assert list(jobs[browser]["networks"]) == ["breeding_research_net"]
-assert set(jobs[browser]["environment"]) == {"TZ", "JOBS_DIR", "DSF_DATABASE_URL"}
+assert set(jobs[browser]["environment"]) == {"TZ", "JOBS_DIR", "INBOX_EXTRA", "DSF_DATABASE_URL"}
 # The dog-info page retention purge (personal #2379): as rasdata, the app network and the dsf login by name only.
 for n in ("job-rasdata", "job-intake_purge"):
     assert n in jobs, n

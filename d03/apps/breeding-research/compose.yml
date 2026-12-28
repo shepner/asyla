@@ -665,6 +665,9 @@ services:
     environment:
       - TZ=${LOCAL_TZ:-America/Chicago}
       - JOBS_DIR=/data/jobs
+      # Its last step: what the matched inbox rows have and Dogs Global has no field for goes into dsf's dog_extra_
+      # tables. On since 2026-12-27 (operator's yes); INBOX_EXTRA=off stops that step alone.
+      - INBOX_EXTRA=on
       # Name only: breeding-research.sh sets it. The job names its database (dsf) itself.
       - DSF_DATABASE_URL
     volumes:

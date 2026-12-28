@@ -624,6 +624,9 @@ user's, 0700), in the nightly mirror.
   the VPN and sign in to AKC in the browser there (MFA included). The viewer runs only until the sign-in is done (or 12 h), and
   only internal-access's Caddy reaches it; nothing is in external-access. A block or error stops the job (as above). The rest is
   the breeding-research repo's `docs/akc-littermates-d03.md`.
+  Its last step puts what the matched `inbox` rows have and Dogs Global has no field for into `dsf`'s `dog_extra_` tables:
+  on since 2026-12-27 (the operator's yes), `INBOX_EXTRA=on` in compose.yml. To switch that step off: `INBOX_EXTRA=off`
+  there, on d03, then `jobs up akc_littermates`.
 - `breeding-research.sh jobs run NAME` starts it now, once; the schedule stays.
 - A weekly `refresh` or a reboot interrupts a job; it goes on where it was.
 
