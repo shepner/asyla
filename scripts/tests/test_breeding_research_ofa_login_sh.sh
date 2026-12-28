@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline test of breeding-research.sh's ofa_login (the OFA page's login to dsf) with a stand-in docker:
+# Offline test of breeding-research.sh's page_logins (the OFA and Capture dog pages' logins to dsf) with a stand-in docker:
 #   bash scripts/tests/test_breeding_research_ofa_login_sh.sh
 # Passwords are made up. Nothing is contacted, started or changed.
 set -uo pipefail
@@ -38,10 +38,12 @@ case "$*" in
   *" ps "*postgres) [ -e "$T/down" ] || echo pgid ;;
   *" ps "*breeding-research) [ -e "$T/down" ] || echo appid ;;
   "inspect "*pgid) echo "POSTGRES_PASSWORD=stub" ;;
-  "inspect "*appid) cat "$T/app_env" 2>/dev/null ;;
+  # as docker's template does: only the variable it names
+  "inspect "*appid) grep "^$(sed -n 's/.*0) "\([A-Z_]*\)".*/\1/p' <<<"$*")=" "$T/app_env" 2>/dev/null ;;
   "image inspect "*) exit 0 ;;
   *" down"*) touch "$T/down" ;;
-  *" up "*) printf '%s' "${DSF_OFA_DATABASE_URL-unset}" >"$T/given" ;;
+  *" up "*) printf '%s' "${DSF_OFA_DATABASE_URL-unset}" >"$T/given"
+             printf '%s' "${DSF_CAPTURE_DATABASE_URL-unset}" >"$T/given_capture" ;;
 esac
 exit 0
 D
@@ -50,7 +52,7 @@ chmod +x "$TMP/bin/docker"
 # run COMMAND [NAME=VALUE...]: what compose got is in $TMP/given, all output in $TMP/out
 run() {
   local cmd="$1"; shift
-  rm -f "$TMP/down" "$TMP/given" "$TMP/argv"
+  rm -f "$TMP/down" "$TMP/given" "$TMP/given_capture" "$TMP/argv"
   env -i PATH="$TMP/bin:$PATH" HOME="$TMP/home" T="$TMP" DOCKER_DL="$TMP/dl" "$@" \
     bash "$TMP/app/breeding-research.sh" "$cmd" >"$TMP/out" 2>&1 </dev/null
 }
@@ -78,6 +80,22 @@ check "  never shown" "$(shown "$new")" 0
 run up BREEDING_RESEARCH_OFA_PASSWORD="$odd"
 check "a password that needs encoding is not used, up works" "$?/$(given)" "0/"
 check "  never shown" "$(shown "$odd")" 0
+
+# The Capture dog page's login, beside the OFA page's
+capture() { cat "$TMP/given_capture" 2>/dev/null || echo "compose up not reached"; }
+c_old=kept-capture-madeup; c_new=new-capture-madeup
+C_KEPT="postgresql://breeding_research_dogs_global:$c_old@breeding-research-postgres:5432/dsf"
+C_NEW="postgresql://breeding_research_dogs_global:$c_new@breeding-research-postgres:5432/dsf"
+run up BREEDING_RESEARCH_DOGS_GLOBAL_PASSWORD="$c_new"
+check "Capture dog: the first deploy gives its login and keeps OFA's" "$?/$(capture)/$(given)" "0/$C_NEW/$KEPT"
+check "  never shown" "$(shown "$c_new")" 0
+printf 'DSF_CAPTURE_DATABASE_URL=%s\n' "$C_KEPT" >>"$TMP/app_env"
+for cmd in up refresh restart; do
+  run "$cmd"
+  check "$cmd without passwords keeps both" "$?/$(capture)/$(given)" "0/$C_KEPT/$KEPT"
+done
+run up BREEDING_RESEARCH_OFA_PASSWORD="$new"
+check "OFA's new password leaves Capture dog's" "$?/$(capture)/$(given)" "0/$C_KEPT/$NEW"
 
 [ "$fails" = 0 ] && echo "all cases passed"
 exit "$((fails > 0))"

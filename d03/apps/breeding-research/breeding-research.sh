@@ -202,38 +202,44 @@ pg_password() {
   DATABASE_URL="postgresql://$PG_USER:$POSTGRES_PASSWORD@$PG_CONTAINER:5432/$PG_DB"
   DSF_DATABASE_URL="$DATABASE_URL"   # the jobs': the same server; they name their database
   export BREEDING_RESEARCH_PG_PASSWORD POSTGRES_PASSWORD DATABASE_URL DSF_DATABASE_URL
-  ofa_login
+  page_logins
 }
 
-# The web app's OFA page has a login of its own in the dsf database (role breeding_research_ofa: reads
-# what the page shows, adds OFA rows, changes and deletes nothing; made by the breeding-research
-# repo's scripts/dsf_ofa_login.py). Its password is BREEDING_RESEARCH_OFA_PASSWORD, from a deploy
-# (d03/host.toml start_env_optional), else what the app's container has, running or stopped, as in
-# pg_password. Optional: with neither, or a password that would need encoding, DSF_OFA_DATABASE_URL is
-# empty, the app starts as before, with a [WARN], and only that page has no connection. Never printed.
-ofa_login() {
-  local id v=""
-  if [ -n "${BREEDING_RESEARCH_OFA_PASSWORD:-}" ]; then
-    case "$BREEDING_RESEARCH_OFA_PASSWORD" in
+# Two pages of the web app have a login of their own in the dsf database, made by the breeding-research
+# repo: /ofa has breeding_research_ofa (scripts/dsf_ofa_login.py: reads what the page shows, adds OFA rows,
+# changes and deletes nothing), and /dogs-global ("Capture dog") has breeding_research_dogs_global
+# (scripts/dsf_dogs_global_login.py: adds captures, updates the Dogs Global records, deletes nothing).
+page_logins() {
+  page_login BREEDING_RESEARCH_OFA_PASSWORD DSF_OFA_DATABASE_URL breeding_research_ofa "the OFA page"
+  page_login BREEDING_RESEARCH_DOGS_GLOBAL_PASSWORD DSF_CAPTURE_DATABASE_URL breeding_research_dogs_global "the Capture dog page"
+}
+
+# page_login PASSWORD_NAME URL_NAME ROLE PAGE: exports URL_NAME for compose.yml. The password is PASSWORD_NAME,
+# from a deploy (d03/host.toml start_env_optional), else what the app's container has, running or stopped, as in
+# pg_password. Optional: with neither, or a password that would need encoding, URL_NAME is empty, the app
+# starts as before, with a [WARN], and only that page has no connection. Never printed.
+page_login() {
+  local id v="" password="${!1:-}" kept="${!2:-}"
+  if [ -n "$password" ]; then
+    case "$password" in
       *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-]*)
-        echo "[WARN] BREEDING_RESEARCH_OFA_PASSWORD has a character outside A-Za-z0-9._~-; not used" >&2 ;;
-      *) v="postgresql://breeding_research_ofa:$BREEDING_RESEARCH_OFA_PASSWORD@$PG_CONTAINER:5432/dsf" ;;
+        echo "[WARN] $1 has a character outside A-Za-z0-9._~-; not used" >&2 ;;
+      *) v="postgresql://$3:$password@$PG_CONTAINER:5432/dsf" ;;
     esac
-  elif [ -n "${DSF_OFA_DATABASE_URL:-}" ]; then
-    v="$DSF_OFA_DATABASE_URL"  # read earlier in this run: restart comes here again after `down`
+  elif [ -n "$kept" ]; then
+    v="$kept"  # read earlier in this run: restart comes here again after `down`
   else
     id="$(run_compose ps -aq breeding-research 2>/dev/null </dev/null)" || id=""
     id="${id%%$'\n'*}"
     if [ -n "$id" ]; then
-      v="$(docker inspect -f '{{range .Config.Env}}{{if eq (index (split . "=") 0) "DSF_OFA_DATABASE_URL"}}{{.}}{{end}}{{end}}' "$id" 2>/dev/null </dev/null)" || v=""
-      v="${v#DSF_OFA_DATABASE_URL=}"
+      v="$(docker inspect -f '{{range .Config.Env}}{{if eq (index (split . "=") 0) "'"$2"'"}}{{.}}{{end}}{{end}}' "$id" 2>/dev/null </dev/null)" || v=""
+      v="${v#"$2"=}"
     fi
   fi
   if [ -z "$v" ]; then
-    echo "[WARN] BREEDING_RESEARCH_OFA_PASSWORD is not set and the app's container has no login to keep: the OFA page gets no connection" >&2
+    echo "[WARN] $1 is not set and the app's container has no login to keep: $4 gets no connection" >&2
   fi
-  DSF_OFA_DATABASE_URL="$v"
-  export DSF_OFA_DATABASE_URL
+  export "$2=$v"
 }
 
 pg_running() {

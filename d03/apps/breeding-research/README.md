@@ -64,6 +64,15 @@ says it has no connection. Dumps carry no roles or grants (`--no-acl`), so after
 run the script again: it makes the role, its rights and its password, and is safe to repeat.
 Offline test: `scripts/tests/test_breeding_research_ofa_login_sh.sh`.
 
+### The Capture dog page's login
+
+The app's page `/dogs-global` (the operator's "Capture dog" button) has one too, in the same way:
+`breeding_research_dogs_global` (`DSF_CAPTURE_DATABASE_URL`), made by the breeding-research repo's
+`scripts/dsf_dogs_global_login.py --apply`, password `BREEDING_RESEARCH_DOGS_GLOBAL_PASSWORD` (OpenBao). It
+adds captures and updates the Dogs Global records, deletes nothing, and cannot read the operator's notes. The
+bookmark's key comes from this password: after a new one the operator drags a new button from the page. Same
+offline test.
+
 ### The dog-info backend
 
 Service `intake-backend` (container `breeding-research-intake-backend`, port 8090, no host port) runs

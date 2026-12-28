@@ -63,7 +63,7 @@ VERIFY_OUT = (f"[INFO] intake-page healthy on compose.yml's image {IID} (started
 INTAKE_UP_OUT = "[INFO] Recreating intake-backend and intake-page alone on compose.yml's pins (--no-deps)\n"
 # d03/host.toml's start values (start_env and start_env_optional): the test sets the first, and none may
 # be sent or printed (deploy needs none).
-START_NAMES = ("BREEDING_RESEARCH_PG_PASSWORD", "BREEDING_RESEARCH_OFA_PASSWORD",
+START_NAMES = ("BREEDING_RESEARCH_PG_PASSWORD", "BREEDING_RESEARCH_OFA_PASSWORD", "BREEDING_RESEARCH_DOGS_GLOBAL_PASSWORD",
                "BREEDING_RESEARCH_INTAKE_PASSWORD", "BREEDING_RESEARCH_INTAKE_BACKEND_KEY")
 PG_VALUE = "stub"
 

@@ -153,10 +153,11 @@ name = "breeding-research"
 # container's own (pg_password), so they need no OpenBao. A replica gets none either, so its up refuses.
 start = ["up"]
 start_env = ["BREEDING_RESEARCH_PG_PASSWORD"]
-# The OFA page's login to dsf (asyla #2263). Optional: without it the container's own is kept.
+# The OFA page's login to dsf (asyla #2263) and the Capture dog page's (operator, 2026-12-28). Optional:
+# without one the container's own is kept.
 # The dog-info backend's login and key are no longer sent: it reads both from OpenBao by its SPIFFE
 # identity and refuses to start with either in its environment (personal #2290 section 5a).
-start_env_optional = ["BREEDING_RESEARCH_OFA_PASSWORD"]
+start_env_optional = ["BREEDING_RESEARCH_OFA_PASSWORD", "BREEDING_RESEARCH_DOGS_GLOBAL_PASSWORD"]
 verify = ["verify"]
 # tc-datalogger's Event Targets step reads the FFScouter key from TC_API_KEY_FFSCOUTER in
 # tc-user-events-pipeline. It is resolved from OpenBao on the workstation and sent over SSH stdin
