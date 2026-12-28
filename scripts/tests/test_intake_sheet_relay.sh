@@ -126,7 +126,8 @@ def as_research(value):
 
 research, twin = services["dog-research"], as_research(job)
 twin["image"] = research["image"]
-check("dog-research: as intake-sheet but for its names, addresses, and image", research, twin)
+twin["environment"]["DOGS_GLOBAL_UPDATES"] = "on"  # it also keeps the Sheet "Dogs Global updates" (operator, 2026-12-28)
+check("dog-research: as intake-sheet but for its names, addresses, image, and the updates Sheet", research, twin)
 check("dog-research: image pinned by tag and digest",
       bool(re.fullmatch(r"gitea\.asyla\.org/personal/breeding-research:[0-9a-f]{40}@sha256:[0-9a-f]{64}", research["image"])), True)
 

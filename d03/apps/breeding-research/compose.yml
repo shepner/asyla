@@ -583,8 +583,8 @@ services:
   # No depends_on: starting it must never recreate postgres or the relay (breeding-research.sh research-up).
   dog-research:
     # Pin: of its own, as intake-sheet's; d05 gives the identity only for an image id it lists.
-    # breeding-research main 33f7711 (CI run 43560).
-    image: gitea.asyla.org/personal/breeding-research:33f771192105d4027294c246da697d52b4e84eea@sha256:1e592be190aa058fd66000fad9ecfdb1a1f0ce52263a9c2ab37c7122214c4aa8
+    # breeding-research main 3eb9364 (CI run 460).
+    image: gitea.asyla.org/personal/breeding-research:3eb9364f596062207410be390193b8e4ff86e41f@sha256:a8504109f686352279b1d5957418174711b761d6d092183ac221d52a62249687
     container_name: breeding-research-dog_research
     command: ["python", "scripts/job_runner.py", "dog_research"]
     restart: unless-stopped
@@ -601,6 +601,8 @@ services:
       - JOBS_DIR=/data/jobs
       # None of these is a secret, and none is name-only: the job takes nothing from the caller's environment.
       - DOG_RESEARCH=on
+      # It also keeps the Google Sheet "Dogs Global updates" in step with dsf (operator, 2026-12-28).
+      - DOGS_GLOBAL_UPDATES=on
       - DOG_RESEARCH_SECRETS=spiffe
       - OPENBAO_ADDR=https://vault.asyla.org
     # As intake-sheet's: OpenBao is Caddy on dsf-sheet-vault; Google's hosts are the relay.

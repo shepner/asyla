@@ -353,7 +353,9 @@ Offline tests: `scripts/tests/test_breeding_research_sheet_up_sh.sh`, `test_inta
 `dog_research` job, on a digest pin of its own. It answers searches typed into the Google Sheet "Dog research" from
 the live `dsf` database; what it does and who sees it is in the breeding-research repo's `docs/dog-research.md`.
 **It is on** since 2026-12-27 (the operator's yes, asyla #2579): compose.yml has `DOG_RESEARCH=on`. Switched off, it
-runs, and asks neither Google nor the database anything. As
+runs, and asks neither Google nor the database anything. With `DOGS_GLOBAL_UPDATES=on` (since 2026-12-28, the
+operator's yes) it also keeps the Google Sheet "Dogs Global updates" in step with `dsf`; `off` there and `research-up`
+stops only that. As
 `intake-sheet`, it reads its database password and Google's three records from OpenBao by its SPIFFE identity.
 
 - **On:** only on the operator's own yes. Set `DOG_RESEARCH=on` in compose.yml, on d03, then `research-up`; for a new
@@ -610,7 +612,7 @@ user's, 0700), in the nightly mirror.
 | `akc_littermates` | AKC Breeder Toolkit: opens Manage Dogs (keeps the sign-in alive), then that day's share of the littermate recheck (each possible number of a litter under 183 days old, once a week), stored in `dsf` | daily, a different time each day between 07:00 and 22:00 |
 | `intake_purge` | deletes intake conversations older than 348 days (348 + 1 + 16 days of backups = 365) | daily, 06:30 |
 | `intake_sheet` | the dog-info Sheets job: on since 2026-12-24. Its service is `intake-sheet`, not `job-intake_sheet`, on a digest pin and networks of its own ("The dog-info Sheets job", above) | at most 5 minutes after its last run |
-| `dog_research` | answers searches in the Google Sheet "Dog research". Its service is `dog-research`, not `job-dog_research`, on a digest pin of its own and `intake-sheet`'s networks ("The "Dog research" Sheet's job", above) | off |
+| `dog_research` | answers searches in the Google Sheet "Dog research", and keeps the Sheet "Dogs Global updates" in step. Its service is `dog-research`, not `job-dog_research`, on a digest pin of its own and `intake-sheet`'s networks ("The "Dog research" Sheet's job", above) | off |
 
 - `breeding-research.sh jobs`: each job's state, last and next run. Its output is in `job.log`.
 - A job that meets a block, an error or anything unexpected stops and is **not** started again, on any
