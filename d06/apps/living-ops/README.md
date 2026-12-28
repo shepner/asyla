@@ -5,11 +5,11 @@ from Vikunja, by its SPIFFE identity and writes `data.json` every 60 s, the one-
 of the hub's files it reads its structure from, `oauth2-proxy`, which reads its two secrets from
 OpenBao by its own SPIFFE identity and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
-`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `7e73be5c`
-(`7e73be5ce1ae967912f1be0d0356d7df851ffdb1`, living-ops PR #30's merge: routine checks named, closed tickets as sand),
+`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `353a7d73`
+(`353a7d73dc6c2d28e3c50247bf85fa5c3a806fd5`, living-ops PR #31's merge: a stuck Staff shown as a problem),
 for asyla #1948, #2192, #2209 and #2238 (theOrg's hand-offs, theOrg #1947, #1635, #1638 and #2171).
-From `cae6625b` (tag `20261227211831`), the pin before it, that commit changes only the collector's Python
-and the page (below, Routine checks). Those four files, nginx's config and
+From `7e73be5c` (tag `20261228152950`), the pin before it, that commit changes only the collector's Python
+and the page (below, A stuck Staff). Those four files, nginx's config and
 `oauth2-proxy/` are unchanged, so nothing but the pins moves here. theOrg's own `deploy.sh`
 does not run here.
 
@@ -235,7 +235,7 @@ Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
 `living_ops_holder.py only` waits for both OK lines and exit 0 before d05 drops older image ids.
 
 Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from theOrg's
-`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2, aaf40a5d, cae6625b and 7e73be5c):
+`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2, aaf40a5d, cae6625b, 7e73be5c and 353a7d73):
 
 - `svid unavailable` and `HTTP <code>` are never in `docker logs`, as DEPLOY.md said; they are in
   `data.json` `live.errors` (e.g. `prometheus up: HTTP 403`). The log says `no JWT-SVID for
@@ -398,17 +398,32 @@ switch and no new credential.
   docker exec living-ops-collector-1 python3 -c 'import json; d=json.load(open("/data/data.json"))["live"]; a=d["activity"]; print(d["errors"], a and a.get("workers")); h=json.load(open("/data/history.json")); r=(h["activity"] or {}).get("routine"); print(h.get("errors"), r and {k: v and len(v) for k, v in r.items()})'
   ```
 
+## A stuck Staff (theOrg #2598)
+
+New with `353a7d73`. `activity.workers` in `history.json` says of each Staff worker since when it makes only routine
+checks, when it last claimed or finished a ticket, and when a ticket event last reached it, each with how much of that
+time was not read. It comes from the query of `activity.routine`, extended; the live reading has one small query more
+(`looked` and `no_pr` as 30 minute medians). At NOW the page marks a worker as stuck when it only checks and at least 24
+hours were read without work; what was not read is said to be unknown. No switch and no new credential.
+
+- **Check** a few minutes after a deploy, on d06 (it prints times, role names and error words; `None` until the first new
+  `history.json`):
+
+  ```bash
+  docker exec living-ops-collector-1 python3 -c 'import json; h=json.load(open("/data/history.json")); w=(h["activity"] or {}).get("workers"); print(h.get("errors")); [print(k, v) for k, v in (w or {"workers": None}).items()]'
+  ```
+
 - **The way back** is the three pins before it, all three together: revert this change's commit, merge, then
-  steps 3 and 4 of A new theOrg build (below). Tag `20261227211831`, and in `compose.yml`'s order:
+  steps 3 and 4 of A new theOrg build (below). Tag `20261228152950`, and in `compose.yml`'s order:
 
   ```text
-  living-ops-collector     sha256:7dcadee5f5469f369f8276c5dc3afe9fe72c7875a2bf5d583911e021d30e3f73
-  living-ops-oauth2-proxy  sha256:681f9fead6c3a8aa5621ac27ea940494fbdfc66683e03336aad98254012924f8
-  living-ops-nginx-tls     sha256:a3e770c931cdad7de507b136573fbfb5f6ba34d890dd57348128491e9ba509b0
+  living-ops-collector     sha256:c4465e1529f9148743d40d821d61d7397acb0e51ad38dacbc65b0ec1df893902
+  living-ops-oauth2-proxy  sha256:67e909fbcc0933c29422e0e2035606711f42f9063e2d2d366a17788a9da461ba
+  living-ops-nginx-tls     sha256:39a0e67cffc2fb3ccad671a7b87f41b6833d5783ef11735abd04da028ca7cc56
   ```
 
   Once master no longer pins them, the registry keeps them only until they are 7 days old (built
-  2026-12-27 21:18Z).
+  2026-12-28 15:29Z).
 
 ## The route (asyla #1637)
 
