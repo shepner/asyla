@@ -391,10 +391,11 @@ more range query for each of its two grids. The page draws those calls like all 
 said only when every counter it rests on was read; otherwise the calls are plain calls with no reason given. There is no
 switch and no new credential.
 
-- **Check** after a deploy, on d06 (it prints counts, role names and error words):
+- **Check** a few minutes after a deploy, on d06 (it prints counts, role names and error words;
+  `routine` is `None` until the first new `history.json`):
 
   ```bash
-  docker exec living-ops-collector-1 python3 -c 'import json; a=json.load(open("/data/data.json"))["live"]["activity"]; print(a and a.get("workers")); h=json.load(open("/data/history.json")); r=(h["activity"] or {}).get("routine"); print(h.get("errors"), r and {k: v and len(v) for k, v in r.items()})'
+  docker exec living-ops-collector-1 python3 -c 'import json; d=json.load(open("/data/data.json"))["live"]; a=d["activity"]; print(d["errors"], a and a.get("workers")); h=json.load(open("/data/history.json")); r=(h["activity"] or {}).get("routine"); print(h.get("errors"), r and {k: v and len(v) for k, v in r.items()})'
   ```
 
 - **The way back** is the three pins before it, all three together: revert this change's commit, merge, then
