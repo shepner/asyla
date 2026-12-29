@@ -426,10 +426,10 @@ ring, and its legend stands also when the calls could not be read. No feed, quer
 
 ## Staff turns with and without their texts (theOrg #2653)
 
-New with `cd294338`, in the page alone. Three Staff workers record the full, redacted text of their turns since theOrg/staff
-PR #130 is deployed (theOrg #2171, the operator's yes of 2026-12-29); this page shows it in the Staff harness view. A turn
+New with `cd294338`, in the page alone. Once theOrg/staff PR #130 is deployed, three Staff workers record the full, redacted
+text of their turns (theOrg #2171, the operator's yes of 2026-12-29); this page shows it in the Staff harness view. A turn
 recorded without texts says so once and lists each text by name and size; a token count is told when its call has ended.
-No feed, query, switch or credential changes here. Longer turns need more memory: 137 MiB at most when measured in a
+No feed, query, switch or credential changes here. Longer turns need more collector memory: 137 MiB at most when measured in a
 container of 256 MiB, with made-up sources.
 
 - **Check** after a deploy: the page d06 serves has the sentence (prints `1`):
