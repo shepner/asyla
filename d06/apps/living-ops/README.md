@@ -5,11 +5,11 @@ from Vikunja, by its SPIFFE identity and writes `data.json` every 60 s, the one-
 of the hub's files it reads its structure from, `oauth2-proxy`, which reads its two secrets from
 OpenBao by its own SPIFFE identity and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
-`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `46eb03e0`
-(`46eb03e0f3ae8c1bce7932d16116fcd9199e925c`, living-ops PR #33's merge: a ticket's ember has its status colour),
+`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `cd294338`
+(`cd294338e16dc8dd943d0ca105fb74b444a396bd`, living-ops PR #34's merge: a Staff turn without texts says so once),
 for asyla #1948, #2192, #2209 and #2238 (theOrg's hand-offs, theOrg #1947, #1635, #1638 and #2171).
-From `353a7d73` (tag `20261228180610`), the pin before it, that commit changes only the page
-(below, Ticket embers in their status colour). Those four files, nginx's config and
+From `46eb03e0` (tag `20261229022719`), the pin before it, that commit changes only the page
+(below, Staff turns with and without their texts). Those four files, nginx's config and
 `oauth2-proxy/` are unchanged, so nothing but the pins moves here. theOrg's own `deploy.sh`
 does not run here.
 
@@ -235,7 +235,7 @@ Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
 `living_ops_holder.py only` waits for both OK lines and exit 0 before d05 drops older image ids.
 
 Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from theOrg's
-`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2, aaf40a5d, cae6625b, 7e73be5c, 353a7d73 and 46eb03e0):
+`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2, aaf40a5d, cae6625b, 7e73be5c, 353a7d73, 46eb03e0 and cd294338):
 
 - `svid unavailable` and `HTTP <code>` are never in `docker logs`, as DEPLOY.md said; they are in
   `data.json` `live.errors` (e.g. `prometheus up: HTTP 403`). The log says `no JWT-SVID for
@@ -424,17 +424,31 @@ ring, and its legend stands also when the calls could not be read. No feed, quer
   docker exec living-ops-nginx-1 grep -c 'function emberRing' /usr/share/nginx/html/index.html
   ```
 
+## Staff turns with and without their texts (theOrg #2653)
+
+New with `cd294338`, in the page alone. Once theOrg/staff PR #130 is deployed, three Staff workers record the full, redacted
+text of their turns (theOrg #2171, the operator's yes of 2026-12-29); this page shows it in the Staff harness view. A turn
+recorded without texts says so once and lists each text by name and size; a token count is told when its call has ended.
+No feed, query, switch or credential changes here. Longer turns need more collector memory: 137 MiB at most when measured in a
+container of 256 MiB, with made-up sources.
+
+- **Check** after a deploy: the page d06 serves has the sentence (prints `1`):
+
+  ```bash
+  docker exec living-ops-nginx-1 grep -c 'function hwKeptSay' /usr/share/nginx/html/index.html
+  ```
+
 - **The way back** is the three pins before it, all three together: revert this change's commit, merge, then
-  steps 3 and 4 of A new theOrg build (below). Tag `20261228180610`, and in `compose.yml`'s order:
+  steps 3 and 4 of A new theOrg build (below). Tag `20261229022719`, and in `compose.yml`'s order:
 
   ```text
-  living-ops-collector     sha256:52a1b4a539b61538c287e0b59cd51fb9d8eebcb9a60bf5619589566853803e35
-  living-ops-oauth2-proxy  sha256:746d303a48e4eac3933df372b543fbdf4cedc7364d7940245a195349b80967b9
-  living-ops-nginx-tls     sha256:59639067cd4e4252f63c8c1f643c7b3a5570575051ceef39e59014f17cd087ec
+  living-ops-collector     sha256:6fe96dc5f1315a8eb37e64eb5cad96952aad259d218eae966e1ae139599367e3
+  living-ops-oauth2-proxy  sha256:a8e83e7c6744b68dc79da04dfb1e61b6126550caa6769b2171677d5f609a2f96
+  living-ops-nginx-tls     sha256:55c194ce8db42455f7eb20d0d3f06c9b71192bc081519666f2740c58566658b9
   ```
 
   Once master no longer pins them, the registry keeps them only until they are 7 days old (built
-  2026-12-28 18:06Z).
+  2026-12-29 02:27Z).
 
 ## The route (asyla #1637)
 
