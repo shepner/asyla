@@ -621,8 +621,8 @@ user's, 0700), in the nightly mirror.
   operator decided.
 - To stop a job for good, or for now: `docker compose stop job-NAME` lasts until the next `up`
   (the weekly `refresh`); to keep it off, remove its service from `compose.yml`.
-- `akc_fastcat` loads `dsf` itself, all lists or none, and makes a new year's table (`akc_fastcat_dsf_<year>`) when AKC
-  first ranks dogs for it. After a stop the page AKC sent is in `jobs/akc_fastcat/pulls/<UTC time>/<year>/`; do not ask AKC
+- `akc_fastcat` loads `dsf` itself, all lists or none, into the one table `akc_fastcat_dsf` (its column `year` is `Lifetime`
+  or the year; a new year needs no new table). After a stop the page AKC sent is in `jobs/akc_fastcat/pulls/<UTC time>/<year>/`; do not ask AKC
   again to find out. The rest is in the breeding-research repo's `AGENTS.md` (AKC Fast CAT, monthly on d03).
 - `ofa_reminder` uses the OFA page's login (above), so it needs that. A test task for an hour:
   `docker exec -e JOB_DIR=/data/jobs/ofa_reminder breeding-research-ofa_reminder python scripts/ofa_reminder.py --test`.
