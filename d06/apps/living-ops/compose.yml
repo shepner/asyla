@@ -1,5 +1,5 @@
-# asyla's copy of theOrg living-ops docker-compose.yml at 46eb03e0f3ae8c1bce7932d16116fcd9199e925c
-# (PR #33's merge: a ticket's ember has its status colour, theOrg #2631; the file itself is unchanged
+# asyla's copy of theOrg living-ops docker-compose.yml at cd294338e16dc8dd943d0ca105fb74b444a396bd
+# (PR #34's merge: a Staff turn without texts says so once, theOrg #2653; the file itself is unchanged
 # since aaf40a5d, PR #28's merge: the collector's health check collector/health.py, its 256m, and recorded
 # history, on here; theOrg #1949, #2521; before it asyla #2238, #2209, #2192, theOrg #2171, #1638; theOrg
 # living-ops DEPLOY.md at that commit), for d06. asyla's changes:
@@ -77,7 +77,7 @@ services:
   collector:
     # d05 lists this image's id for the collector's SPIFFE ID (living_ops_holder.py). A new pin:
     # README.md, A new theOrg build.
-    image: gitea.asyla.org/theorg/living-ops-collector:20261229022719@sha256:6fe96dc5f1315a8eb37e64eb5cad96952aad259d218eae966e1ae139599367e3
+    image: gitea.asyla.org/theorg/living-ops-collector:20261229232903@sha256:03220d5796962bd2148b1caed20a9c443faefa6dc5534bbd35cb9f52f838b8c3
     container_name: living-ops-collector-1
     # An init as PID 1 (tini) forwards SIGTERM to the collector, which stops between cycles
     # (collect.py's handler) instead of being killed after the stop timeout.
@@ -155,7 +155,7 @@ services:
   oauth2-proxy:
     # d05 lists this image's id for oauth2-proxy's SPIFFE ID (living_ops_holder.py). A new pin:
     # README.md, A new theOrg build.
-    image: gitea.asyla.org/theorg/living-ops-oauth2-proxy:20261229022719@sha256:a8e83e7c6744b68dc79da04dfb1e61b6126550caa6769b2171677d5f609a2f96
+    image: gitea.asyla.org/theorg/living-ops-oauth2-proxy:20261229232903@sha256:8305904d47896564b837984c25368a8ec263b6c4f8cf4a10685f5ec8a6f94f68
     container_name: living-ops-oauth2-proxy-1
     init: true
     environment:
@@ -186,7 +186,7 @@ services:
   web:
     # living-ops.sh up refuses, touching no
     # container, until the TLS leaf is in living-ops-tls-certs (theOrg #1634): no self-signed fallback.
-    image: gitea.asyla.org/theorg/living-ops-nginx-tls:20261229022719@sha256:55c194ce8db42455f7eb20d0d3f06c9b71192bc081519666f2740c58566658b9
+    image: gitea.asyla.org/theorg/living-ops-nginx-tls:20261229232903@sha256:26d43a6ba029e2338c460a66c7e25ecb5c660ead5d61d4278080b2174a465408
     container_name: living-ops-nginx-1
     volumes:
       # The TLS leaf for living-ops.asyla.org (cert.pem with its chain, key.pem, root_ca.crt), which
