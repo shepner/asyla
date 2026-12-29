@@ -583,8 +583,8 @@ services:
   # No depends_on: starting it must never recreate postgres or the relay (breeding-research.sh research-up).
   dog-research:
     # Pin: of its own, as intake-sheet's; d05 gives the identity only for an image id it lists.
-    # breeding-research main 28b99b0 (CI run 44341).
-    image: gitea.asyla.org/personal/breeding-research:28b99b094cadb4d76f41175a5f14c7d07c796c93@sha256:e1ebfa7baebcc84701a821da26ececb05afa9157b926de2f46472e954a3b609f
+    # breeding-research main f479ee8 (CI run 44391).
+    image: gitea.asyla.org/personal/breeding-research:f479ee8edb398e1d890008c51eb73d31c573a991@sha256:28395acfa66e5eb6f626cee8220be54d5d474cbc6467ff1ca27f066b1ace2173
     container_name: breeding-research-dog_research
     command: ["python", "scripts/job_runner.py", "dog_research"]
     restart: unless-stopped
