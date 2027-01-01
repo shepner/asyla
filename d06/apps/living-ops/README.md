@@ -5,11 +5,11 @@ from Vikunja, by its SPIFFE identity and writes `data.json` every 60 s, the one-
 of the hub's files it reads its structure from, `oauth2-proxy`, which reads its two secrets from
 OpenBao by its own SPIFFE identity and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
-`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `cd294338`
-(`cd294338e16dc8dd943d0ca105fb74b444a396bd`, living-ops PR #34's merge: a Staff turn without texts says so once),
+`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `8d803284`
+(`8d803284f73bd7b2f4d4ab65d8ec686d17b06b13`, living-ops PR #37's merge: no empty box for an unlabelled host),
 for asyla #1948, #2192, #2209 and #2238 (theOrg's hand-offs, theOrg #1947, #1635, #1638 and #2171).
-From `46eb03e0` (tag `20261229022719`), the pin before it, that commit changes only the page
-(below, Staff turns with and without their texts). Those four files, nginx's config and
+From `cd294338` (tag `20261229232903`), the pin before it, that commit changes only the page here
+(below, No empty box for an unlabelled host). Those four files, nginx's config and
 `oauth2-proxy/` are unchanged, so nothing but the pins moves here. theOrg's own `deploy.sh`
 does not run here.
 
@@ -235,7 +235,7 @@ Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
 `living_ops_holder.py only` waits for both OK lines and exit 0 before d05 drops older image ids.
 
 Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from theOrg's
-`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2, aaf40a5d, cae6625b, 7e73be5c, 353a7d73, 46eb03e0 and cd294338):
+`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2, aaf40a5d, cae6625b, 7e73be5c, 353a7d73, 46eb03e0, cd294338 and 8d803284):
 
 - `svid unavailable` and `HTTP <code>` are never in `docker logs`, as DEPLOY.md said; they are in
   `data.json` `live.errors` (e.g. `prometheus up: HTTP 403`). The log says `no JWT-SVID for
@@ -438,17 +438,30 @@ container of 256 MiB, with made-up sources.
   docker exec living-ops-nginx-1 grep -c 'function hwKeptSay' /usr/share/nginx/html/index.html
   ```
 
+## No empty box for an unlabelled host (theOrg #2757)
+
+New with `8d803284`, in the page alone. Physical Topology draws the UNLABELLED HOST box only when something reports without a
+host, or when a reading failed, is old or is played back; otherwise the four machines take its room. The commits
+since `cd294338` also bring the agent command (`agents/`, theOrg #2729 and #2730), which runs from a checkout and is in none of
+these images. No feed, query, switch or credential changes here.
+
+- **Check** after a deploy: the page d06 serves has the rule (prints `1`):
+
+  ```bash
+  docker exec living-ops-nginx-1 grep -c 'function noUnlabelled' /usr/share/nginx/html/index.html
+  ```
+
 - **The way back** is the three pins before it, all three together: revert this change's commit, merge, then
-  steps 3 and 4 of A new theOrg build (below). Tag `20261229022719`, and in `compose.yml`'s order:
+  steps 3 and 4 of A new theOrg build (below). Tag `20261229232903`, and in `compose.yml`'s order:
 
   ```text
-  living-ops-collector     sha256:6fe96dc5f1315a8eb37e64eb5cad96952aad259d218eae966e1ae139599367e3
-  living-ops-oauth2-proxy  sha256:a8e83e7c6744b68dc79da04dfb1e61b6126550caa6769b2171677d5f609a2f96
-  living-ops-nginx-tls     sha256:55c194ce8db42455f7eb20d0d3f06c9b71192bc081519666f2740c58566658b9
+  living-ops-collector     sha256:03220d5796962bd2148b1caed20a9c443faefa6dc5534bbd35cb9f52f838b8c3
+  living-ops-oauth2-proxy  sha256:8305904d47896564b837984c25368a8ec263b6c4f8cf4a10685f5ec8a6f94f68
+  living-ops-nginx-tls     sha256:26d43a6ba029e2338c460a66c7e25ecb5c660ead5d61d4278080b2174a465408
   ```
 
   Once master no longer pins them, the registry keeps them only until they are 7 days old (built
-  2026-12-29 02:27Z).
+  2026-12-29 23:29Z).
 
 ## The route (asyla #1637)
 
