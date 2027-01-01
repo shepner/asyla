@@ -440,8 +440,8 @@ container of 256 MiB, with made-up sources.
 
 ## No empty box for an unlabelled host (theOrg #2757)
 
-New with `8d803284`, in the page alone. Physical Topology draws the UNLABELLED HOST box only when something reports without a
-host, or when a reading failed, is old or is played back; otherwise the four machines take its room. The commits
+New with `8d803284`, in the page alone. Physical Topology draws the UNLABELLED HOST box only when something reports, or
+is expected, without a host, or when a reading is missing, failed, old or played back; otherwise the four machines take its room. The commits
 since `cd294338` also bring the agent command (`agents/`, theOrg #2729 and #2730), which runs from a checkout and is in none of
 these images. No feed, query, switch or credential changes here.
 
