@@ -534,12 +534,14 @@ services:
   # No depends_on: starting it must never recreate postgres.
   intake-sheet:
     # Pin: of its own, as intake-page's; d05 gives the identity only for an image id it lists.
-    # breeding-research main eb09cb3 (an emptied Owner or Breeder is a "no", PR #138). Before it, and the way back:
-    # 39f09437e81d77d88f10b0101f76a37a731bdd1f@sha256:efd8d68f830145238081ad21727bf65e61d383b564a4a4921feac87e2b795814
-    # (same Sheets; an emptied tick is then left out again). Further back, 7d0238b@sha256:d8d33aba... makes the Sheet
-    # anew without the column "Owner's name": stop the job and copy the typed names first. Those before d70cd172 must
-    # stay off: migration 0024 took their database right away (intake_mark_handled).
-    image: gitea.asyla.org/personal/breeding-research:eb09cb32a70cbe3de3ac01bc458e48e2f7193088@sha256:c507c2892f5a1e7a9c5f749ff45fe6410539932da457f51d9e852e40572ae6bc
+    # breeding-research main a3f84f2 (fills in the owner's name where one is known, PR #141; reads with migration 0049's
+    # intake_dog_owners). Before it, and the way back:
+    # eb09cb32a70cbe3de3ac01bc458e48e2f7193088@sha256:c507c2892f5a1e7a9c5f749ff45fe6410539932da457f51d9e852e40572ae6bc
+    # (same Sheets; it empties the names filled in and keeps the typed ones: let one clean run of this one end first).
+    # Further back, 7d0238b@sha256:d8d33aba... makes the Sheet anew without the column "Owner's name": stop the job and
+    # copy the typed names first. Those before d70cd172 must stay off: migration 0024 took their database right away
+    # (intake_mark_handled).
+    image: gitea.asyla.org/personal/breeding-research:a3f84f24f1cc71719d9d9e20852f2ef16f47b573@sha256:42ef0a3bda8c0734c9a42e200ab84dc1b8d2b207475ca6d8f55a493d8bc4f5bc
     container_name: breeding-research-intake_sheet
     command: ["python", "scripts/job_runner.py", "intake_sheet"]
     restart: unless-stopped
