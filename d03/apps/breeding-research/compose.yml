@@ -506,10 +506,11 @@ services:
   # No depends_on: starting it must never recreate postgres.
   intake-sheet:
     # Pin: of its own, as intake-page's; d05 gives the identity only for an image id it lists.
-    # breeding-research main 7d0238b (a male in rasdata is no "Different: sex", PR #132; CI run 45244; personal
-    # #2756). Before it, and the way back: 964fe571@sha256:0742850d.... Those before d70cd172 must stay off:
+    # breeding-research main 39f0943 (the column "Owner's name", PR #135; CI run 45384). Before it, and the way back:
+    # 7d0238b@sha256:d8d33aba...; it makes the Sheet anew without that column, so the names typed there are lost and
+    # waiting rows go in without them: stop the job and copy them first. Those before d70cd172 must stay off:
     # migration 0024 took their database right away (intake_mark_handled).
-    image: gitea.asyla.org/personal/breeding-research:7d0238b8de63789b5925a866f8c30e33387ecbf3@sha256:d8d33aba4779e6abd543606afcc8227705853c7e7adc6161609a4b3287336ec8
+    image: gitea.asyla.org/personal/breeding-research:39f09437e81d77d88f10b0101f76a37a731bdd1f@sha256:efd8d68f830145238081ad21727bf65e61d383b564a4a4921feac87e2b795814
     container_name: breeding-research-intake_sheet
     command: ["python", "scripts/job_runner.py", "intake_sheet"]
     restart: unless-stopped
