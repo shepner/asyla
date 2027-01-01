@@ -5,11 +5,11 @@ from Vikunja, by its SPIFFE identity and writes `data.json` every 60 s, the one-
 of the hub's files it reads its structure from, `oauth2-proxy`, which reads its two secrets from
 OpenBao by its own SPIFFE identity and answers the edge's sign-in check, and a TLS edge (`web`, nginx) that serves the page and that
 file to people signed in through Keycloak. asyla deploys it here from theOrg living-ops
-`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `6aac4bce`
-(`6aac4bce44f66677da5c53a41df91d7f9e3413c0`, living-ops PR #39's merge: a role that runs is never drawn off),
+`docker-compose.yml`, `DEPLOY.md`, `scripts/deploy.sh` and `scripts/smoke.sh` at `ce23f5ed`
+(`ce23f5edf125dc85534030e5396cf846a7911f00`, living-ops PR #40's merge: the Load view),
 for asyla #1948, #2192, #2209 and #2238 (theOrg's hand-offs, theOrg #1947, #1635, #1638 and #2171).
-From `4dabf598` (tag `20270101152024`), the pin before it, that commit changes the page and the collector
-(below, Which roles run). Those four files, nginx's config and
+From `6aac4bce` (tag `20270101183736`), the pin before it, that commit changes the page and the collector
+(below, The Load view). Those four files, nginx's config and
 `oauth2-proxy/` are unchanged, so nothing but the pins moves here. theOrg's own `deploy.sh`
 does not run here.
 
@@ -235,7 +235,7 @@ Every check is fatal, and each waits up to `LIVING_OPS_WAIT_S` (180 s).
 `living_ops_holder.py only` waits for both OK lines and exit 0 before d05 drops older image ids.
 
 Why the collector's checks, and where DEPLOY.md at 044cc56 was wrong (read from theOrg's
-`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2, aaf40a5d, cae6625b, 7e73be5c, 353a7d73, 46eb03e0, cd294338, 8d803284, 4dabf598 and 6aac4bce):
+`collect.py` and `svid.py`; `svid.py` is unchanged at 97cc077, 393fefc, ac1e4af, f4a3654, c6e73e2, aaf40a5d, cae6625b, 7e73be5c, 353a7d73, 46eb03e0, cd294338, 8d803284, 4dabf598, 6aac4bce and ce23f5ed):
 
 - `svid unavailable` and `HTTP <code>` are never in `docker logs`, as DEPLOY.md said; they are in
   `data.json` `live.errors` (e.g. `prometheus up: HTTP 403`). The log says `no JWT-SVID for
@@ -477,17 +477,51 @@ changes here.
   docker exec living-ops-collector-1 python3 -c 'import json; s = json.load(open("/data/data.json"))["structure"]; print(s["roles_all_read"], s["roles_by_container"])'
   ```
 
+## The Load view (theOrg #2748)
+
+New with `ce23f5ed`, in the page and the collector. Living Org has a switch, Status (the default) and Load. Load says of each
+system and Staff role whether work waits for it and whether that grows, or that this is not known. The collector
+decides it and writes it as `live.load` in `data.json`; theOrg living-ops `docs/load-feed.md` has the rules.
+
+- **What it reads**, all of it on here already: the queues, CPU, memory and calls of the systems from the operations
+  Prometheus (`prom-reporting`, as the collector's own identity), 16 more range queries a minute in a thread of their own; the
+  `role:` labels of the tickets that the collector reads from Vikunja anyway, with the opened and closed times of Recorded
+  history; and the turns of Live Staff harness, for how busy a role is. With history off no role has a trend, with the
+  harness feed off none has a busy time.
+- **No new access:** no mount, network, setting, credential, grant or datasource changes here, and there is no switch for it.
+- **When something cannot be read** the box is `unknown`, never zero, and `live.errors` has a line that starts with `load`.
+  Most systems record no queue and are always `unknown`.
+- **Check the page** after a deploy, on d06 (prints `1`; the build before it prints `0`):
+
+  ```bash
+  docker exec living-ops-nginx-1 grep -c 'function lvDraw' /usr/share/nginx/html/index.html
+  ```
+
+- **Check the data** a few minutes after a deploy, on d06 (it prints times, counts and error words, no ticket text):
+
+  ```bash
+  docker exec living-ops-collector-1 python3 -c 'import json; from collections import Counter; d = json.load(open("/data/data.json"))["live"]; l = d["load"]; n = lambda k: dict(Counter(v["state"] for v in l[k].values())); print(l and (l["at"], l["systems_at"], n("systems"), n("roles"), len(l["unplaced"]), l["no_role"]), [e for e in d["errors"] if e.startswith("load")])'
+  ```
+
+  In order: `at` and `systems_at`, equal and under 5 minutes old; the systems by state, 19 together, not all `unknown`; the
+  roles by state, as many as the org chart has; the role labels without a box; the open tickets without a role label; and
+  the errors, `[]`. `None` first means that nothing was read yet: run it again after two minutes. Roles with tickets are
+  `unknown` until the collector has read every ticket's times (Recorded history), some minutes after each start.
+- **Memory.** The limit stays 256m. What this view adds was not measured on d06. Read the peak and the kills with the two
+  commands under Recorded history, Memory, after an hour and after 24 hours: the range `[1d]` there also covers the
+  collector before the deploy, so use `[1h]` for the first. Over 200 MiB, or any kill: go back (below), as this has no switch.
+
 - **The way back** is the three pins before it, all three together: revert this change's commit, merge, then
-  steps 3 and 4 of A new theOrg build (below). Tag `20270101152024`, and in `compose.yml`'s order:
+  steps 3 and 4 of A new theOrg build (below). Tag `20270101183736`, and in `compose.yml`'s order:
 
   ```text
-  living-ops-collector     sha256:2d648f51cb8532c0df2d3fc6ad5d2598c2905c92ff049f5128c000d699ed8437
-  living-ops-oauth2-proxy  sha256:3bf97c6fe9e099fd822d2c454ef2fd9ca2e6db6d4434591872690e5194790298
-  living-ops-nginx-tls     sha256:68096d6c0e053d36eb4d01d84a5b0010568b0c63b901d0aaffa1307093bfef55
+  living-ops-collector     sha256:5162da65c5d8e95b4ffaa15f989079f2693a8b8de3b17c6e1fc2ef2e4eba2d28
+  living-ops-oauth2-proxy  sha256:6ae7fbf0f9e92a2e23c57f140b56df238654a374ab0f5c099e95dc154ba911f0
+  living-ops-nginx-tls     sha256:17f5efdaf8dcd2659cf038f23ad15c845f49ea23fa8c5c66f8d6c16f5f942b51
   ```
 
   Once master no longer pins them, the registry keeps them only until they are 7 days old (built
-  2027-01-01 15:20Z).
+  2027-01-01 18:37Z).
 
 ## The route (asyla #1637)
 
