@@ -456,7 +456,7 @@ these images. No feed, query, switch or credential changes here.
 New with `4dabf598`, in the page and the collector. Living Org draws the roles of theOrg's new org chart, still a draft, and
 tells which of them run, exist today but are off, or are only designed. The chart is `org-docs/role-charters/roles.toml` in the
 `hub-data` copy (the hub's image has it since theOrg PR #60); without it the collector sends its built-in copy, `data.json`
-says `chart: snapshot`, and its `problems` say why. No query, switch, mount or credential changes here.
+says `snapshot` in `structure.chart`, and `structure.problems` says why. No query, switch, mount or credential changes here.
 
 - **Check** after a deploy: the collector reads the chart from the hub (prints `hub`):
 
