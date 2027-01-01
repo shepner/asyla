@@ -167,6 +167,39 @@ do_configure() {
   run_compose --profile ops run --rm configure
 }
 
+# theOrg's `configure accounts` alone (ticketing DEPLOY.md, Accounts): creates the accounts identity-
+# platform asks for whose stored password does not sign in; no other converge step, no service
+# started or restarted. The deploy role's Dex client secret comes as one line on stdin
+# (scripts/app_switch.sh) and goes to the container on its stdin, never its configuration:
+# ACCOUNTS_RUN puts it in its own process's environment, where vault_kv.py reads it.
+ACCOUNTS_RUN='import os, runpy, sys
+value = sys.stdin.readline().strip()
+if not value:
+    sys.exit("configure-accounts: no value on stdin")
+os.environ["VAULT_DEX_CLIENT_SECRET"] = value
+sys.path.insert(0, "/app/scripts")
+sys.argv = ["/app/scripts/ticketing_configure.py", "accounts"]
+runpy.run_path(sys.argv[0], run_name="__main__")'
+
+do_configure_accounts() {
+  local dex="" rc=0
+  if is_replica; then
+    echo "[ERROR] configure-accounts reads the vault and writes accounts; never on a replica" >&2
+    return 1
+  fi
+  # An inherited value would be interpolated into the container's configuration.
+  unset -v TICKETING_DEPLOY_DEX_CLIENT_SECRET TICKETING_MCP_DEX_CLIENT_SECRET TICKETING_SSO_DEX_CLIENT_SECRET
+  IFS= builtin read -r dex || true
+  if [ -z "$dex" ]; then
+    echo "[ERROR] configure-accounts: no TICKETING_DEPLOY_DEX_CLIENT_SECRET value on stdin; nothing changed" >&2
+    return 1
+  fi
+  builtin printf '%s\n' "$dex" \
+    | run_compose --profile ops run --rm --no-deps -T --entrypoint python configure -c "$ACCOUNTS_RUN" || rc=$?
+  unset -v dex
+  return "$rc"
+}
+
 # Only the host that serves vikunja.asyla.org backs up to $BACKUP_DIR: a copy that is not the live
 # ticketing (d06 before the cutover, a replica) would overwrite the live backup with its own data.
 # The rule of d04's gitea.sh. operator-disable and operator-enable use it too, with their own words:
@@ -1007,6 +1040,9 @@ run_cmd() {
       require_dex
       do_configure
       ;;
+    configure-accounts)
+      do_configure_accounts
+      ;;
     down)
       run_compose --profile vector down
       ;;
@@ -1053,6 +1089,8 @@ usage() {
   echo "              on d06 refused unless TICKETING_DEPLOY_DEX_CLIENT_SECRET, TICKETING_MCP_DEX_CLIENT_SECRET and" >&2
   echo "              TICKETING_SSO_DEX_CLIENT_SECRET are in the environment (from OpenBao at deploy; never in a file)" >&2
   echo "  configure - Run theOrg's configure converge alone (d06 only; same environment as up)" >&2
+  echo "  configure-accounts - Run theOrg's \`configure accounts\` alone (d06 only): makes the accounts identity-platform" >&2
+  echo "              asks for that do not sign in yet; one line on stdin, TICKETING_DEPLOY_DEX_CLIENT_SECRET (app_switch.sh)" >&2
   echo "  down      - Stop and remove the containers" >&2
   echo "  restart   - Down then up (checks the environment first, as up)" >&2
   echo "  verify    - Vikunja on 127.0.0.1:3456 (fatal; waits up to TICKETING_VERIFY_WAIT_S, 120 s, for it)" >&2

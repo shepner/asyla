@@ -49,6 +49,10 @@ theOrg's own `deploy.yml` does not target d06.
   [identities.go](https://github.com/go-vikunja/vikunja/blob/v2.8.0/pkg/modules/auth/openid/identities.go)
   refuses when an OIDC user already exists). Linking reuses the login redirect URI
   ([redirectToProvider.ts](https://github.com/go-vikunja/vikunja/blob/v2.8.0/frontend/src/helpers/redirectToProvider.ts)).
+- `configure-accounts`: theOrg's `configure accounts` alone (ticketing DEPLOY.md, Accounts), after
+  identity-platform onboards a Staff instance. It starts and restarts no service. From the hub:
+  `python3 core/tools/credentials.py exec TICKETING_DEPLOY_DEX_CLIENT_SECRET --
+  projects/asyla-hosts/scripts/app_switch.sh d06 ticketing configure-accounts TICKETING_DEPLOY_DEX_CLIENT_SECRET`.
 - `sso-plan` (read-only, no secret, starts and writes nothing): the running vikunja's image and
   command (`docker inspect` of those fields only), the target's from `docker compose config` (image,
   command, the Keycloak flag, and the environment's names, never values), whether the target image

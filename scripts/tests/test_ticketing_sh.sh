@@ -93,6 +93,10 @@ case "$*" in
         "$STUB_ACCT" > "$STUB_ACCT.new" && mv "$STUB_ACCT.new" "$STUB_ACCT"
     fi
     echo "User status successfully changed" ;;
+  *" --entrypoint python configure -c "*)   # configure-accounts: its stdin, and whether the value is in reach of compose
+    IFS= read -r line; echo "ACCOUNTS_STDIN ${line:-none} ENV ${TICKETING_DEPLOY_DEX_CLIENT_SECRET:-none}" >> "$STUB_LOG"
+    while [ "$1" != -c ]; do shift; done
+    printf '%s' "$2" > "$STUB_LOG.py"; exit "${STUB_ACCOUNTS_RC:-0}" ;;
   *"config --images"*) echo "img:1" ;;
   *"config --format json"*)
     printf '{"name":"ticketing","services":{"vikunja":{"image":"gitea.asyla.org/theorg/ticketing-configure:%s","command":["serve"],"environment":{"OPENBAO_ADDR":"https://vault.asyla.org","VAULT_DEX_CLIENT_ID":"svc-ticketing-sso-a","VAULT_DEX_CLIENT_SECRET":"%s","VAULT_JWT_ROLE":"svc-ticketing-sso","TICKETING_KEYCLOAK_SSO":"on","VIKUNJA_SERVICE_JWTSECRET_FILE":"/secrets/vikunja-jwt-secret"}}}}\n' \
@@ -698,6 +702,25 @@ STUB_DELETE_ALSO="DELETE FROM tasks WHERE id = 9; INSERT INTO tasks (title, proj
 rm -rf "$T/dl/Ticketing" "$T/d1/Ticketing"
 unset STUB_DB
 
+# configure-accounts (theOrg #2738): one run of the configure image, the value on its stdin only.
+STUB_IP=10.0.0.65 STUB_SET="$DEX_NAMES" run d06 configure-accounts <<< "stdin-value"; rc=$?
+[ "$rc" -eq 0 ] && grep -qxF 'ACCOUNTS_STDIN stdin-value ENV none' "$T/log" \
+  && [ "$(grep -c '^docker ' "$T/log")" -eq 1 ] && grep -q -- '--profile ops run --rm --no-deps -T --entrypoint python configure -c' "$T/log" \
+  && ! grep '^docker ' "$T/log" | grep -q 'stdin-value' && ! echo "$OUT" | grep -q 'stdin-value' \
+  && ok "configure-accounts: one compose run, the value on stdin only, no other call" || bad "configure-accounts" "rc=$rc; $OUT; $(cat "$T/log")"
+# The program it runs, with a stand-in for theOrg's script.
+mkdir -p "$T/fake"
+echo 'import os, sys; print(sys.argv[1:], os.environ["VAULT_DEX_CLIENT_SECRET"] == "stdin-value")' > "$T/fake/ticketing_configure.py"
+sed "s#/app/scripts#$T/fake#g" "$T/log.py" > "$T/run.py"
+[ "$(python3 "$T/run.py" <<< "stdin-value")" = "['accounts'] True" ] && ! python3 "$T/run.py" < /dev/null 2>/dev/null \
+  && ok "configure-accounts: runs the accounts step alone with the value; refuses an empty stdin" || bad "configure-accounts program" "$(cat "$T/run.py")"
+STUB_IP=10.0.0.65 STUB_ACCOUNTS_RC=1 run d06 configure-accounts <<< "stdin-value"; rc=$?
+[ "$rc" -eq 1 ] && ok "configure-accounts: a failed step fails" || bad "configure-accounts rc" "rc=$rc"
+STUB_IP=10.0.0.65 run d06 configure-accounts < /dev/null; rc=$?
+[ "$rc" -ne 0 ] && ! grep -q '^docker ' "$T/log" && ok "configure-accounts: no value, nothing run" || bad "configure-accounts empty" "rc=$rc; $(cat "$T/log")"
+STUB_IP=10.0.0.69 run test01 configure-accounts <<< "stdin-value"; rc=$?
+[ "$rc" -ne 0 ] && ! grep -q '^docker ' "$T/log" && ok "configure-accounts: never on a replica" || bad "configure-accounts replica" "rc=$rc"
+
 # The usage names the four switches, and says what operator-delete is.
 STUB_IP=10.0.0.65 run d06 no-such-switch
 for sw in operator-status operator-disable operator-enable operator-delete; do
@@ -706,14 +729,14 @@ done
 echo "$OUT" | grep -q '^  operator-delete .*CANNOT BE UNDONE' && echo "$OUT" | grep -qF -- '--confirm skips' \
   && ok "usage lists the four operator switches; operator-delete's says it cannot be undone and passes --confirm" || bad "usage operator-delete" "$OUT"
 
-# d06/host.toml: app_switch.sh may run exactly sso-plan and the four operator switches, none with a VAR.
+# d06/host.toml: app_switch.sh may run exactly configure-accounts (one VAR), sso-plan and the four operator switches (none).
 got="$(python3 -c "
 import sys, tomllib
 apps = [a for a in tomllib.load(open(sys.argv[1], 'rb'))['app'] if a['name'] == 'ticketing']
 print(sorted(apps[0]['switch_env'].items()), apps[0].get('switch_args'))
 " "$REPO/d06/host.toml")"
-[ "$got" = "[('operator-delete', []), ('operator-disable', []), ('operator-enable', []), ('operator-status', []), ('sso-plan', [])] None" ] \
-  && ok "d06/host.toml ticketing switch_env: sso-plan and the four operator switches, no VAR, no ARG" \
+[ "$got" = "[('configure-accounts', ['TICKETING_DEPLOY_DEX_CLIENT_SECRET']), ('operator-delete', []), ('operator-disable', []), ('operator-enable', []), ('operator-status', []), ('sso-plan', [])] None" ] \
+  && ok "d06/host.toml ticketing switch_env: configure-accounts with its one VAR; sso-plan and the four operator switches with none; no ARG" \
   || bad "host.toml switch_env" "$got"
 
 # ACCOUNT_READ itself, against SQLite databases with Vikunja 2.8.0's columns: the count, one line
