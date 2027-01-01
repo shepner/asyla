@@ -95,9 +95,9 @@ services:
       comms-postgres:
         condition: service_healthy
     environment:
-      # theOrg's defaults at beff7c55. 'chat-smoke' has no Staff subscriber (verify's chat_smoke.py
+      # theOrg's defaults at beff7c55, and staff-hr-1 (theOrg #2738). 'chat-smoke' has no Staff subscriber (verify's chat_smoke.py
       # posts there); one 'staff-<role_key>-1' per enabled Staff instance (staff's fleet.json).
-      CHAT_CHANNELS: proj-1,chat-smoke,staff-delivery-manager-1,staff-qa-1,staff-alert-triage-1
+      CHAT_CHANNELS: proj-1,chat-smoke,staff-delivery-manager-1,staff-qa-1,staff-alert-triage-1,staff-hr-1
       CHAT_DEFAULT_CHANNEL: proj-1
       CHAT_SPACES_PATH: ""
       CHAT_SMOKE_CHANNEL: chat-smoke
