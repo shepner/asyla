@@ -212,7 +212,7 @@ else bad "the job on and Caddy there" "$OUT | $ERR | $LOG"; fi
 
 # ---- jobs
 fresh
-want="$(for n in akc_fastcat akc_littermates akc_titles intake_purge ofa_reminder rasdata; do echo "$PFX exec -T job-$n python scripts/job_runner.py $n status"; done
+want="$(for n in akc_fastcat akc_littermates akc_titles barn_hunt intake_purge ofa_reminder rasdata; do echo "$PFX exec -T job-$n python scripts/job_runner.py $n status"; done
   echo "$PFX exec -T intake-sheet python scripts/job_runner.py intake_sheet status"
   echo "$PFX exec -T dog-research python scripts/job_runner.py dog_research status")"
 if run_br -- jobs && [ "$(grep -F " exec " <<< "$LOG" | LC_ALL=C sort)" = "$(LC_ALL=C sort <<< "$want")" ]; then

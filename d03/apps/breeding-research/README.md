@@ -608,6 +608,7 @@ user's, 0700), in the nightly mirror.
 | --- | --- | --- |
 | `akc_fastcat` | AKC's public Fast CAT rankings of the breed: lifetime, this year, and from January to April last year too; 2 or 3 requests, loaded into `dsf` | the 20th, 10:00 |
 | `akc_titles` | AKC's three public lists of titles and abbreviations; 3 requests, loaded into `dsf`'s `akc_titles` | the 12th, 05:00; an hour later while `akc_littermates` or `akc_fastcat` runs |
+| `barn_hunt` | the Barn Hunt Association's public list of the breed; a handful of requests (about 145 the first time, 25 minutes), loaded into `dsf`'s `barn_hunt_dsf` | the 16th, 05:00 |
 | `ofa_reminder` | one Vikunja task from the 1st of a month until OFA's list is uploaded on the app's page `/ofa`; asks only `dsf`, never OFA | every day, 09:10 |
 | `rasdata` | rasdata.nu: looks for new Swedish Kennel Club data, reads what changed into `jobs/rasdata/harvests/` | the 5th, 12:00 |
 | `akc_littermates` | AKC Breeder Toolkit: opens Manage Dogs (keeps the sign-in alive), then that day's share of the littermate recheck (each possible number of a litter under 183 days old, once a week), stored in `dsf` | daily, a different time each day between 07:00 and 22:00 |
@@ -629,6 +630,11 @@ user's, 0700), in the nightly mirror.
   `jobs/akc_titles/pulls/<UTC time>/`; do not ask AKC again to find out. If AKC really changed that much:
   `docker exec breeding-research-akc_titles sh -c 'JOB_DIR=/data/jobs/akc_titles python scripts/akc_titles_monthly.py load --accept'`,
   then `jobs resume akc_titles`. It needs the table (breeding-research migration 0047) first.
+- `barn_hunt` stops, with nothing written, when the site does not answer as it did or the list looks broken. Look at the pages in
+  `jobs/barn_hunt/pulls/<UTC time>/`; do not ask the site again to find out. If the list really changed that much:
+  `docker exec breeding-research-barn_hunt sh -c 'JOB_DIR=/data/jobs/barn_hunt python scripts/barn_hunt_monthly.py load --accept'`,
+  then `jobs resume barn_hunt`. It needs the table (breeding-research migration 0048) first. Its tickets give our numbers of dogs, never
+  names: breeding-research's `docs/barn-hunt.md` says how to answer them.
 - `ofa_reminder` uses the OFA page's login (above), so it needs that. A test task for an hour:
   `docker exec -e JOB_DIR=/data/jobs/ofa_reminder breeding-research-ofa_reminder python scripts/ofa_reminder.py --test`.
 - What `rasdata` read is loaded into the `dsf` database after the operator's yes:
