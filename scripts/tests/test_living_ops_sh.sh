@@ -199,7 +199,7 @@ cp "$T/logs-miss" "$T/logs-recovered"
 echo "2026-12-07 14:01:02,000 INFO JWT-SVID for Grafana fetched again" >> "$T/logs-recovered"
 cp "$T/logs-recovered" "$T/logs-missed-again"
 echo "2026-12-07 14:05:02,000 WARNING no JWT-SVID for Grafana: SVID fetch: TimeoutError" >> "$T/logs-missed-again"
-# theOrg oauth2-proxy/launcher.py at 8d803284 (unchanged since 97cc077): its format and its line once it has the secrets.
+# theOrg oauth2-proxy/launcher.py at 4dabf598 (unchanged since 97cc077): its format and its line once it has the secrets.
 printf '%s\n' "2026-12-07 14:00:06,000 living-ops-oauth2-proxy launcher: secrets read from OpenBao as role spiffe-living-ops-oauth2-proxy; starting oauth2-proxy with its config on stdin" > "$T/proxy-good"
 printf '%s\n' "2026-12-07 14:00:06,000 living-ops-oauth2-proxy launcher: no secrets yet, trying again (every 60 s at most): OpenBao auth/spiffe/login (role spiffe-living-ops-oauth2-proxy): HTTP 403" > "$T/proxy-none"
 
