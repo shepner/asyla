@@ -255,7 +255,9 @@ fresh
 if run_br STUB_NO_NAME="$JOB_PIN $RELAY_PIN" -- images && line "$LOG" "docker pull -q $JOB_PIN" && line "$LOG" "docker pull -q $RELAY_PIN" \
     && line "$OUT" "$JOB_PIN" && line "$OUT" "$RELAY_PIN" && [ -z "$(ups)" ]; then ok "images pulls the job's and the relay's missing pins and lists both"
 else bad "images pulls the sheet pins" "$OUT | $ERR | $LOG"; fi
-if run_br -- images && ! has "$LOG" "docker pull -q $JOB_PIN" && ! has "$LOG" "docker pull -q $RELAY_PIN"; then ok "images: the two pins already here are not pulled again"
+# `images` always pulls the page's and the backend's pins (for their digest names): the job's too, then, when it is the same one.
+always() { [ "$1" = "$(image_line intake-page)" ] || [ "$1" = "$(image_line intake-backend)" ]; }
+if run_br -- images && { always "$JOB_PIN" || ! has "$LOG" "docker pull -q $JOB_PIN"; } && ! has "$LOG" "docker pull -q $RELAY_PIN"; then ok "images: the two pins already here are not pulled again"
 else bad "images pulls the sheet pins again" "$LOG"; fi
 if ! run_br STUB_NO_NAME="$JOB_PIN" STUB_PULL_FAILS=1 -- images; then ok "images: a pull that fails is an error"; else bad "images: a failed pull" "$OUT"; fi
 if run_br -- image-id intake-sheet && [ "$OUT" = "${JOB_PIN##*@}" ] && [ -z "$ERR" ]; then ok "image-id intake-sheet prints the pin's digest alone"
